@@ -34,6 +34,9 @@ module.setting("alertPopup", bool, True, title="Show popup", group="New alerts",
                description="Whether a new alert starts with a desktop popup; each alert can change it.")
 module.setting("alertSound", bool, True, title="Play sound", group="New alerts",
                description="Whether a new alert starts with a sound; each alert can change it.")
+module.setting("wheelZoomSensitivity", float, 0.7, title="Wheel zoom sensitivity", group="Chart",
+               description="How fast the mouse wheel zooms the chart: 1 is the standard speed, lower is slower. "
+                           "Values are kept between 0.1 and 3.0.")
 
 module.implement("developer.document_source", "indicator-docs", actions={"read": authoring.read, "write": authoring.write})
 module.implement("developer.development_support", "indicators", actions={"invoke": authoring.invoke})
@@ -91,10 +94,11 @@ async def _follow_workspaces(changes) -> None:
 
 
 async def _follow_settings(changes) -> None:
-    """New alerts start from the settings of their workspace; the panels hear when they change."""
+    """New alerts start from the settings of their workspace, and open panels follow its chart settings live."""
     async for change in changes:
         if change["module"] == "chart":
             await app.alert_defaults_changed(change["workspaceId"])
+            await app.chart_settings_changed(change["workspaceId"])
 
 
 @module.on_copy_workspace

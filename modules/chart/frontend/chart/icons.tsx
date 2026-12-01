@@ -108,6 +108,8 @@ const TOOL_PATHS = {
   forecast: <><path d="M2 14 8 8" /><path d="m7 4 9-2-2 9" strokeDasharray="2 2" /><path d="m12 2 4 0 0 4" /></>,
   long_position: <><rect x="3" y="3" width="12" height="6" /><rect x="3" y="9" width="12" height="6" /><path d="M3 9h12M9 5v8" /></>,
   short_position: <><rect x="3" y="3" width="12" height="6" /><rect x="3" y="9" width="12" height="6" /><path d="M3 9h12M9 13V5" /></>,
+
+  volume_profile: <><path d="M3 4h7M3 7h10M3 10h6M3 13h9M3 16h4" /><path d="M3 3v14" /></>,
 } satisfies Record<OverlayType, ReactNode>;
 
 function Glyph({ children, ...props }: SVGProps<SVGSVGElement> & { children: ReactNode }) {

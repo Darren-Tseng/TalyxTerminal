@@ -7,6 +7,7 @@ import { TxButton, TxCheckbox, TxColorInput, TxDialog, TxField, TxSelect, TxTabs
 import { commit, openOverlay, shownZone, useStore } from "../store";
 import { overlayLevels, overlayTool } from "../drawings/registry";
 import type { Drawing, DrawingStyle, OverlaySettings, TimeUnit, TimeframeBand } from "../drawings/types";
+import { DEFAULT_VOLUME_PROFILE_OPACITY } from "../drawings/volumeProfile";
 import { zoneOffset } from "../engine/timeZone";
 import { BRICK_TYPES } from "../wire";
 import { chartColors } from "../engine/theme";
@@ -15,7 +16,7 @@ import { DocumentInput, DocumentTextarea } from "./DocumentField";
 
 type Tab = "style" | "text" | "coordinates" | "visibility";
 const LINE_STYLES = ["solid", "dashed", "dotted"] as const;
-const FILLED = new Set(["rect", "rotated_rect", "ellipse", "triangle", "parallel_channel", "regression_trend", "flat_top_bottom", "gann_box", "date_range", "price_range", "date_price_range", "long_position", "short_position"]);
+const FILLED = new Set(["rect", "rotated_rect", "ellipse", "triangle", "parallel_channel", "regression_trend", "flat_top_bottom", "gann_box", "date_range", "price_range", "date_price_range", "long_position", "short_position", "volume_profile"]);
 const EXTENDS = new Set(["trendline", "info_line", "extended_line", "trend_angle", "parallel_channel", "regression_trend", "fib", "fib_extension", "fib_channel"]);
 const UNITS: { key: TimeUnit; label: string; max: number }[] = [
   { key: "minutes", label: t("Minutes"), max: 59 }, { key: "hours", label: t("Hours"), max: 24 }, { key: "days", label: t("Days"), max: 366 },
@@ -31,6 +32,8 @@ export function DrawingSettings({ ctx, panelId, chartId, drawingId, tab: opened 
   const close = () => openOverlay(panelId, null);
   if (!drawing) return null;
   const tool = overlayTool(drawing.tool);
+  /** The fill opacity a tool shows before one is chosen; the volume profile's histogram is its default fill. */
+  const defaultFillOpacity = drawing.tool === "volume_profile" ? DEFAULT_VOLUME_PROFILE_OPACITY : 0.2;
   /** `field`: a typed field, whose keystrokes waiting to be sent fold into one change. */
   const update = (patch: Partial<Pick<Drawing, "points" | "text" | "style" | "settings" | "visibility">>, field?: string) =>
     void commit(ctx, chartId, [{ type: "drawing.update", id: drawingId, patch }], field === undefined ? undefined : `${drawingId}.${field}`);
@@ -68,13 +71,28 @@ export function DrawingSettings({ ctx, panelId, chartId, drawingId, tab: opened 
         </div></TxField>
         {FILLED.has(drawing.tool) && <TxField label={t("Background")} layout="inline"><div className="chart-style-row">
           <TxColorInput aria-label={t("Background color")} value={drawing.style.fillColor ?? ""} onValueChange={fillColor => style({ fillColor })} />
-          <DocumentInput numeric type="number" aria-label={t("Background opacity")} min={0} max={100} suffix="%" value={String(Math.round((drawing.style.fillOpacity ?? 0.2) * 100))}
+          <DocumentInput numeric type="number" aria-label={t("Background opacity")} min={0} max={100} suffix="%" value={String(Math.round((drawing.style.fillOpacity ?? defaultFillOpacity) * 100))}
             onValue={text => update({ style: { ...drawing.style, fillOpacity: Math.min(100, Math.max(0, Number(text))) / 100 } }, "fillOpacity")} />
         </div></TxField>}
         {EXTENDS.has(drawing.tool) && <div className="chart-style-row">
           <TxCheckbox label={t("Extend left")} checked={drawing.settings.extendLeft === true} onCheckedChange={extendLeft => settings({ extendLeft })} />
           <TxCheckbox label={t("Extend right")} checked={drawing.settings.extendRight === true} onCheckedChange={extendRight => settings({ extendRight })} />
         </div>}
+        {drawing.tool === "volume_profile" && <>
+          <TxField label={t("Row size")} layout="inline"><DocumentInput numeric type="number" aria-label={t("Row size")} min={1} max={100}
+            value={String(drawing.settings.volumeProfileBins ?? 24)}
+            onValue={text => { const value = Number(text); if (text !== "" && Number.isFinite(value)) settings({ volumeProfileBins: Math.min(100, Math.max(1, Math.round(value))) }); }} /></TxField>
+          <TxField label={t("Value area volume %")} layout="inline"><DocumentInput numeric type="number" aria-label={t("Value area volume %")} min={1} max={100}
+            value={String(drawing.settings.volumeProfileValueArea ?? 70)}
+            onValue={text => { const value = Number(text); if (text !== "" && Number.isFinite(value)) settings({ volumeProfileValueArea: Math.min(100, Math.max(1, value)) }); }} /></TxField>
+          <TxField label={t("Histogram")} layout="inline"><div className="chart-style-row">
+            <TxColorInput aria-label={t("Histogram color")} value={drawing.settings.volumeProfileColor ?? drawing.style.fillColor ?? ""} onValueChange={color => settings({ volumeProfileColor: color })} />
+            <DocumentInput numeric type="number" aria-label={t("Histogram opacity")} min={0} max={100} suffix="%"
+              value={String(Math.round((drawing.settings.volumeProfileOpacity ?? drawing.style.fillOpacity ?? defaultFillOpacity) * 100))}
+              onValue={text => { if (text !== "") settings({ volumeProfileOpacity: Math.min(100, Math.max(0, Number(text))) / 100 }); }} />
+          </div></TxField>
+          <TxField label={t("POC")} layout="inline"><TxColorInput aria-label={t("POC color")} value={drawing.settings.volumeProfilePocColor ?? drawing.style.color ?? ""} onValueChange={color => settings({ volumeProfilePocColor: color })} /></TxField>
+        </>}
         {levels.length > 0 && <>
           <div className="chart-style-row">
             <TxCheckbox label={t("Prices")} checked={drawing.settings.showPrices !== false} onCheckedChange={showPrices => settings({ showPrices })} />

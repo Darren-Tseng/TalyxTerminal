@@ -7,6 +7,7 @@ export const OVERLAY_GROUPS = [
   "annotation",
   "patterns",
   "measurement_position",
+  "volume",
 ] as const;
 
 export type OverlayGroup = (typeof OVERLAY_GROUPS)[number];
@@ -19,7 +20,7 @@ export type OverlayPointSemantics =
 export type OverlayInteraction = "step" | "continuous" | "multi_click";
 
 export interface OverlayReadoutContract {
-  kind: "regression" | "fib" | "gann" | "range" | "anchored_vwap" | "position";
+  kind: "regression" | "fib" | "gann" | "range" | "anchored_vwap" | "position" | "volume_profile";
 }
 
 export interface OverlayLevelContract {
@@ -123,6 +124,8 @@ export const OVERLAY_TOOL_REGISTRY = [
   measurementPosition({ id: "forecast", group: "measurement_position", label: t("Forecast"), points: exact(3), textMode: "generated", readout: { kind: "range" } }),
   measurementPosition({ id: "long_position", group: "measurement_position", label: t("Long Position"), points: exact(3), textMode: "generated", readout: { kind: "position" } }),
   measurementPosition({ id: "short_position", group: "measurement_position", label: t("Short Position"), points: exact(3), textMode: "generated", readout: { kind: "position" } }),
+
+  measurementPosition({ id: "volume_profile", group: "volume", label: t("Volume Profile"), points: exact(2), textMode: "none", readout: { kind: "volume_profile" } }),
 ] as const satisfies readonly OverlayToolDefinition[];
 
 export type OverlayType = (typeof OVERLAY_TOOL_REGISTRY)[number]["id"];

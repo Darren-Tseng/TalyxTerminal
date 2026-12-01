@@ -108,6 +108,8 @@ export class ChartBinding {
       if (now && now !== before) { this.pendingDocument = now; this.queueFlush(); }
       if (state.charts[chartId]?.focus && state.charts[chartId]?.focus !== previous.charts[chartId]?.focus) this.showFocus();
       if (state.alerts !== previous.alerts) this.showAlerts();
+      // Chart's settings change from the settings window: the wheel's zoom speed follows at once.
+      if (state.chartSettings !== previous.chartSettings) this.view?.setWheelZoom(state.chartSettings.wheelZoom);
       const replayNow = state.charts[chartId]?.replay, replayBefore = previous.charts[chartId]?.replay;
       if (replayNow?.active !== replayBefore?.active && this.document && this.document.instrument.calendarId !== "24_7") {
         void chartAction(this.chartId, () => this.loadCalendar(this.document!, replayNow?.active ? replayNow.at ?? undefined : undefined));
@@ -187,6 +189,7 @@ export class ChartBinding {
     const view = new ChartView(this.element, {
       zone: this.zone(document), type: document.chartType, format: this.format(), colors: chartColorsWith(document.display.appearance),
       magnet: this.ui.magnet === "strong", box: feed.boxSize, future: this.future ?? undefined, panePositions: this.panePositions,
+      wheelZoom: store.getState().chartSettings.wheelZoom,
     }, feed.bars);
     this.view = view;
     view.pointValue = positionUnits(document.instrument).pointValue;

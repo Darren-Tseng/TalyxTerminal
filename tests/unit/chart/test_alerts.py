@@ -136,8 +136,9 @@ def test_a_price_alert_fires_once_on_real_time_bars_and_is_logged(tmp_path):
         assert len(page["events"]) == 1 and page["events"][0]["barTime"] == rows[101]["time"]
         assert page["events"][0]["message"] == "BTC/USDT: Close Crossing 100"
         await settle(lambda: app.store.fired("w1", alert["id"], None, 1)[0]["delivered"] == {"toast": "sent"})
+        # The stream also carries chart settings now: wait for the two fired items, not a fixed count of items.
         items = []
-        while len(items) < 6:
+        while [item["type"] for item in items].count("fired") < 2:
             items.append(await asyncio.wait_for(anext(stream), 5))
         assert [item["type"] for item in items].count("fired") == 2  # the fire, then what was delivered
         assert session.closed  # a triggered alert watches nothing

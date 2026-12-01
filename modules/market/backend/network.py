@@ -59,7 +59,7 @@ def source_name(source_id: str) -> str:
     return {"yfinance": "Yahoo Finance", "coingecko": "CoinGecko", "ib": "IB Gateway", "futu": "OpenD",
             "mt5": "MT5", "baostock": "Baostock", "alpaca": "Alpaca", "databento": "Databento",
             "tushare": "Tushare Pro", "hkex": "HKEX", "sec": "SEC EDGAR", "sharadar": "Sharadar",
-            "nasdaqtrader": "Nasdaq Trader"}.get(source_id, place_name(source_id))
+            "nasdaqtrader": "Nasdaq Trader", "fugle": "Fugle"}.get(source_id, place_name(source_id))
 
 
 _AUTH_400_SOURCES = frozenset({"databento", "alpaca", "sharadar", "tushare"})

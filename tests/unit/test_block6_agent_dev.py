@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -297,7 +298,8 @@ def test_budget_raise_or_disable_clears_paused_month_and_unlocks_bots(tmp_path):
     ledger = UsageLedger(tmp_path / "usage.sqlite")
     ledger.configure(timezone_name="UTC", monthly_limit="1.00", currency="USD")
     ledger.configure_group("bot-1", WORKSPACE, monthly_limit="5.00", currency="USD")
-    ledger.db.execute("UPDATE group_budgets SET paused_month='2026-11' WHERE id='bot-1'")
+    paused = ledger.month(time.time())
+    ledger.db.execute("UPDATE group_budgets SET paused_month=? WHERE id='bot-1'", (paused,))
     ledger.db.commit()
     assert ledger.group_status("bot-1")["paused"] is True
 
@@ -306,7 +308,7 @@ def test_budget_raise_or_disable_clears_paused_month_and_unlocks_bots(tmp_path):
     assert ledger.group_status("bot-1")["paused"] is False
 
     # Re-pause then disable global limit -> clears paused_month
-    ledger.db.execute("UPDATE group_budgets SET paused_month='2026-11' WHERE id='bot-1'")
+    ledger.db.execute("UPDATE group_budgets SET paused_month=? WHERE id='bot-1'", (paused,))
     ledger.db.commit()
     ledger.configure(timezone_name="UTC", monthly_limit=None, currency="USD")
     assert ledger.group_status("bot-1")["paused"] is False

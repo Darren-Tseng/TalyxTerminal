@@ -110,7 +110,7 @@ class FakeMarket:
         self.unavailable: list[tuple[int, int, int]] = []
         self.reads: list[dict] = []
         self.redirects: dict[str, str] = {}
-        self.settings = {"alertPopup": True, "alertSound": True}  # Chart's, as the platform answers them
+        self.settings = {"alertPopup": True, "alertSound": True, "wheelZoomSensitivity": 0.7}  # Chart's, as the platform answers them
 
     async def subscribe(self, name, params=None, *, workspace=None, cursor=None):
         assert name == "market.session"

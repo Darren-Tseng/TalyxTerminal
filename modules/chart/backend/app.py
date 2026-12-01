@@ -20,7 +20,7 @@ from .pine.indicators import Catalog, Indicators, Pins
 from .screens import Screens
 from .store import Store
 from .watchlists import Watchlists
-from .wire import AlertDefaults
+from .wire import MAX_WHEEL_ZOOM, MIN_WHEEL_ZOOM, AlertDefaults, ChartSettings
 from .workspace import Workspaces
 
 
@@ -28,6 +28,7 @@ class ChartApp:
     def __init__(self, ctx, data: Path, user_indicators: Path):
         self.ctx = ctx
         self.defaults: dict[str, dict] = {}   # workspace → what its new alerts start with (Chart's settings)
+        self.settings: dict[str, dict] = {}   # workspace → its chart settings (the panel follows them live)
         self.store = Store(data / "chart.db")
         self.layer_store = research.LayerStore(data / "research_layers")
         self.export_folder = data / "exports"
@@ -62,7 +63,8 @@ class ChartApp:
     def snapshot(self, workspace: str) -> dict:
         return {"alerts": self.alerts.all(workspace), "watchlists": self.watchlists.all(workspace),
                 "screens": self.screens.all(workspace), "templates": self.templates(),
-                "alertDefaults": self.defaults.get(workspace, AlertDefaults().model_dump()), "health": self.health()}
+                "alertDefaults": self.defaults.get(workspace, AlertDefaults().model_dump()),
+                "chartSettings": self.settings.get(workspace, ChartSettings().model_dump()), "health": self.health()}
 
     def health(self) -> dict:
         pine = self.engine.health()
@@ -90,6 +92,21 @@ class ChartApp:
         for each in list(self.defaults) if workspace == "global" else [workspace]:
             if each in self.defaults:
                 self.workspaces.publish(each, {"type": "alert_defaults", "value": await self.read_alert_defaults(each)})
+
+    async def read_chart_settings(self, workspace: str) -> dict:
+        """The chart settings the panel follows: Chart's wheel zoom sensitivity, as the platform applies it here."""
+        values = (await self.ctx.call("platform.settings.read", {"module": "chart", "keys": ["wheelZoomSensitivity"],
+                                                                 "workspaceId": workspace}))["values"]
+        # The platform stores what a writer sent; snapshots and the stream never carry a speed outside the declared range.
+        wheel_zoom = min(MAX_WHEEL_ZOOM, max(MIN_WHEEL_ZOOM, float(values["wheelZoomSensitivity"]["value"])))
+        self.settings[workspace] = {"wheelZoom": wheel_zoom}
+        return self.settings[workspace]
+
+    async def chart_settings_changed(self, workspace: str) -> None:
+        """A global change reaches every open workspace that follows it."""
+        for each in list(self.settings) if workspace == "global" else [workspace]:
+            if each in self.settings:
+                self.workspaces.publish(each, {"type": "chart_settings", "value": await self.read_chart_settings(each)})
 
     def copy_workspace(self, source: str, copy: str) -> None:
         """The copy gets its own charts (as they are now, with their saved revisions) and watchlists. Its panels still
@@ -353,6 +370,9 @@ class ChartApp:
         async def opened():
             try:
                 await self.read_alert_defaults(workspace)
+                # The panel may have subscribed before this read finished: send what the snapshot may have missed.
+                self.workspaces.publish(workspace, {"type": "chart_settings",
+                                                    "value": await self.read_chart_settings(workspace)})
                 await redirects.apply(workspace, self)
                 if self.opening.get(workspace) is task:
                     self.alerts.workspace_opened(workspace)
@@ -367,6 +387,7 @@ class ChartApp:
         if opening is not None:
             opening.cancel()
         self.defaults.pop(workspace, None)
+        self.settings.pop(workspace, None)
         self.alerts.workspace_closed(workspace)
         for screen in self.screens.all(workspace):
             if screen["id"] in self.screens.runs:

@@ -12,7 +12,7 @@ from talyx_sdk.i18n import t
 
 from vocabulary.instruments import MarketInstrument
 
-from .codes import MARKET_CALENDARS, fx_canonical, parse_typed
+from .codes import MARKET_CALENDARS, fx_canonical, market_codes, parse_typed
 from .common import MarketError, now_ns
 from .display import place_name, presented
 from .routing import in_worker
@@ -286,14 +286,17 @@ class Instruments:
         candidates = []
         markets = [market] if market else list(MARKET_CALENDARS)
         for name in markets:
-            found = self.identity.find_code(name, code, at)
-            if found:
-                candidates.append(found)
+            for variant in market_codes(name, code):
+                found = self.identity.find_code(name, variant, at)
+                if found:
+                    candidates.append(found)
+                    break
         if not candidates and at is None:
             result = await self.search({"query": code, "markets": [market] if market else None, "limit": 10},
                                        exact_code=True)
-            exact = [r for r in result["results"] if r["instrument"]["symbol"].upper() == code.upper()
-                     or (r["formerCode"] or {}).get("code", "").upper() == code.upper()]
+            wanted = {variant.upper() for name in markets for variant in market_codes(name, code)}
+            exact = [r for r in result["results"] if r["instrument"]["symbol"].upper() in wanted
+                     or (r["formerCode"] or {}).get("code", "").upper() in wanted]
             candidates = [r["instrument"]["instrumentId"] for r in exact]
         candidates = list(dict.fromkeys(candidates))
         if not candidates:

@@ -33,10 +33,10 @@ TOOLS = {
     "measure": (2, "exact", "generated"), "date_range": (2, "exact", "generated"), "price_range": (2, "exact", "generated"),
     "date_price_range": (2, "exact", "generated"), "anchored_vwap": (1, "exact", "generated"),
     "forecast": (3, "exact", "generated"), "long_position": (3, "exact", "generated"),
-    "short_position": (3, "exact", "generated"),
+    "short_position": (3, "exact", "generated"), "volume_profile": (2, "exact", "none"),
 }
 # Tools that read OHLCV over their span belong to the price pane.
-PRICE_PANE_TOOLS = {"regression_trend", "anchored_vwap"}
+PRICE_PANE_TOOLS = {"regression_trend", "anchored_vwap", "volume_profile"}
 PRICE_PANE = "price"
 BRICK_TYPES = ("renko", "kagi", "point_figure", "line_break", "range")
 MAX_UNDO = 100

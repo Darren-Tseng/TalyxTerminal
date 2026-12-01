@@ -8,7 +8,7 @@ import { ChartFeed } from "./feed";
 import type { Magnet } from "./drawings/controller";
 import type { OverlayType } from "./drawings/registry";
 import { PRICE_PANE } from "./wire";
-import type { Alert, AlertDefaults, CatalogEntry, ChartItem, ChartState, Command, Fired, Health, IndicatorRef, MarketProblem, MarketState, Screen, Template, Watchlist, WorkspaceItem } from "./wire";
+import { DEFAULT_CHART_SETTINGS, type Alert, type AlertDefaults, type CatalogEntry, type ChartItem, type ChartSettings, type ChartState, type Command, type Fired, type Health, type IndicatorRef, type MarketProblem, type MarketState, type Screen, type Template, type Watchlist, type WorkspaceItem } from "./wire";
 
 export interface ChartEntry {
   chart: ChartState | null;
@@ -95,6 +95,8 @@ export interface State {
   templates: Record<string, Template>;
   fired: Fired[];
   alertDefaults: AlertDefaults | null;
+  /** Chart's presentation settings (the wheel zoom speed), as the backend reports them for this workspace. */
+  chartSettings: ChartSettings;
   catalog: CatalogEntry[] | null;
   /** The absolute path of the user's indicators folder (from the catalog). */
   indicatorsFolder: string | null;
@@ -105,7 +107,7 @@ export interface State {
   unsaved: Record<string, boolean>;
 }
 
-export const store = createStore<State>(() => ({ charts: {}, overlays: {}, layouts: {}, ui: {}, alerts: {}, watchlists: {}, screens: {}, templates: {}, fired: [], alertDefaults: null, catalog: null, indicatorsFolder: null, health: null, workspaceError: null, unsaved: {} }));
+export const store = createStore<State>(() => ({ charts: {}, overlays: {}, layouts: {}, ui: {}, alerts: {}, watchlists: {}, screens: {}, templates: {}, fired: [], alertDefaults: null, chartSettings: DEFAULT_CHART_SETTINGS, catalog: null, indicatorsFolder: null, health: null, workspaceError: null, unsaved: {} }));
 export const useStore = <T,>(select: (state: State) => T): T => useZustand(store, select);
 
 export function newPanelUi(): PanelUi {
@@ -380,9 +382,10 @@ const COLLECTIONS: Record<string, Keyed> = { alert: "alerts", watchlist: "watchl
 
 function takeWorkspace(item: Exclude<WorkspaceItem, { type: "catalog" }>, listeners: Set<ChartChanged>): void {
   switch (item.type) {
-    case "snapshot": store.setState({ alerts: byId(item.alerts), watchlists: byId(item.watchlists), screens: byId(item.screens), templates: byId(item.templates), alertDefaults: item.alertDefaults, health: item.health }); return;
+    case "snapshot": store.setState({ alerts: byId(item.alerts), watchlists: byId(item.watchlists), screens: byId(item.screens), templates: byId(item.templates), alertDefaults: item.alertDefaults, chartSettings: item.chartSettings ?? DEFAULT_CHART_SETTINGS, health: item.health }); return;
     case "health": store.setState({ health: { pine: item.pine, alertStore: item.alertStore } }); return;
     case "alert_defaults": store.setState({ alertDefaults: item.value }); return;
+    case "chart_settings": store.setState({ chartSettings: item.value }); return;
     case "chart":
       store.setState(state => ({ unsaved: { ...state.unsaved, [item.chartId]: !item.saved } }));
       for (const listener of listeners) listener(item.chartId, item.saved);

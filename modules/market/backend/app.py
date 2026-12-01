@@ -336,6 +336,7 @@ def _official(market: Market) -> list:
     from .sources.coingecko import CoinGecko
     from .sources.crypto import CryptoSource
     from .sources.databento import DatabentoSource
+    from .sources.fugle import FugleSource
     from .sources.gateways import FutuSource, IbSource
     from .sources.hkex import HkexListings
     from .sources.indices import Sp500History
@@ -345,6 +346,6 @@ def _official(market: Market) -> list:
     from .sources.tushare import TushareSource
     from .sources.yahoo import YahooSource
     return [YahooSource(market), CryptoSource(market), NasdaqListings(market), Sp500History(market), SecFilings(market),
-            CoinGecko(market), BaostockSource(market), TushareSource(market), HkexListings(market),
+            CoinGecko(market), BaostockSource(market), TushareSource(market), FugleSource(market), HkexListings(market),
             AlpacaSource(market), SharadarSource(market), DatabentoSource(market), IbSource(market),
             FutuSource(market)]

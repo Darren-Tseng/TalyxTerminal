@@ -25,6 +25,7 @@ import { PriceLabels, lastValueLabel, type PriceLabel, type SeriesLabels } from 
 import { PaneLayout, type PaneRect } from "./paneLayout";
 import type { DrawingSurface, PaneHit } from "../drawings/controller";
 import type { GeometryBar } from "../drawings/types";
+import { clampWheelZoom, wheelZoomFactor } from "./wheelZoom";
 
 export type ScaleMode = "regular" | "log" | "percent" | "indexed";
 export type ScaleSide = "left" | "right";
@@ -47,6 +48,8 @@ export interface ChartViewOptions {
   future?: FutureBars;
   panePositions?(rects: Map<string, PaneRect>): void;
   snapshot?: boolean;
+  /** The wheel's zoom speed against the standard one (Chart's setting wheelZoomSensitivity; 0.7 when left out). */
+  wheelZoom?: number;
 }
 
 export interface CrosshairAt { index: number | null; time: number | null; x: number; y: number; paneIndex: number; fromPointer: boolean }
@@ -132,8 +135,11 @@ export class ChartView implements DrawingSurface {
   side: ScaleSide = "right";
   /** Value of one price unit for position readouts, when the instrument says it. */
   pointValue: number | null = null;
+  /** The wheel's zoom speed against the standard one; only the wheel zoom reads it (not pinch or axis drags). */
+  private wheelZoom: number;
 
   constructor(readonly element: HTMLElement, private options: ChartViewOptions, bars: Bars) {
+    this.wheelZoom = clampWheelZoom(options.wheelZoom);
     this.paneLayout = new PaneLayout(element, tops => this.options.panePositions?.(tops));
     const { colors } = options;
     this.scale = new ZonedTimeScale(options.zone);
@@ -649,6 +655,9 @@ export class ChartView implements DrawingSurface {
     return range ? { ...base, priceRange: range } : base;
   };
 
+  /** Chart's wheel zoom sensitivity changed in the settings window. */
+  setWheelZoom(value: number): void { this.wheelZoom = clampWheelZoom(value); }
+
   autoScale(): boolean { return this.main.priceScale().options().autoScale; }
 
   /** TradingView's Reset chart view: newest bars at the default spacing, price scale back on auto. */
@@ -674,7 +683,8 @@ export class ChartView implements DrawingSurface {
       time.setVisibleLogicalRange({ from: range.from + bars, to: range.to + bars });
       return;
     }
-    const factor = Math.exp(-event.deltaY * (event.deltaMode === 1 ? 0.05 : 0.0015));
+    // Chart's wheel zoom sensitivity scales the wheel's amount only: 1 is the standard speed, lower is slower.
+    const factor = wheelZoomFactor(event.deltaY, event.deltaMode, this.wheelZoom);
     // Zooming out stops once every bar and the right margin fit (TradingView); then the left edge is the first bar.
     const fit = (width - 1) / Math.max(1, this.applied + RIGHT_MARGIN);
     const span = (width - 1) / Math.max(Math.min(spacing, fit), 0.05, Math.min(60, spacing * factor));

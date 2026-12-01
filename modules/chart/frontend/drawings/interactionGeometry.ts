@@ -226,6 +226,7 @@ const HANDLE_ROLES: Partial<Record<OverlayType, readonly string[]>> = {
   price_range: ["value range start", "value range end"],
   date_price_range: ["range start", "range end"],
   anchored_vwap: ["VWAP start time"],
+  volume_profile: ["range start", "range end"],
   forecast: ["forecast origin", "turning point", "forecast target"],
   xabcd: ["X", "A", "B", "C", "D"],
   abcd: ["A", "B", "C", "D"],

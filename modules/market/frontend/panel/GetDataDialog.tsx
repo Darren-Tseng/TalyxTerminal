@@ -7,8 +7,8 @@ import { formatBytes, listOf, marketCall, panelCall, spans, type FetchInput, typ
 import { usePanelContext } from "./MarketPanel";
 
 type Span = typeof spans[number]["value"];
-type Market = "us" | "cn" | "hk" | "crypto";
-const marketName: Record<Market, string> = { us: "US", cn: t("A shares"), hk: "HK", crypto: t("Crypto") };
+type Market = "us" | "cn" | "hk" | "tw" | "crypto";
+const marketName: Record<Market, string> = { us: "US", cn: t("A shares"), hk: "HK", tw: "TW", crypto: t("Crypto") };
 
 /** Something to fetch: an index's members over time, or one instrument. */
 export interface Pickable { id: string; label: string; detail: string; count: number; market: Market; target: FetchTarget }
@@ -31,25 +31,28 @@ export function offersFor(query: string, found: SearchMatches | null, picked: Pi
 
 function marketOf(instrument: Instrument): Market {
   if (instrument.identityVersion !== 2) return "crypto";
-  return instrument.venueId === "CN" ? "cn" : instrument.venueId === "HK" ? "hk" : "us";
+  return instrument.venueId === "CN" ? "cn" : instrument.venueId === "HK" ? "hk"
+    : instrument.venueId === "TW" ? "tw" : "us";
 }
 
 /** Per kind of data and market: what Market fetches it as. A kind no picked market has is not offered. */
 const plan: Record<string, { label: string; kind: FetchKind; markets: Partial<Record<Market, string>> }> = {
-  Daily: { label: t("Daily"), kind: { kind: "bars", timeframe: "1d" }, markets: { us: t("Yahoo, or a keyed source"), cn: t("Baostock, or Tushare with a token"), hk: "Yahoo", crypto: t("The exchange") } },
-  "1 hour": { label: t("1 hour"), kind: { kind: "bars", timeframe: "1h" }, markets: { us: t("Yahoo (2 years), Alpaca (from 2016)"), hk: "Yahoo", crypto: t("The exchange") } },
-  "1 minute": { label: t("1 minute"), kind: { kind: "bars", timeframe: "1m" }, markets: { us: t("Yahoo (30 days), Alpaca (from 2016)"), hk: "Yahoo", crypto: t("The exchange's archives") } },
+  Daily: { label: t("Daily"), kind: { kind: "bars", timeframe: "1d" }, markets: { us: t("Yahoo, or a keyed source"), cn: t("Baostock, or Tushare with a token"), hk: "Yahoo", tw: t("Fugle"), crypto: t("The exchange") } },
+  "1 hour": { label: t("1 hour"), kind: { kind: "bars", timeframe: "1h" }, markets: { us: t("Yahoo (2 years), Alpaca (from 2016)"), hk: "Yahoo", tw: t("Fugle"), crypto: t("The exchange") } },
+  "1 minute": { label: t("1 minute"), kind: { kind: "bars", timeframe: "1m" }, markets: { us: t("Yahoo (30 days), Alpaca (from 2016)"), hk: "Yahoo", tw: t("Fugle"), crypto: t("The exchange's archives") } },
   "Corporate actions": { label: t("Corporate actions"), kind: { kind: "actions" }, markets: { us: "Yahoo", cn: "Baostock", hk: "Yahoo" } },
   Funding: { label: t("Funding"), kind: { kind: "funding_rate" }, markets: { crypto: t("The exchange") } },
   "Open interest": { label: t("Open interest"), kind: { kind: "open_interest" }, markets: { crypto: t("The exchange") } },
 };
 
 /** Rows a year per instrument, and how many years back the source goes at most; a local estimate, not a source query.
- *  US intraday reaches back to 2016 with an Alpaca key; without one Yahoo gives two years of hours and 30 days of minutes. */
+ *  US intraday reaches back to 2016 with an Alpaca key; without one Yahoo gives two years of hours and 30 days of minutes.
+ *  Taiwan comes from Fugle: 247 sessions a year, daily from 2010 and intraday (270 one-minute bars, 5 one-hour bars
+ *  built from 30-minute ones) from 2023-05-23. */
 const perYear = (alpaca: boolean): Record<string, Partial<Record<Market, [number, number]>>> => ({
-  Daily: { us: [252, 64], cn: [242, 36], hk: [247, 26], crypto: [365, 7] },
-  "1 hour": { us: [1_638, alpaca ? 10.8 : 2], hk: [1_360, 60 / 365], crypto: [8_760, 7] },
-  "1 minute": { us: [98_280, alpaca ? 10.8 : 30 / 365], hk: [81_510, 7 / 365], crypto: [525_600, 7] },
+  Daily: { us: [252, 64], cn: [242, 36], hk: [247, 26], tw: [247, 17], crypto: [365, 7] },
+  "1 hour": { us: [1_638, alpaca ? 10.8 : 2], hk: [1_360, 60 / 365], tw: [1_235, 3.6], crypto: [8_760, 7] },
+  "1 minute": { us: [98_280, alpaca ? 10.8 : 30 / 365], hk: [81_510, 7 / 365], tw: [66_690, 3.6], crypto: [525_600, 7] },
   "Corporate actions": { us: [5, 64], cn: [2, 36], hk: [2, 26] },
   Funding: { crypto: [1_095, 7] },
   "Open interest": { crypto: [105_120, 7] },

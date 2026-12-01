@@ -21,10 +21,12 @@ from vocabulary.identity import normalize_timeframe, timeframe_nanoseconds
 from .common import DAY_NS, NS, MarketError
 
 CONTINUOUS = "24_7"
-EXCHANGES = ("XNYS", "XSHG", "XHKG")
+EXCHANGES = ("XNYS", "XSHG", "XHKG", "XTAI")
 _ALIASES = {"XNAS": "XNYS", "XASE": "XNYS", "ARCX": "XNYS", "BATS": "XNYS", "OTCM": "XNYS", "XSHE": "XSHG",
             "XBSE": "XSHG"}
-_STARTS = {"XSHG": "1991-01-01"}
+# XSHG: its Shanghai sessions are defined from 1991. XTAI: Taiwan kept daylight saving until 1979, and a
+# 1960-1979 summer midnight does not exist in Asia/Taipei; 1980 is the first year without it (TW data starts 2010).
+_STARTS = {"XSHG": "1991-01-01", "XTAI": "1980-01-01"}
 # US extended hours (pre-market 04:00, after hours until 20:00 New York time).
 _EXTENDED = {"XNYS": (4 * 3600, 20 * 3600)}
 # A-share closures published after the bundled exchange_calendars: the weekdays of the State Council's

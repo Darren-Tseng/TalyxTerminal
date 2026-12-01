@@ -9,6 +9,7 @@ Data belongs to its sources, and each source sets its own terms. A few examples:
 - **Binance** publishes its historical data files (data.binance.vision) under CC BY-NC-SA 4.0: non-commercial use, including research, open-source education and personal backtesting.
 - **OKX** data, from both its API and its history files, is for your own personal, non-commercial trading and account management under the OKX API Agreement. It may not be resold, redistributed or shown to third parties.
 - **Bitget** has no documented download files; TalyxTerminal uses its API only.
+- **Fugle** provides Taiwan stock data under its market-data terms: one account per person, no reselling or passing the data to third parties, and no derived indices or products built from it. The data is reference material rather than trading advice, TWSE and TPEx rules apply, and you enter your own API key (see [Taiwan stocks](#stocks) below).
 
 TalyxTerminal never redistributes or hosts data: every request goes from your computer to the source.
 
@@ -25,6 +26,8 @@ Exchange data comes from the official APIs and history files: minute bars, fundi
 
 **China A shares.** Baostock’s free data includes delisted stocks. Its weekly lists show which stocks belonged to the CSI 300, CSI 500 and SSE 50 at the time. Paid Tushare data gives each stock’s weight in the index once a month. Backtests use those weights from the date on each list. Until Tushare reports a new member’s weight, it stays blank.
 
+**Taiwan stocks.** Fugle serves the listings, daily bars and quotes of TWSE and TPEx stocks, funds and indices. You enter your own Fugle API key in Market's settings; the platform's secret service stores it, and it never reaches a file, a log or an error message. Daily bars start in 2010 for listed stocks and in 2015 for indices; minute bars start in May 2023, and today's minutes come from the intraday endpoint, so a minute appears once it has closed. Daily bars are final by 16:30 Taipei time, three hours after the 13:30 close. Codes carry their exchange (2330.TW on TWSE, 8069.TWO on TPEx), because the two boards share the four-digit number space.
+
 **Industry history.** For China A shares, TALYX reads the CSRC industry classification from Baostock every quarter. A backtest uses the latest classification available on the date it is testing, so a change can take up to a quarter to appear. For US and Hong Kong stocks, TALYX uses today’s industry throughout the backtest.
 
 **Hong Kong order sizes.** Each stock has a board lot, the number of shares in one standard order. TALYX uses the latest HKEX list for every date in a backtest. It does not model past changes in lot size or the prices you might get when trading less than a full lot.
@@ -40,6 +43,9 @@ Stock price coverage also varies by source.
 - **Hong Kong hourly bars** go back about 60 days. Yahoo's 60-minute bars do not line up with HKEX sessions, so hourly bars are built from 15-minute bars, which Yahoo keeps for about 60 days.
 - **Databento US equities.** XNAS.ITCH covers Nasdaq trades and EQUS.MINI aggregates its participating exchanges and ATSs from March 28, 2023. EQUS.SUMMARY provides daily bars with extended-hours volume. Hourly bars follow trading sessions.
 - **Intraday stock data** carries the source's publication delay.
+- **Fugle rate limits.** Every Fugle plan allows 60 requests a minute on the historical endpoint, and the free plan 60 a minute on the intraday endpoints (paid plans allow up to 2,000). TALYX starts at 60; you can raise "Requests per minute" in the source's settings when your plan allows more.
+- **Fugle volume units.** Minute bars report volume in lots of 1,000 shares while daily bars report shares, so TALYX converts minute volume to shares and a series stays one unit. The 13:30 closing auction arrives as its own row and is folded into the last bar.
+- **Not served by Fugle:** warrants, the emerging market (興櫃) and odd lots. Those instruments stay unavailable until a source covers them.
 
 ## Fetching and real time
 

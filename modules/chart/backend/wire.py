@@ -295,6 +295,18 @@ class AlertDefaults(Model):
     sound: bool = True
 
 
+class ChartSettings(Model):
+    """Chart's presentation settings the panel follows while it is open: 'wheelZoom' is the mouse wheel's zoom
+    speed against the standard one (Chart's setting wheelZoomSensitivity; 1 is the standard speed)."""
+    wheelZoom: float = 0.7
+
+
+# The wheel zoom sensitivity's declared range (Chart's setting wheelZoomSensitivity); the panel clamps as well, and
+# the platform's stored setting is clamped before it is put in a snapshot or sent on the workspace stream.
+MIN_WHEEL_ZOOM = 0.1
+MAX_WHEEL_ZOOM = 3.0
+
+
 class AlertSpec(Model):
     target: Annotated[SeriesTarget | WatchlistTarget, Field(discriminator="kind")]
     conditions: Annotated[list[Condition], Field(min_length=1, max_length=5)]
@@ -711,6 +723,7 @@ class SnapshotItem(TypedDict):
     screens: list[dict]
     templates: list[dict]
     alertDefaults: dict  # AlertDefaults
+    chartSettings: dict  # ChartSettings
     health: Health
 
 
@@ -740,6 +753,12 @@ class AlertDefaultsItem(TypedDict):
     value: dict  # AlertDefaults
 
 
+class ChartSettingsItem(TypedDict):
+    """The chart settings changed (sent to every workspace)."""
+    type: Literal["chart_settings"]
+    value: dict  # ChartSettings
+
+
 class FiredItem(TypedDict):
     type: Literal["fired"]
     event: dict   # Fired
@@ -755,6 +774,6 @@ class CatalogChangedItem(TypedDict):
     type: Literal["catalog"]
 
 
-WorkspaceItem = SnapshotItem | ChartChangedItem | ObjectItem | RemovedItem | AlertDefaultsItem | FiredItem \
-    | HealthItem | CatalogChangedItem
+WorkspaceItem = SnapshotItem | ChartChangedItem | ObjectItem | RemovedItem | AlertDefaultsItem | ChartSettingsItem \
+    | FiredItem | HealthItem | CatalogChangedItem
 __all__ = ["ROUTES", "ChartItem", "WorkspaceItem", "Json", "Id", "Name"]

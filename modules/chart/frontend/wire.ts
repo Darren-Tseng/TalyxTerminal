@@ -108,6 +108,12 @@ export interface AlertSpec {
 export interface Reason { code: string; message: string }
 /** What a new alert's notification starts with; global (Settings › Notifications). Delivery is the platform's. */
 export interface AlertDefaults { toast: boolean; sound: boolean }
+/** Chart's presentation settings the panel follows live: the mouse wheel's zoom speed against the standard one
+    (Chart's setting wheelZoomSensitivity; 1 is the standard speed). */
+export interface ChartSettings { wheelZoom: number }
+export const DEFAULT_CHART_SETTINGS: ChartSettings = { wheelZoom: 0.7 };
+export const MIN_WHEEL_ZOOM = 0.1;
+export const MAX_WHEEL_ZOOM = 3;
 export interface Alert extends AlertSpec {
   id: string; revision: number; state: "active" | "paused" | "triggered" | "expired"; reason?: Reason | null; source?: Reason | null;
   outdated: boolean; createdAt: number; lastFiredAt?: number | null; fireCount: number;
@@ -187,9 +193,10 @@ export type ChartItem =
 // ── workspace stream (`chart.workspace`) ─────────────────────────────────
 
 export type WorkspaceItem =
-  | { type: "snapshot"; alerts: Alert[]; watchlists: Watchlist[]; screens: Screen[]; templates: Template[]; alertDefaults: AlertDefaults; health: Health }
+  | { type: "snapshot"; alerts: Alert[]; watchlists: Watchlist[]; screens: Screen[]; templates: Template[]; alertDefaults: AlertDefaults; chartSettings: ChartSettings; health: Health }
   | ({ type: "health" } & Health)
   | { type: "alert_defaults"; value: AlertDefaults }
+  | { type: "chart_settings"; value: ChartSettings }
   | { type: "chart"; chartId: string; revision: number; saved: boolean }
   | { type: "alert"; value: Alert } | { type: "watchlist"; value: Watchlist } | { type: "screen"; value: Screen } | { type: "template"; value: Template }
   | { type: "alert_removed" | "watchlist_removed" | "screen_removed" | "template_removed"; id: string }

@@ -10,6 +10,7 @@ import { DrawingToolGlyph, ChartGlyph } from "../chart/icons";
 const GROUP_NAMES: Record<OverlayGroup, string> = {
   lines: t("Lines"), channels: t("Channels and pitchforks"), fib_gann: t("Fibonacci and Gann"), geometry: t("Shapes and brushes"),
   annotation: t("Text and notes"), patterns: t("Patterns"), measurement_position: t("Prediction and measurement"),
+  volume: t("Volume"),
 };
 /** TradingView's shortcuts for the tools that have one. */
 export const TOOL_SHORTCUTS: Partial<Record<OverlayType, string>> = { trendline: "Alt+T", hline: "Alt+H", vline: "Alt+V", fib: "Alt+F", rect: "Alt+Shift+R", cross_line: "Alt+C" };
