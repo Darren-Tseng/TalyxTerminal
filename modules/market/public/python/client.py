@@ -38,6 +38,10 @@ class MarketClient:
         """Download what is missing locally for symbols or an index's members (every member for its time in the index; Returns a task id."""
         return await self.ctx.call("market.fetch", input, workspace=workspace)
 
+    async def instruments_browse(self, input: dict, *, workspace: str | None = None) -> Any:
+        """What a search window shows before anything is typed: the crypto exchanges, each with the spot pairs trading Returns the result."""
+        return await self.ctx.call("market.instruments.browse", input, workspace=workspace)
+
     async def instruments_get(self, input: dict, *, workspace: str | None = None) -> Any:
         """Instrument records for up to 500 symbols or instrumentIds, one item each in input order: found, redirect Returns the result."""
         return await self.ctx.call("market.instruments.get", input, workspace=workspace)

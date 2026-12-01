@@ -39,11 +39,12 @@ export interface ChartEntry {
 export type Focus = ({ at: number } | { from: number; to: number | null }) & { seriesId?: string };
 
 export interface SyncOptions { symbol: boolean; interval: boolean; crosshair: boolean; time: boolean; dateRange: boolean }
-/** Starred timeframes sit on the top bar; starred chart types head the chart type menu (TradingView). */
-export interface Favorites { timeframes: string[]; chartTypes: string[]; indicators: string[] }
+/** Starred timeframes sit on the top bar; starred chart types head the chart type menu (TradingView); starred drawing
+    tools float on the chart (their order is the user's, dragged sideways). */
+export interface Favorites { timeframes: string[]; chartTypes: string[]; indicators: string[]; drawingTools: string[] }
 export interface Layout { arrangement: string; charts: string[]; active: string; sync: SyncOptions; favorites: Favorites }
 
-export const DEFAULT_FAVORITES: Favorites = { timeframes: ["1m", "5m", "15m", "1h", "4h", "1d", "1w"], chartTypes: ["candles", "line", "area"], indicators: [] };
+export const DEFAULT_FAVORITES: Favorites = { timeframes: ["1m", "5m", "15m", "1h", "4h", "1d", "1w"], chartTypes: ["candles", "line", "area"], indicators: [], drawingTools: ["trendline", "hline", "rect", "brush"] };
 export const MAX_WORKSPACE_CHARTS = 8;
 
 /** Total charts open across all mounted Chart panels in this workspace (optionally excluding one panel). */
@@ -54,6 +55,10 @@ export function workspaceChartCount(excludePanelId?: string): number {
   }
   return total;
 }
+
+/** The floating favorite-tools toolbar's place in its chart area (top-left, pixels) and whether it is shown. */
+export interface FavoriteToolsUi { x: number; y: number; hidden: boolean }
+export const DEFAULT_FAVORITE_TOOLS: FavoriteToolsUi = { x: 8, y: 64, hidden: false };
 
 export interface PanelUi {
   tool: OverlayType | null;
@@ -71,12 +76,14 @@ export interface PanelUi {
   rightWidth: number;
   /** The chart whose replay start is being picked (Replay in the top bar). */
   replayPick: string | null;
+  /** The floating favorite-tools toolbar (drawing tools starred in the drawing toolbar). */
+  favoriteTools: FavoriteToolsUi;
 }
 
 /** The one overlay a panel has open (a dialog or a large popover); menus keep their own open state. */
 export type Overlay =
   | { kind: "symbol"; mode: "symbol" | "compare"; query: string }
-  | { kind: "symbol"; mode: "watchlist"; query: string; watchlistId: string }
+  | { kind: "symbol"; mode: "watchlist"; query: string; watchlistId: string; sectionId?: string }
   | { kind: "indicators" }
   | { kind: "indicatorSettings"; chartId: string; indicatorId: string }
   | { kind: "drawingSettings"; chartId: string; drawingId: string; tab?: "text" }
@@ -111,7 +118,7 @@ export const store = createStore<State>(() => ({ charts: {}, overlays: {}, layou
 export const useStore = <T,>(select: (state: State) => T): T => useZustand(store, select);
 
 export function newPanelUi(): PanelUi {
-  return { tool: null, magnet: "off", keepDrawing: false, drawingsLocked: false, drawingsHidden: false, rightPanel: null, rightWidth: 300, bottomPanel: null, bottomHeight: 300, script: null, replayPick: null };
+  return { tool: null, magnet: "off", keepDrawing: false, drawingsLocked: false, drawingsHidden: false, rightPanel: null, rightWidth: 300, bottomPanel: null, bottomHeight: 300, script: null, replayPick: null, favoriteTools: { ...DEFAULT_FAVORITE_TOOLS } };
 }
 
 const setChart = (chartId: string, change: (entry: ChartEntry) => Partial<ChartEntry>) =>

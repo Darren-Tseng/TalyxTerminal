@@ -257,6 +257,7 @@ class SourceAdmin:
             entry = self.registry.entry(operation["source"])
             self.registry.set_enabled(operation["source"], op == "enable", call_ctx)
             await self.registry.refresh(operation["source"])
+            self.market.instruments.browse_changed()  # the search window's exchanges are the usable ones
             if op == "enable" and entry.source.supports("catalog"):
                 self.market.instruments.start_loading()
             self.start_switch()

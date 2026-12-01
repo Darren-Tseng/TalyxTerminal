@@ -126,7 +126,7 @@ describe("Block 5 Chart frontend fixes", () => {
       charts,
       active: charts[0],
       sync: { symbol: false, interval: false, crosshair: true, time: false, dateRange: false },
-      favorites: { timeframes: [], chartTypes: [], indicators: [] },
+      favorites: { timeframes: [], chartTypes: [], indicators: [], drawingTools: [] },
     });
     store.setState({
       layouts: {
@@ -207,7 +207,7 @@ describe("Block 5 Chart frontend fixes", () => {
       charts,
       active: charts[0],
       sync: { symbol: false, interval: false, crosshair: true, time: false, dateRange: false },
-      favorites: { timeframes: [], chartTypes: [], indicators: [] },
+      favorites: { timeframes: [], chartTypes: [], indicators: [], drawingTools: [] },
     });
     const feed = new ChartFeed();
     store.setState({

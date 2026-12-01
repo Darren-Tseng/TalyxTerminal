@@ -148,7 +148,8 @@ class CryptoSource(Source):
         "credentials": "none", "paid": False, "supports": ["catalog", "history", "live"],
     }
 
-    # Live endpoints (tests point these at local fake services).
+    # Live endpoints (tests point these at local fake services). The Binance spot stream is the China channel's
+    # mirror here; live_url follows the active channel for it unless an override replaced it.
     urls = {"okx:business": crypto_live.OKX_BUSINESS, "okx:public": crypto_live.OKX_PUBLIC,
             "binance:spot": crypto_live.BINANCE_SPOT, "binance:usdm": crypto_live.BINANCE_USDM,
             "binance:coinm": crypto_live.BINANCE_COINM}
@@ -226,7 +227,7 @@ class CryptoSource(Source):
         def load():
             loader = network.ccxt_client(venue, environment=environment, sync=True)
             if venue == "binance" and environment == "production":
-                loader.urls["api"].update(network.BINANCE_FUTURES_CATALOG)
+                loader.urls["api"].update(network.binance_futures_catalog())
             loader.load_markets()
             return loader
 
@@ -484,10 +485,18 @@ class CryptoSource(Source):
 
     # ── live ────────────────────────────────────────────────────────────────
 
+    def live_url(self, name: str) -> str:
+        """One live stream's endpoint: an explicit override (a test points urls at a local service, or Market replaced
+        it) wins; otherwise the Binance spot stream follows the active data channel."""
+        current = self.urls[name]
+        if name == "binance:spot" and current == CryptoSource.urls[name]:
+            return network.binance_spot_stream()
+        return current
+
     def _pool(self, name: str):
         pool = self._pools.get(name)
         if pool is None:
-            url = self.urls[name]
+            url = self.live_url(name)
             if name.startswith("okx"):
                 pool = crypto_live.okx_pool(self.egress, url, {})
             else:
@@ -762,6 +771,22 @@ class CryptoSource(Source):
             await client.close()
         self._clients.clear()
         self._pro.clear()
+
+    async def endpoint_changed(self) -> None:
+        """The data channel changed: the fast path for a channel switch (not a shutdown). REST and Pro clients are
+        dropped, so the next request, quote or watch dials the new endpoints and reloads its market list then; the
+        live pools move over in place, so a subscriber sees a gap and then live again and open charts recover without
+        reopening."""
+        for name, pool in list(self._pools.items()):
+            await pool.relocate(self.live_url(name))
+        for client in list(self._clients.values()) + list(self._pro.values()):
+            try:
+                await client.close()
+            except Exception:  # noqa: BLE001 - a half-built client must not stop the switch
+                pass
+        self._clients.clear()
+        self._pro.clear()
+        self._loading.clear()
 
 
 _STATUS = re.compile(r"\b(?:GET|POST|PUT|DELETE)\s+\S+\s+([1-5]\d\d)\b|^\S+\s+([1-5]\d\d)\b")

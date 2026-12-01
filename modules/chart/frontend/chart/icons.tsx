@@ -76,6 +76,7 @@ const TOOL_PATHS = {
   gann_fan: <><path d="M3 15 15 3M3 15l12-6M3 15l6-12M3 15h12" /></>,
 
   brush: <><path d="m4 13 8-8 2 2-8 8H4z" /><path d="M4 15h5" /></>,
+  line_brush: <><path d="M3 14 15 4" /><circle cx="3" cy="14" r="1.2" /><circle cx="15" cy="4" r="1.2" /></>,
   highlighter: <><path d="m4 12 7-8 3 3-7 8H4z" /><path d="M3 15h9" strokeWidth="2.8" /></>,
   rect: <rect x="3.5" y="4" width="11" height="10" />,
   rotated_rect: <path d="m6 2 10 6-5 8L1 10z" />,

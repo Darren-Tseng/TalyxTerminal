@@ -68,9 +68,24 @@ describe("Volume Profile drawing", () => {
   it("bounds the bins and the value area to what a profile can use", () => {
     expect(volumeProfileSettings()).toEqual({ bins: DEFAULT_VOLUME_PROFILE_BINS, valueAreaPercent: DEFAULT_VOLUME_PROFILE_VALUE_AREA });
     expect(volumeProfileSettings({ volumeProfileBins: 0, volumeProfileValueArea: 0 })).toEqual({ bins: 1, valueAreaPercent: 1 });
-    expect(volumeProfileSettings({ volumeProfileBins: 500, volumeProfileValueArea: 500 }))
-      .toEqual({ bins: MAX_VOLUME_PROFILE_BINS, valueAreaPercent: 100 });
+    // The row size has no declared limit: only the defensive ceiling and "at least one row" bound it.
+    expect(volumeProfileSettings({ volumeProfileBins: 500, volumeProfileValueArea: 500 }).bins).toBe(500);
+    expect(volumeProfileSettings({ volumeProfileBins: 500, volumeProfileValueArea: 500 }).valueAreaPercent).toBe(100);
+    expect(volumeProfileSettings({ volumeProfileBins: MAX_VOLUME_PROFILE_BINS + 1 }).bins).toBe(MAX_VOLUME_PROFILE_BINS);
     expect(volumeProfileSettings({ volumeProfileBins: 7.6, volumeProfileValueArea: 70.5 }).bins).toBe(8);
+  });
+
+  it("spreads the volume over 250 rows instead of stopping at the old 100-row cap", () => {
+    const profile = buildVolumeProfile([{ timestamp: 0, value: 100 }, { timestamp: 1000, value: 104 }], [
+      bar(500, 100, 104, 40),
+    ], { volumeProfileBins: 250 })!;
+    expect(profile.bins).toHaveLength(250);
+    expect(profile.step).toBeCloseTo(4 / 250, 12);
+    expect(profile.bins[0].low).toBeCloseTo(100, 9);
+    expect(profile.bins[249].high).toBeCloseTo(104, 9);
+    // Spreading 40 over 250 rows keeps the same volume; only the rows get thinner.
+    expect(profile.bins.reduce((sum, bin) => sum + bin.volume, 0)).toBeCloseTo(40, 6);
+    expect(profile.totalVolume).toBeCloseTo(40, 6);
   });
 
   it("reads out the point of control and draws the histogram and the value area through the pane's projection", () => {

@@ -1,5 +1,6 @@
 /* Watchlists: the workspace's lists (Chart's backend keeps them; the workspace stream brings every change) and Market's
-   quotes for the rows shown. */
+   quotes for the rows shown. The section operations are pure so the panel's menus stay thin and their behaviour is
+   testable without a backend. */
 import { useEffect, useState } from "react";
 import type { Json, ModuleContext } from "@talyx/sdk";
 import type { Instrument } from "@talyx/vocab";
@@ -17,12 +18,48 @@ export async function editWatchlist(ctx: ModuleContext, watchlistId: string, cha
   if (patch) await post(ctx, "/watchlists/update", { watchlistId, revision: list.revision, ...patch });
 }
 
-/** A new symbol goes at the end of the list's first section (a list without sections gets one). */
-export function addToWatchlist(ctx: ModuleContext, watchlistId: string, instrument: Instrument): Promise<void> {
+/** A section id nothing uses: "s<n>" after the sections there are (a renamed or deleted section's id stays free). */
+export function nextSectionId(sections: Section[]): string {
+  const used = new Set(sections.map(section => section.id));
+  let index = sections.length + 1;
+  while (used.has(`s${index}`)) index += 1;
+  return `s${index}`;
+}
+
+/** The list's sections with one empty section appended: a new category starts empty, its name from the user. */
+export function addSection(sections: Section[], name: string): Section[] {
+  return [...sections, { id: nextSectionId(sections), name, members: [] }];
+}
+
+/** The list's sections with one renamed; the others (and their members) stay as they were. */
+export function renameSection(sections: Section[], sectionId: string, name: string): Section[] {
+  return sections.map(section => section.id === sectionId ? { ...section, name } : section);
+}
+
+/** The list's sections without one; its members move to the end of the first section left, in their order. Deleting the
+    only section is refused (a list always has at least one), which the panel shows as an error. */
+export function deleteSection(sections: Section[], sectionId: string): { ok: true; sections: Section[] } | { ok: false } {
+  const removed = sections.find(section => section.id === sectionId);
+  if (!removed) return { ok: true, sections };
+  if (sections.length <= 1) return { ok: false };
+  const kept = sections.filter(section => section.id !== sectionId);
+  return { ok: true, sections: kept.map((section, index) => index === 0 ? { ...section, members: [...section.members, ...removed.members] } : section) };
+}
+
+/** The sections with the instrument appended to the chosen section (the first when none is chosen; a list without
+    sections gets one). Null when the list already holds the instrument: a symbol lives in one section of the list. */
+export function addMember(sections: Section[], instrument: Instrument, sectionId?: string): Section[] | null {
+  if (sections.some(section => section.members.some(member => member.instrument.instrumentId === instrument.instrumentId))) return null;
+  if (!sections.length) return [{ id: "main", name: "", members: [{ instrument }] }];
+  const target = Math.max(0, sections.findIndex(section => section.id === sectionId));
+  return sections.map((section, index) => index === target ? { ...section, members: [...section.members, { instrument }] } : section);
+}
+
+/** A new symbol goes at the end of the section the user chose (the '+' menu), else the list's first section. */
+export function addToWatchlist(ctx: ModuleContext, watchlistId: string, instrument: Instrument, sectionId?: string): Promise<void> {
   return editWatchlist(ctx, watchlistId, list => {
-    if (list.sections.some(section => section.members.some(member => member.instrument.instrumentId === instrument.instrumentId))) return null;
-    const [first, ...rest] = list.sections.length ? list.sections : [{ id: "main", name: "", members: [] }];
-    return { sections: [{ ...first, members: [...first.members, { instrument }] }, ...rest] };
+    const sections = addMember(list.sections, instrument, sectionId);
+    return sections ? { sections } : null;
   });
 }
 

@@ -90,6 +90,17 @@ def test_a_venues_market_list_is_parsed_off_the_event_loop(tmp_path, monkeypatch
     stopped); it is fetched and parsed in a worker thread and handed to the venue's client whole."""
     from ccxt.base.exchange import Exchange
 
+    from modules.market.backend import network
+
+    # The recorded Binance market list came from the mainland-accessible mirrors, the China data channel.
+    network.set_channel("china")
+    try:
+        _parsed_off_the_event_loop(tmp_path, monkeypatch, Exchange)
+    finally:
+        network.set_channel("international")
+
+
+def _parsed_off_the_event_loop(tmp_path, monkeypatch, Exchange):
     from modules.market.backend.app import Market
     from tests.fixtures.market.replay import CcxtReplay, ReplayEgress
 

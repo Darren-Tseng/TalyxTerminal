@@ -2,9 +2,16 @@
    settings. Global only: sources and keys belong to this computer, not to a workspace. */
 import { t } from "./i18n";
 import { useCallback, useEffect, useState } from "react";
-import { TxButton, TxDialog, TxRow, TxSettingsGroup, TxSettingsNote, TxSettingsPage, TxSwitch, TxTag, type ModuleContext } from "@talyx/sdk";
+import { TxButton, TxDialog, TxRow, TxSegmented, TxSettingsGroup, TxSettingsNote, TxSettingsPage, TxSwitch, TxTag, type Json, type ModuleContext } from "@talyx/sdk";
 import { errorText, listOf, marketCall, panelCall, sourceOf, testResultOf, type Source, type SourceTest, type SourcesAnswer, type TestResult } from "./panel/data";
 import { groupsOf, SourceFields, StatusCell } from "./panel/Sources";
+
+const channels = [
+  { value: "international", label: t("International (direct)") },
+  { value: "china", label: t("China (mainland-accessible mirrors)") },
+];
+
+type SettingValues = { values: Record<string, { value: Json }> };
 
 export function SourcesSettings({ ctx }: { ctx: ModuleContext }) {
   const [sources, setSources] = useState<Source[] | null>(null);
@@ -12,6 +19,36 @@ export function SourcesSettings({ ctx }: { ctx: ModuleContext }) {
   const [results, setResults] = useState<Record<string, TestResult>>({});
   const [testing, setTesting] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<string | null>(null);
+  const [channel, setChannel] = useState<string | null>(null);
+
+  // Market's data channel is a platform setting: the endpoints every exchange source uses follow it.
+  const readChannel = useCallback(async () => {
+    try {
+      const answer = await ctx.actions.call<SettingValues>("platform.settings.read",
+        { module: "market", workspaceId: "global", keys: ["dataChannel"] });
+      const value = answer.values.dataChannel?.value;
+      setChannel(typeof value === "string" ? value : "international");
+    } catch (error) { setProblem(errorText(error)); }
+  }, [ctx]);
+  useEffect(() => { void readChannel(); }, [readChannel]);
+  useEffect(() => {
+    let closed = false;
+    let close: (() => Promise<void>) | null = null;
+    void ctx.streams.subscribe("platform.settings.changes", {}, item => {
+      const change = item as { module?: string; keys?: string[] };
+      if (change.module === "market" && (change.keys ?? []).includes("dataChannel")) void readChannel();
+    }).then(subscription => { if (closed) void subscription.close(); else close = subscription.close; }, () => undefined);
+    return () => { closed = true; void close?.(); };
+  }, [ctx, readChannel]);
+  const useChannel = async (next: string) => {
+    const previous = channel;
+    setChannel(next);
+    setProblem(null);
+    try {
+      await ctx.actions.call("platform.settings.write",
+        { module: "market", workspaceId: "global", values: { dataChannel: next } });
+    } catch (error) { setChannel(previous); setProblem(errorText(error)); }
+  };
 
   const refresh = useCallback(async () => {
     try { setSources((await panelCall<SourcesAnswer>(ctx, "sources")).sources.map(sourceOf)); }
@@ -69,6 +106,17 @@ export function SourcesSettings({ ctx }: { ctx: ModuleContext }) {
   // The panel's bands (Needs attention, In use, Not set up, ...), each a titled group with its count; Test all on the first.
   const groups = sources ? groupsOf(sources) : [];
   return <TxSettingsPage lede={t("Where Market gets its data. Sources and their keys belong to this computer, for every workspace. The Market panel's Sources tab shows the same sources, with what each gives and the data it keeps.")}>
+    <TxSettingsGroup title={t("Data channel")}>
+      {channel === null
+        ? <TxSettingsNote>{t("Loading…")}</TxSettingsNote>
+        : <TxRow title={t("Data channel")}
+            detail={t("Which endpoints Market's exchange data uses. International dials the exchanges directly; China uses the mirrors reachable from mainland China. Yahoo and OKX use the same endpoints either way.")}>
+            <div className="tx-row tx-nowrap" data-setting="dataChannel">
+              <TxSegmented label={t("Data channel")} value={channel} options={channels}
+                onChange={next => void useChannel(next)} />
+            </div>
+          </TxRow>}
+    </TxSettingsGroup>
     {(problem || !sources) && <TxSettingsGroup action={testAll}>
       {problem ? <TxSettingsNote tone="error">{problem}</TxSettingsNote> : <TxSettingsNote>{t("Loading…")}</TxSettingsNote>}
     </TxSettingsGroup>}

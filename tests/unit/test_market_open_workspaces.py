@@ -74,14 +74,31 @@ class WorkspaceChanges:
         yield  # this stream stays open without emitting a workspace change
 
 
+class SettingsChanges:
+    """Market's settings stream: it never emits here, and ends when Market closes it."""
+
+    def __init__(self):
+        self.close = AsyncMock()
+
+    async def __aiter__(self):
+        await asyncio.Future()
+        yield  # an async generator that never emits
+
+
 async def start_market(tmp_path, changes, monkeypatch):
     from talyx_sdk import rest_profiles
 
     from modules.market.backend import app
 
+    settings = SettingsChanges()
+
+    async def subscribe(name):
+        return settings if name == "platform.settings.changes" else changes
+
     ctx = SimpleNamespace(platform=SimpleNamespace(storage=AsyncMock(return_value={"dataDir": str(tmp_path)}),
+                                                   setting=AsyncMock(return_value="international"),
                                                    open_workspaces=AsyncMock(return_value=[])),
-                          watch_extensions=Mock(), subscribe=AsyncMock(return_value=changes),
+                          watch_extensions=Mock(), subscribe=subscribe,
                           extensions=AsyncMock(return_value=[]))
     market = Market(ctx, tmp_path, sources=[])
     monkeypatch.setattr(app, "Market", lambda ctx, path: market)

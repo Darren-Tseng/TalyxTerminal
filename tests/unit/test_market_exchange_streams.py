@@ -6,8 +6,17 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from modules.market.backend import network
 from modules.market.backend.sources.base import Target
 from modules.market.backend.sources.crypto import CryptoSource
+
+
+@pytest.fixture(autouse=True)
+def international_channel():
+    """These exchange sockets are the international channel's (the recorded CCXT frames are shape-only)."""
+    network.set_channel("international")
+    yield
+    network.set_channel("international")
 
 
 def market(symbol, native, kind):
@@ -59,7 +68,7 @@ def test_market_subscription_receives_its_exchange_frame(venue, kind, symbol, na
                 client.handle_protobuf_message(socket, {"channel": channel, "sendTime": "60000",
                     "publicMiniTicker": {"symbol": native, "price": "100", "rate": "0.01", "quantity": "3", "volume": "300"}})
             else:
-                assert url.startswith("wss://data-stream.binance.vision/ws")
+                assert url.startswith("wss://stream.binance.com:9443/ws")
                 client.handle_tickers(socket, {"e": "24hrTicker", "E": 60000, "s": native, "c": "100"})
             key = hashes[0] if isinstance(hashes, list) else hashes
             return pending[key]

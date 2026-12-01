@@ -279,6 +279,18 @@ class WsPool:
             self._spawn(self._rotate_later(fresh))
             return
 
+    async def relocate(self, url: str) -> None:
+        """Dial another endpoint (Market's data channel changed). Each connection reports a gap and reopens at the new
+        address through the normal reconnect path, so subscribers keep their streams and recover without reopening."""
+        if url == self.url:
+            return
+        self.url = url
+        problem = {"code": "source_unavailable", "message": t("Reconnecting…"), "sourceId": self.source_id,
+                   "status": None, "retryAt": None}
+        for connection in list(self.connections):
+            if not connection.reconnecting:
+                await self.lost(connection, problem)
+
     async def close(self) -> None:
         for task in list(self._tasks):
             task.cancel()

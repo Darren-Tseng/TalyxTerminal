@@ -571,6 +571,8 @@ export function buildOverlayGeometry(
     case "path":
     case "polyline": return segmentedLines(stream);
     case "brush": return freehand(stream, "brush").map((figure) => ({ ...figure, key: "path" }));
+    // The old brush gesture, kept as its own tool: a straight line from the press to the cursor, two points.
+    case "line_brush": return [line([a, b])];
     case "highlighter": return freehand(stream, "highlighter").map((figure) => ({ ...figure, key: "path" }));
     case "regression_trend": {
       const projected = runtime.projectedRegression;

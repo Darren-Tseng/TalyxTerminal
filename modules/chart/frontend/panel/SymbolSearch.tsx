@@ -12,9 +12,12 @@ export function SymbolSearch({ ctx, panelId, mode, query, watchlistId }: { ctx: 
   const close = () => openOverlay(panelId, null);
   const current = useStore(state => state.charts[state.layouts[panelId]?.active ?? ""]?.chart?.document.instrument.instrumentId);
   const picked = (instrument: Instrument) => {
+    // Read the overlay before close() clears it: the watchlist's '+' menu put the chosen section on it.
+    const overlay = store.getState().overlays[panelId];
+    const sectionId = overlay?.kind === "symbol" && overlay.mode === "watchlist" ? overlay.sectionId : undefined;
     close();
     const layout = store.getState().layouts[panelId];
-    if (mode === "watchlist") { void chartAction(layout.active, () => addToWatchlist(ctx, watchlistId!, instrument)); return; }
+    if (mode === "watchlist") { void chartAction(layout.active, () => addToWatchlist(ctx, watchlistId!, instrument, sectionId)); return; }
     if (mode === "compare") {
       // TradingView turns the price scale to percent when a symbol is compared.
       const document = store.getState().charts[layout.active].chart!.document, scale = document.display.scale ?? {};

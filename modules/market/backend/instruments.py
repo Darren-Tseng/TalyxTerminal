@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import math
 import time
 from weakref import WeakValueDictionary
 
@@ -12,6 +13,7 @@ from talyx_sdk.i18n import t
 
 from vocabulary.instruments import MarketInstrument
 
+from . import network
 from .codes import MARKET_CALENDARS, fx_canonical, market_codes, parse_typed
 from .common import MarketError, now_ns
 from .display import place_name, presented
@@ -19,6 +21,35 @@ from .routing import in_worker
 
 DISCOVERY_MEMORY = 600.0
 CATALOG_REFRESH_NS = 24 * 3600 * 10**9
+# The search window's exchange groups: a batch ticker request per venue, a venue that takes longer is reported as
+# unreachable, and the ranking is kept for a minute (it is a snapshot, not a live quote).
+BROWSE_SECONDS = 60.0
+BROWSE_TIMEOUT = 4.0
+BROWSE_INSTRUMENTS = 6
+# Quotes a pair's 24-hour quote volume can be compared in; other quotes value the base differently.
+BROWSE_QUOTES = ("USDT", "USDC", "USD")
+
+
+def quote_volume(ticker) -> float | None:
+    """One ticker's 24-hour quote volume, from the venue's value or from base volume times last price."""
+    if not isinstance(ticker, dict):
+        return None
+    value = ticker.get("quoteVolume")
+    if value is None:
+        base, last = ticker.get("baseVolume"), ticker.get("last")
+        if base is None or last is None:
+            return None
+        value = base * last
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def volume_text(value: float) -> str:
+    """A 24-hour quote volume as the contract's Decimal (no exponent, no binary float noise)."""
+    return f"{value:.2f}"
 
 
 def _cursor(value: dict) -> str:
@@ -42,6 +73,7 @@ class Instruments:
         self._first_pages: dict[tuple[str, str, str], asyncio.Event] = {}
         self._environments: dict[tuple[str, str], list[dict]] = {}
         self._discoveries: dict[tuple, tuple[float, list[str]]] = {}
+        self._browse: tuple[float, list[dict]] | None = None
         # Callers share a lock only while looking up the same text, scope and set of enabled providers.
         self._discovery_locks: WeakValueDictionary[tuple, asyncio.Lock] = WeakValueDictionary()
 
@@ -234,6 +266,110 @@ class Instruments:
         return {"instrument": record, "matched": item["matched"], "formerCode": item["formerCode"],
                 "local": self.market.has_local(record["instrumentId"], environment),
                 "series": self.market.extra_series(record)[:20] if environment == "production" else []}
+
+    # ── the search window's exchange groups ────────────────────────────────
+
+    def browse_changed(self) -> None:
+        """Forget the exchange ranking: the data channel changed, or sources came and went."""
+        self._browse = None
+
+    def browse_venues(self) -> list[str]:
+        """The crypto exchanges a search window can show: catalog-capable CCXT venues that are usable now."""
+        return sorted({source_id for source_id, entry in self.market.registry.entries.items()
+                       if getattr(entry.source, "id", None) == "ccxt"
+                       and "catalog" in entry.descriptor["supports"]
+                       and self.market.registry.usable(entry)})
+
+    async def browse(self, value: dict) -> dict:
+        """The exchange groups a search window shows before anything is typed, ordered by BTC 24-hour quote volume."""
+        groups = await self._browse_groups()
+        venue = value.get("venue")
+        if venue:
+            groups = [group for group in groups if group["venueId"] == venue]
+        return {"venues": groups}
+
+    async def _browse_groups(self) -> list[dict]:
+        cached = self._browse
+        if cached is not None and cached[0] > time.monotonic():
+            return cached[1]
+        venues = self.browse_venues()
+        # One batch request per venue, in parallel and bounded: the window opens on what answers, and a venue that
+        # does not answer is one reported group rather than a wait.
+        groups = list(await asyncio.gather(*(self._venue_group(venue) for venue in venues)))
+        preference = {venue: index for index, venue in enumerate(network.venue_preference())}
+        # Ranking is by volume; a venue with no measured volume goes last, and the channel's preferred venues come
+        # first when volumes rank the same.
+        groups.sort(key=lambda group: (group["_volume"] is None, -(group["_volume"] or 0.0),
+                                       preference.get(group["venueId"], len(preference)), group["venueId"]))
+        for group in groups:
+            group.pop("_volume", None)
+        self._browse = (time.monotonic() + BROWSE_SECONDS, groups)
+        return groups
+
+    async def _venue_group(self, venue: str) -> dict:
+        name = place_name(venue)
+        problem = None
+        try:
+            markets, tickers = await asyncio.wait_for(self._tickers(venue), BROWSE_TIMEOUT)
+        except TimeoutError:
+            problem = MarketError("source_unavailable", t("{Source} didn't answer in time", Source=name),
+                                  source_id=venue).problem()
+        except MarketError as exc:
+            problem = exc.problem()
+        if problem is not None:
+            return {"venueId": venue, "venueName": name, "volume": None, "problem": problem,
+                    "instruments": [], "_volume": None}
+        return self._venue_ranking(venue, markets, tickers)
+
+    async def _tickers(self, venue: str) -> tuple[dict, dict]:
+        """A venue's whole spot market in one batch ticker request. It goes through the source's own call mapping, so
+        a refusal or rate limit keeps its code and retry time, and through the CCXT client's shared request queue."""
+        entry = self.market.registry.entry(venue)
+        source = entry.source
+        client = source.client(venue)
+        fetch_tickers = getattr(client, "fetch_tickers", None)
+        if not client.has.get("fetchTickers") or fetch_tickers is None:
+            raise MarketError("unsupported", t("{Source} can't list every instrument at once", Source=place_name(venue)),
+                              source_id=venue)
+        markets = await source.markets(venue)
+        # A client that defaults to derivatives (Bybit, Hyperliquid) answers swap tickers unless spot is asked for.
+        params = {} if client.options.get("defaultType") in (None, "spot") else {"type": "spot"}
+        tickers = await source._call(venue, fetch_tickers, None, params)  # the source's error mapping and retry time
+        return markets, tickers if isinstance(tickers, dict) else {}
+
+    def _venue_ranking(self, venue: str, markets: dict, tickers: dict) -> dict:
+        volumes = {}
+        for symbol, market in markets.items():
+            if not market.get("spot") or market.get("quote") not in BROWSE_QUOTES:
+                continue
+            if market.get("active") is False:  # delisted: the venue still lists it but it cannot be traded
+                continue
+            volume = quote_volume(tickers.get(symbol))
+            if volume is not None:
+                volumes[symbol] = volume
+        # The venue's size as its BTC market's 24-hour quote volume; failing that, its whole spot market's.
+        btc = next((volumes[symbol] for quote in BROWSE_QUOTES for symbol, market in markets.items()
+                    if market.get("base") == "BTC" and market.get("quote") == quote and symbol in volumes), None)
+        measured = btc if btc is not None else (sum(volumes.values()) if volumes else None)
+        ranked = sorted(volumes.items(), key=lambda item: item[1], reverse=True)[:BROWSE_INSTRUMENTS]
+        instruments = [record for record in (self._browse_record(venue, markets[symbol]) for symbol, _ in ranked)
+                       if record is not None]
+        return {"venueId": venue, "venueName": place_name(venue),
+                "volume": volume_text(measured) if measured is not None else None,
+                "problem": None, "instruments": instruments, "_volume": measured}
+
+    def _browse_record(self, venue: str, market: dict) -> dict | None:
+        """The instrument record of one CCXT market, as the search results carry them."""
+        from .sources.crypto import record_of
+
+        try:
+            record = MarketInstrument.from_wire({**record_of(venue, market, {}), "instrumentId": None}).wire_dict()
+        except (TypeError, ValueError, KeyError):  # a market shape Market cannot name is left out, not fatal
+            return None
+        stored = self.identity.record(record["instrumentId"]) if self.identity is not None else None
+        if stored is not None and stored.get("name") is not None:
+            record["name"] = stored["name"]
+        return presented(record)
 
     def venue_states(self, value: dict) -> list[dict]:
         states = []

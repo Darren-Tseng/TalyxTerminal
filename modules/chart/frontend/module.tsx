@@ -39,7 +39,9 @@ export async function initialLayout(ctx: ModuleContext): Promise<Layout> {
     // A copied workspace's panels name the original's charts; its own copies stand for them.
     const { charts } = await post(ctx, "/charts/adopt", { chartIds: input.layout.charts });
     for (const [originalId, adoptedId] of Object.entries(charts)) adoptedOriginals.set(adoptedId, originalId);
-    const layout = { ...input.layout, charts: input.layout.charts.map(chartId => charts[chartId]), active: charts[input.layout.active] ?? input.layout.active };
+    // Favorites saved before a favorite kind existed (drawing tools) take the defaults for the kinds they lack.
+    const layout = { ...input.layout, charts: input.layout.charts.map(chartId => charts[chartId]), active: charts[input.layout.active] ?? input.layout.active,
+      favorites: { ...DEFAULT_FAVORITES, ...input.layout.favorites } };
     for (const chartId of layout.charts) openChart(ctx, chartId);
     return layout;
   }

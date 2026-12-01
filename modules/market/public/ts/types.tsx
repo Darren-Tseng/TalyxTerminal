@@ -135,6 +135,10 @@ fetch: {
 input: Fetch
 output: FetchOutput
 }
+"instruments.browse": {
+input: InstrumentsBrowseInput
+output: InstrumentsBrowseOutput
+}
 "instruments.get": {
 input: Get
 output: Matches
@@ -606,6 +610,31 @@ failureCounts: {
 [k: string]: FailureCountsAdditionalProperty
 }
 state?: (("completed" | "interrupted" | "cancelled") | null)
+}
+export interface InstrumentsBrowseInput {
+/**
+ * Only this exchange (a venue id such as binance or okx); every crypto exchange that can be browsed by default.
+ */
+venue?: (string | null)
+}
+export interface InstrumentsBrowseOutput {
+venues: BrowseVenue[]
+}
+export interface BrowseVenue {
+venueId: string
+venueName: string
+/**
+ * The exchange's 24-hour quote volume: its BTC spot pair's (USDT, then USDC, then USD), else its whole spot market's. Null when the exchange could not be asked.
+ */
+volume: (Decimal | null)
+/**
+ * Why the exchange answered with no instruments (unreachable, rate limited, no batch tickers); null when it answered.
+ */
+problem: (Problem | null)
+/**
+ * Up to six spot pairs whose quote is USDT, USDC or USD, highest 24-hour quote volume first; retired and delisted contracts are left out.
+ */
+instruments: Instrument[]
 }
 export interface Get {
 limit?: number
@@ -1674,7 +1703,7 @@ required: boolean
 }
 
 export const MODULE = "market";
-export const ACTIONS = ["calendar.bar_times", "calendar.sessions", "downloads", "estimate_fetch", "export", "fetch", "instruments.get", "instruments.search", "instruments.terms", "read_coverage", "read_data", "read_option_chain", "read_quotes", "read_research", "read_series", "read_source", "scan_import", "write_data", "write_source"] as const;
+export const ACTIONS = ["calendar.bar_times", "calendar.sessions", "downloads", "estimate_fetch", "export", "fetch", "instruments.browse", "instruments.get", "instruments.search", "instruments.terms", "read_coverage", "read_data", "read_option_chain", "read_quotes", "read_research", "read_series", "read_source", "scan_import", "write_data", "write_source"] as const;
 /** Actions that answer with a task id at once; read the result with platform.tasks. */
 export const TASKS = ["export", "fetch", "write_data", "write_source"] as const;
 export type Actions = { [K in (typeof ACTIONS)[number]]: ContractTypes[K] };

@@ -230,6 +230,25 @@
     }
    ]
   },
+  "instruments.browse": {
+   "description": "What a search window shows before anything is typed: the crypto exchanges, each with the spot pairs trading\nmost. Exchanges are ordered by BTC 24-hour quote volume (failing that, by their whole spot market's), and each\ncarries up to six instruments ordered by 24-hour quote volume; only pairs quoted in USDT, USDC or USD count, and\nretired or delisted contracts are left out. An exchange that cannot be asked is listed with a problem and no\ninstruments. Stock markets have no volume-ranking source, so only crypto exchanges are listed. venue narrows the\nanswer to one exchange; the ranking is a snapshot kept for a minute.",
+   "effects": [
+    "read"
+   ],
+   "task": false,
+   "input": {
+    "$ref": "#/$defs/InstrumentsBrowseInput"
+   },
+   "output": {
+    "$ref": "#/$defs/InstrumentsBrowseOutput"
+   },
+   "examples": [
+    {},
+    {
+     "venue": "binance"
+    }
+   ]
+  },
   "instruments.get": {
    "description": "Instrument records for up to 500 symbols or instrumentIds, one item each in input order: found, redirect\n(the ID was merged into another; previousId is the one given), ambiguous (with candidates; qualify the code,\ne.g. US:DASH) or not_found. at reads a code as it was on that date. include [\"codes\"] adds the code history.\nrecords is for modules moving saved instrument records between data directories.",
    "effects": [
@@ -817,7 +836,26 @@
    }
   }
  },
- "settings": {},
+ "settings": {
+  "dataChannel": {
+   "title": "Data channel",
+   "description": "Which endpoints Market's exchange data uses. International dials the exchanges directly; China uses the mirrors reachable from mainland China (Binance's market data). Yahoo and OKX use the same endpoints either way.",
+   "globalOnly": true,
+   "group": "Market",
+   "schema": {
+    "enum": [
+     "international",
+     "china"
+    ],
+    "type": "string"
+   },
+   "default": "international",
+   "options": {
+    "international": "International (direct)",
+    "china": "China (mainland-accessible mirrors)"
+   }
+  }
+ },
  "$defs": {
   "AdapterId": {
    "maxLength": 256,
@@ -1029,6 +1067,58 @@
   "BasisRowsAdditionalProperty": {
    "minimum": 1,
    "type": "integer"
+  },
+  "BrowseVenue": {
+   "additionalProperties": false,
+   "properties": {
+    "venueId": {
+     "title": "Venueid",
+     "type": "string"
+    },
+    "venueName": {
+     "title": "Venuename",
+     "type": "string"
+    },
+    "volume": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/Decimal"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "description": "The exchange's 24-hour quote volume: its BTC spot pair's (USDT, then USDC, then USD), else its whole spot market's. Null when the exchange could not be asked."
+    },
+    "problem": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/Problem"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "description": "Why the exchange answered with no instruments (unreachable, rate limited, no batch tickers); null when it answered."
+    },
+    "instruments": {
+     "description": "Up to six spot pairs whose quote is USDT, USDC or USD, highest 24-hour quote volume first; retired and delisted contracts are left out.",
+     "items": {
+      "$ref": "#/$defs/Instrument"
+     },
+     "title": "Instruments",
+     "type": "array"
+    }
+   },
+   "required": [
+    "venueId",
+    "venueName",
+    "volume",
+    "problem",
+    "instruments"
+   ],
+   "title": "BrowseVenue",
+   "type": "object"
   },
   "CalendarBarTimesInput": {
    "additionalProperties": false,
@@ -3935,6 +4025,43 @@
     "symbol"
    ],
    "title": "InstrumentTerms",
+   "type": "object"
+  },
+  "InstrumentsBrowseInput": {
+   "additionalProperties": false,
+   "properties": {
+    "venue": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Only this exchange (a venue id such as binance or okx); every crypto exchange that can be browsed by default.",
+     "title": "Venue"
+    }
+   },
+   "title": "InstrumentsBrowseInput",
+   "type": "object"
+  },
+  "InstrumentsBrowseOutput": {
+   "additionalProperties": false,
+   "properties": {
+    "venues": {
+     "items": {
+      "$ref": "#/$defs/BrowseVenue"
+     },
+     "title": "Venues",
+     "type": "array"
+    }
+   },
+   "required": [
+    "venues"
+   ],
+   "title": "InstrumentsBrowseOutput",
    "type": "object"
   },
   "Item1": {

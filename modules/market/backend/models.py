@@ -2384,6 +2384,43 @@ class InstrumentsSearchOutput(Model):
     file: Artifact | None = None
 
 
+class InstrumentsBrowseInput(Model):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    venue: str | None = None
+    """
+    Only this exchange (a venue id such as binance or okx); every crypto exchange that can be browsed by default.
+    """
+
+
+class BrowseVenue(Model):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    venueId: str
+    venueName: str
+    volume: Decimal | None
+    """
+    The exchange's 24-hour quote volume: its BTC spot pair's (USDT, then USDC, then USD), else its whole spot market's. Null when the exchange could not be asked.
+    """
+    problem: Problem | None
+    """
+    Why the exchange answered with no instruments (unreachable, rate limited, no batch tickers); null when it answered.
+    """
+    instruments: list[Instrument]
+    """
+    Up to six spot pairs whose quote is USDT, USDC or USD, highest 24-hour quote volume first; retired and delisted contracts are left out.
+    """
+
+
+class InstrumentsBrowseOutput(Model):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    venues: list[BrowseVenue]
+
+
 class Item(Model):
     model_config = ConfigDict(
         extra="forbid",

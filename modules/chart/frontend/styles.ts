@@ -20,7 +20,7 @@ export const chartStyles = `
 
 .chart-body { flex: 1 1 auto; display: flex; min-height: 0; min-width: 0; }
 .chart-body > .tx-split { flex: 1 1 auto; min-width: 0; min-height: 0; }
-.chart-main { flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; }
+.chart-main { position: relative; flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; }
 .chart-main-row { flex: 1 1 auto; display: flex; min-width: 0; min-height: 0; }
 
 .chart-bottom { flex: none; display: flex; flex-direction: column; min-height: 0; position: relative; border-top: var(--tx-hairline) solid var(--tx-line); }
@@ -63,7 +63,8 @@ export const chartStyles = `
 .chart-watch-symbol { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--tx-text); font-weight: var(--tx-weight-medium); }
 .chart-watch-value[data-direction="up"] { color: var(--tx-up); }
 .chart-watch-value[data-direction="down"] { color: var(--tx-down); }
-.chart-watch-section { width: 100%; }
+.chart-watch-section-head { display: flex; align-items: center; gap: var(--tx-space-1); }
+.chart-watch-section { flex: 1 1 auto; min-width: 0; }
 .chart-watch-details { flex: none; display: flex; flex-direction: column; gap: var(--tx-space-1); padding: var(--tx-space-2); border-top: var(--tx-hairline) solid var(--tx-line); }
 .chart-watch-details-head { display: flex; flex-direction: column; gap: 2px; }
 .chart-watch-details-price { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: var(--tx-space-2); font-variant-numeric: tabular-nums; }
@@ -95,6 +96,20 @@ export const chartStyles = `
 .chart-dt-menu-title, .chart-layouts-title { padding: var(--tx-space-1) var(--tx-space-2); font-size: var(--tx-size-xs); color: var(--tx-text-3); }
 .chart-dt-menu .tx-btn { display: flex; align-items: center; gap: var(--tx-space-2); }
 .chart-dt-menu kbd { margin-left: auto; }
+.chart-dt-row { display: flex; align-items: center; }
+.chart-dt-row > .tx-btn { flex: 1 1 auto; }
+.chart-dt-row > .tx-icon-btn { visibility: hidden; }
+.chart-dt-row:hover > .tx-icon-btn, .chart-dt-row > .tx-icon-btn[data-tone="active"] { visibility: visible; }
+
+/* The floating favorite-tools bar over the chart: dragged by its handle, reordered by dragging a tool sideways. */
+.chart-favtools { position: absolute; z-index: 3; display: flex; align-items: center; gap: 2px; padding: 2px; border-radius: var(--tx-radius-menu); user-select: none; }
+.chart-favtools[data-dragging] { cursor: grabbing; }
+.chart-ft-handle { flex: none; display: flex; align-items: center; justify-content: center; width: 10px; height: 22px; overflow: hidden; cursor: grab; color: var(--tx-text-3); font-size: var(--tx-size-xs); line-height: 1; touch-action: none; }
+.chart-ft-handle:active { cursor: grabbing; }
+.chart-ft-tools { display: flex; align-items: center; gap: 1px; }
+.chart-ft-slot { display: flex; touch-action: none; }
+.chart-ft-slot[data-dragging] { opacity: .55; border-radius: var(--tx-radius-xs); box-shadow: inset 0 0 0 var(--tx-hairline) var(--tx-ember); }
+.chart-ft-close { margin-left: 1px; }
 
 .chart-starlist { display: flex; flex-direction: column; min-width: 220px; max-height: 70vh; overflow: auto; padding: var(--tx-space-1) 0; }
 .chart-starlist-group + .chart-starlist-group { border-top: var(--tx-hairline) solid var(--tx-line); margin-top: var(--tx-space-1); padding-top: var(--tx-space-1); }

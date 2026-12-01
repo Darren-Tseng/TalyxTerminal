@@ -5,8 +5,8 @@ import { t } from "../i18n";
    - The engine's visible series hold only a window of the bars around the view (from `firstRow`); the bars before it
      stay on the time scale as whitespace, so logical indexes are bar indexes everywhere. Lightweight Charts walks every
      row of a series on each paint after a data change, so 8 live charts of 10,000 bars would cost ~100 ms a tick.
-   - Following the newest bar and wheel zoom anchored on it are done here (the engine anchors zoom at the cursor and stops
-     following once the right end is whitespace, engine spike pitfalls 5 and 6). */
+   - Following the newest bar and the wheel zoom anchored at the pointer are done here (the engine anchors zoom at the
+     cursor and stops following once the right end is whitespace, engine spike pitfalls 5 and 6). */
 import {
   createChartEx, createTextWatermark, CrosshairMode, PriceScaleMode, LineSeries, LineStyle,
   type ITextWatermarkPluginApi, type IPriceLine, type AutoscaleInfo,
@@ -24,8 +24,8 @@ import { countdownText } from "./countdown";
 import { PriceLabels, lastValueLabel, type PriceLabel, type SeriesLabels } from "./priceLabels";
 import { PaneLayout, type PaneRect } from "./paneLayout";
 import type { DrawingSurface, PaneHit } from "../drawings/controller";
-import type { GeometryBar } from "../drawings/types";
-import { clampWheelZoom, wheelZoomFactor } from "./wheelZoom";
+import type { GeometryBar, Point } from "../drawings/types";
+import { anchoredRange, clampWheelZoom, wheelZoomFactor } from "./wheelZoom";
 
 export type ScaleMode = "regular" | "log" | "percent" | "indexed";
 export type ScaleSide = "left" | "right";
@@ -557,6 +557,25 @@ export class ChartView implements DrawingSurface {
   layer(pane: number): DrawingLayer | null { return this.drawingLayers[pane]?.host ? this.drawingLayers[pane].layer : null; }
   layers(): DrawingLayer[] { return this.drawingLayers.filter(entry => entry.host).map(entry => entry.layer); }
 
+  /** A freehand stroke's sample as a document point. The engine places fractional logical positions, so the time keeps
+      the pointer's place inside the bar and the stroke stays under the pointer (a drawing anchor lands on a whole bar).
+      Brick charts address their points by display key instead of a bar interval, so a stroke there lands on whole bricks. */
+  freehandPoint(pane: number, x: number, y: number): Point | null {
+    const layer = this.layer(pane);
+    if (!layer) return null;
+    if (BRICK_CHART_TYPES.has(this.type)) return layer.fromPixel(x, y);
+    // The engine's coordinateToLogical rounds up to the next bar, which would quantise a stroke to bar opens; the
+    // visible range's own interpolation keeps the sample where the pointer is, inside the bar (the time map turns the
+    // fractional position into that instant).
+    const time = this.chart.timeScale(), range = time.getVisibleLogicalRange(), width = time.width();
+    const price = layer.series.coordinateToPrice(y);
+    if (!range || width <= 0 || price === null) return null;
+    const logical = range.from + (x / width) * (range.to - range.from);
+    const instant = this.timeMap.toTime(logical);
+    // The document stores whole milliseconds; rounding keeps the point inside the same pixel.
+    return instant === null ? null : { time: Math.round(instant), price };
+  }
+
   /** The price at a height in the price pane. */
   priceAt(y: number): number | null { return this.main.coordinateToPrice(y); }
   /** The right price scale's width (the "+" sits just inside it). */
@@ -670,8 +689,8 @@ export class ChartView implements DrawingSurface {
 
   // ── view and pointer ──────────────────────────────────────────────────
 
-  /** Wheel zoom keeps the right edge where it is in bars (the newest bar and the right margin when following, the last
-      visible bar when scrolled back); sideways wheel scrolls. */
+  /** Wheel zoom keeps the bar under the pointer where it is, so it follows the crosshair; a pointer outside the plot
+      leaves the right edge where it was, and sideways wheel scrolls. */
   private readonly wheel = (event: WheelEvent) => {
     event.preventDefault(); event.stopPropagation();
     this.markUserDriven();
@@ -688,8 +707,12 @@ export class ChartView implements DrawingSurface {
     // Zooming out stops once every bar and the right margin fit (TradingView); then the left edge is the first bar.
     const fit = (width - 1) / Math.max(1, this.applied + RIGHT_MARGIN);
     const span = (width - 1) / Math.max(Math.min(spacing, fit), 0.05, Math.min(60, spacing * factor));
-    const to = Math.max(range.to, span - 0.5);
-    time.setVisibleLogicalRange({ from: to - span, to });
+    // The pointer's place in the plot: past the left price scale, inside the time scale; null when there is no plot to
+    // zoom around, which falls back to the right edge.
+    const left = this.chart.priceScale("left").width();
+    const x = width > 0 ? Math.min(width, Math.max(0, event.clientX - this.element.getBoundingClientRect().left - left)) : null;
+    const anchor = x === null ? null : time.coordinateToLogical(x);
+    time.setVisibleLogicalRange(anchoredRange(range, anchor, x === null || width === 0 ? 1 : x / width, span));
   };
 
   private readonly crosshair = (param: MouseEventParams<number>) => {

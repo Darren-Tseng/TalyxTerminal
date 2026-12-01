@@ -9,7 +9,9 @@ export const DEFAULT_VOLUME_PROFILE_BINS = 24;
 export const DEFAULT_VOLUME_PROFILE_VALUE_AREA = 70;
 export const DEFAULT_VOLUME_PROFILE_OPACITY = 0.4;
 export const MIN_VOLUME_PROFILE_BINS = 1;
-export const MAX_VOLUME_PROFILE_BINS = 100;
+/** A defensive ceiling, not a declared limit: the row size has no upper bound, but a typed-in absurd number must not
+    make the canvas walk millions of rows every frame. */
+export const MAX_VOLUME_PROFILE_BINS = 10_000;
 export const MIN_VOLUME_PROFILE_VALUE_AREA = 1;
 export const MAX_VOLUME_PROFILE_VALUE_AREA = 100;
 
@@ -31,6 +33,7 @@ export function volumeProfileSettings(settings?: OverlaySettings): VolumeProfile
     ? DEFAULT_VOLUME_PROFILE_VALUE_AREA
     : configuredArea;
   return {
+    // Bounded to at least one row and to the defensive ceiling; anything between is what the user asked for.
     bins: Math.min(MAX_VOLUME_PROFILE_BINS, Math.max(MIN_VOLUME_PROFILE_BINS, bins)),
     valueAreaPercent: Math.min(MAX_VOLUME_PROFILE_VALUE_AREA, Math.max(MIN_VOLUME_PROFILE_VALUE_AREA, valueAreaPercent)),
   };

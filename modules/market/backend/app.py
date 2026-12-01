@@ -28,7 +28,7 @@ from .imports import WriteData
 from .instruments import Instruments
 from .jobs import Jobs
 from .live import Sessions
-from .network import Egress
+from .network import Egress, Reachability
 from .panel import Panel
 from .public_actions import PublicActions
 from .quotes import Quotes
@@ -55,6 +55,7 @@ class Market:
         self.research = Research(self)
         self.jobs = Jobs(self)
         self.workspace_watch = None
+        self.settings_watch = None
         self.exports = Exports(self)
         self.admin = SourceAdmin(self)
         self.terms = Terms(self)
@@ -104,6 +105,27 @@ class Market:
 
     async def route_changed(self) -> None:
         retire_network_connections()
+        await self._forget_region_refusals()
+
+    async def channel_changed(self) -> None:
+        """Market's data channel changed: no exchange connection built on the old regional endpoints is kept, so the
+        next request, quote or watch dials the new ones and the live streams redial in place; refusals recorded for
+        the old region are forgotten, and the search window's exchange ranking is read again."""
+        seen = set()
+        for entry in self.registry.entries.values():
+            if id(entry.source) in seen:
+                continue
+            seen.add(id(entry.source))
+            hook = getattr(entry.source, "endpoint_changed", None)
+            if hook is not None:
+                await hook()
+        # The reachability probes name the channel's endpoints too: the next failed request must ask the new ones.
+        self.egress.reachability = Reachability()
+        await self._forget_region_refusals()
+        self.instruments.browse_changed()
+
+    async def _forget_region_refusals(self) -> None:
+        """A regional block (403, 451) was the old route's verdict: another route may answer."""
         await in_worker(self.store.clear_region_refusals)
         for source_id, entry in self.registry.entries.items():
             if entry.failed and entry.failed.get("status") in (403, 451):
@@ -155,12 +177,15 @@ class Market:
         return applied
 
     async def close(self) -> None:
-        if self.workspace_watch is not None:
-            changes, watcher = self.workspace_watch
+        for name in ("workspace_watch", "settings_watch"):
+            watch = getattr(self, name)
+            if watch is None:
+                continue
+            changes, watcher = watch
             watcher.cancel()
             await asyncio.gather(watcher, return_exceptions=True)  # failures are reported by its done callback
             await changes.close()
-            self.workspace_watch = None
+            setattr(self, name, None)
         await self.jobs.close()
         await self.sessions.close()
         await self.quotes.close()

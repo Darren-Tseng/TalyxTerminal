@@ -206,6 +206,7 @@ const HANDLE_ROLES: Partial<Record<OverlayType, readonly string[]>> = {
   fib_time: ["time origin", "time interval"],
   gann_box: ["range start", "range end"],
   gann_fan: ["fan origin", "time and value scale"],
+  line_brush: ["line start", "line end"],
   rect: ["corner start", "corner end"],
   rotated_rect: ["baseline start", "baseline end", "width"],
   ellipse: ["bounds start", "bounds end"],

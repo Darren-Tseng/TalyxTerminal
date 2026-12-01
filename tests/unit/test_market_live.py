@@ -12,7 +12,7 @@ import contextlib
 
 import pytest
 
-from modules.market.backend import common, live
+from modules.market.backend import common, live, network
 from modules.market.backend.app import Market
 from modules.market.backend.common import ns_of_date
 from tests.fixtures.market.fake_ws import FakeBinance
@@ -40,6 +40,14 @@ def clock(monkeypatch):
     monkeypatch.setattr("talyx_sdk.network.request.getproxies_environment", lambda: {"no": "*"})
     yield value
     common.set_clock(None)
+
+
+@pytest.fixture(autouse=True)
+def mainland_mirrors():
+    """The recorded Binance answers came from the mainland-accessible mirrors, the China data channel."""
+    network.set_channel("china")
+    yield
+    network.set_channel("international")
 
 
 def as_bar(row: list) -> dict:

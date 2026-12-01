@@ -9,6 +9,7 @@ import type {
 import type { CanvasRenderingTarget2D } from "fancy-canvas";
 import { buildOverlayGeometry, buildOverlayRuntimeData, type OverlayGeometryFigure, type OverlayPixelPoint, type OverlayRuntimeData } from "../drawings/geometry";
 import { overlayControlHandles, hitTestOverlayInteractionSurface, type OverlayControlHandle, type OverlayInteractionHit } from "../drawings/interactionGeometry";
+import { overlayInteraction } from "../drawings/registry";
 import { createAnchoredVwapAccumulator, regressionValueAt } from "../drawings/statisticalOverlays";
 import type { Drawing, GeometryBar, Point } from "../drawings/types";
 import { logicalToX, type TimeMap } from "./timeMap";
@@ -193,13 +194,18 @@ export class DrawingLayer implements ISeriesPrimitive<number> {
       const horizontal = drawing.tool === "hline" || drawing.tool === "horizontal_ray";
       if (!focused && !(horizontal && drawing.settings.showPriceLabels !== false)) continue;
       const back = focused ? this.context.colors.accent : drawing.style.color ?? this.context.colors.series[0];
-      for (const point of drawing.points) {
+      // A continuous stroke holds hundreds of samples: like its two anchors, only its ends are labelled, so the scales
+      // stay readable; every other tool labels each point as before.
+      const labelled = overlayInteraction(drawing.tool) === "continuous" && drawing.points.length > 2
+        ? [0, drawing.points.length - 1] : drawing.points.map((_, index) => index);
+      for (const index of labelled) {
+        const point = drawing.points[index];
         const y = this.series.priceToCoordinate(point.price);
         if (y === null || placedY.some(prev => Math.abs(prev - y) < 18)) continue;
         placedY.push(y);
         this.priceViews.push(new AxisLabel(y, this.context.formatPrice(point.price), back));
       }
-      if (focused && !horizontal) for (let index = 0; index < drawing.points.length; index++) {
+      if (focused && !horizontal) for (const index of labelled) {
         this.timeViews.push(new AxisLabel(surface.pixels[index].x, this.context.formatTime(drawing.points[index].time), back));
       }
     }

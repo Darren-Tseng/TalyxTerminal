@@ -91,7 +91,8 @@ export const OVERLAY_TOOL_REGISTRY = [
   levelProjection({ id: "gann_box", group: "fib_gann", label: t("Gann Box"), points: exact(2), textMode: "generated", readout: { kind: "gann" }, levels: levels([0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875]) }),
   levelProjection({ id: "gann_fan", group: "fib_gann", label: t("Gann Fan"), points: exact(2), textMode: "generated", readout: { kind: "gann" }, levels: levels([0.125, 0.25, 0.5, 1, 2, 4, 8]) }),
 
-  geometry({ id: "brush", group: "geometry", label: t("Brush"), points: stream(2), textMode: "none", interaction: "continuous" }),
+  geometry({ id: "brush", group: "geometry", label: t("Freehand brush"), points: stream(2), textMode: "none", interaction: "continuous" }),
+  geometry({ id: "line_brush", group: "geometry", label: t("Line brush"), points: exact(2), textMode: "none", interaction: "step" }),
   geometry({ id: "highlighter", group: "geometry", label: t("Highlighter"), points: stream(2), textMode: "none", interaction: "continuous" }),
   geometry({ id: "rect", group: "geometry", label: t("Rectangle"), points: exact(2), textMode: "optional" }),
   geometry({ id: "rotated_rect", group: "geometry", label: t("Rotated Rectangle"), points: exact(3), textMode: "none" }),

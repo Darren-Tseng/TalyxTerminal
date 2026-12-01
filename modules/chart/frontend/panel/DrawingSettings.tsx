@@ -7,7 +7,7 @@ import { TxButton, TxCheckbox, TxColorInput, TxDialog, TxField, TxSelect, TxTabs
 import { commit, openOverlay, shownZone, useStore } from "../store";
 import { overlayLevels, overlayTool } from "../drawings/registry";
 import type { Drawing, DrawingStyle, OverlaySettings, TimeUnit, TimeframeBand } from "../drawings/types";
-import { DEFAULT_VOLUME_PROFILE_OPACITY } from "../drawings/volumeProfile";
+import { DEFAULT_VOLUME_PROFILE_OPACITY, MAX_VOLUME_PROFILE_BINS } from "../drawings/volumeProfile";
 import { zoneOffset } from "../engine/timeZone";
 import { BRICK_TYPES } from "../wire";
 import { chartColors } from "../engine/theme";
@@ -79,9 +79,11 @@ export function DrawingSettings({ ctx, panelId, chartId, drawingId, tab: opened 
           <TxCheckbox label={t("Extend right")} checked={drawing.settings.extendRight === true} onCheckedChange={extendRight => settings({ extendRight })} />
         </div>}
         {drawing.tool === "volume_profile" && <>
-          <TxField label={t("Row size")} layout="inline"><DocumentInput numeric type="number" aria-label={t("Row size")} min={1} max={100}
+          {/* No upper bound the user has to fight: the field only keeps the rows at least one, and the profile's own
+              defensive ceiling stops an absurd number from freezing the canvas. */}
+          <TxField label={t("Row size")} layout="inline"><DocumentInput numeric type="number" aria-label={t("Row size")} min={1}
             value={String(drawing.settings.volumeProfileBins ?? 24)}
-            onValue={text => { const value = Number(text); if (text !== "" && Number.isFinite(value)) settings({ volumeProfileBins: Math.min(100, Math.max(1, Math.round(value))) }); }} /></TxField>
+            onValue={text => { const value = Number(text); if (text !== "" && Number.isFinite(value)) settings({ volumeProfileBins: Math.min(MAX_VOLUME_PROFILE_BINS, Math.max(1, Math.round(value))) }); }} /></TxField>
           <TxField label={t("Value area volume %")} layout="inline"><DocumentInput numeric type="number" aria-label={t("Value area volume %")} min={1} max={100}
             value={String(drawing.settings.volumeProfileValueArea ?? 70)}
             onValue={text => { const value = Number(text); if (text !== "" && Number.isFinite(value)) settings({ volumeProfileValueArea: Math.min(100, Math.max(1, value)) }); }} /></TxField>

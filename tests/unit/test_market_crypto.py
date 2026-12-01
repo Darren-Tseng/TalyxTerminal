@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from modules.market.backend import network
 from modules.market.backend.app import Market
 from modules.market.backend.common import ns_of_date
 from tests.fixtures.market.replay import CcxtReplay, ReplayEgress
@@ -17,6 +18,14 @@ MARKETS = ("binance", "markets")
 HISTORY = ("binance", "history")
 FILES = ("binance", "files")
 DAY = 86_400 * 10**9
+
+
+@pytest.fixture(autouse=True)
+def mainland_mirrors():
+    """The recorded Binance answers came from the mainland-accessible mirrors, the China data channel."""
+    network.set_channel("china")
+    yield
+    network.set_channel("international")
 
 
 def run(coro):

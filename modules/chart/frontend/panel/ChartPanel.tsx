@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react"
 import type { ModuleContext } from "@talyx/sdk";
 import { chartEntry, openOverlay, setLayout, setUi, store, undo, useStore, chartAction } from "../store";
 import { ChartCell } from "../chart/ChartCell";
+import { FavoriteTools } from "../chart/FavoriteTools";
 import type { ChartBinding, BindingEvents } from "../chart/binding";
 import { arrangement } from "../chart/layouts";
 import { timeframeLabel } from "../chart/timeframes";
@@ -125,6 +126,7 @@ export function ChartPanel({ ctx, panelId }: { ctx: ModuleContext; panelId: stri
               </div>)}
             </div>
           </div>
+          <FavoriteTools panelId={panelId} />
           <BottomBar ctx={ctx} panelId={panelId} chartId={layout.active} view={() => bindings.get(current.current.active)?.view ?? null} />
           <BottomPanel ctx={ctx} panelId={panelId} />
         </div>

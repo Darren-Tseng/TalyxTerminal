@@ -7,6 +7,7 @@ import importlib
 import logging
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Literal
 
 from talyx_sdk import ContractError
 from talyx_sdk.declare import Module
@@ -158,6 +159,14 @@ module.data_format(
         5: upgrade_v5_bad_caches,
     },
 )
+module.setting("dataChannel", Literal["international", "china"], "international", title="Data channel",
+               group="Market", global_only=True,
+               options={"international": "International (direct)",
+                        "china": "China (mainland-accessible mirrors)"},
+               description="Which endpoints Market's exchange data uses. International dials the exchanges directly; "
+                           "China uses the mirrors reachable from mainland China (Binance's market data). Yahoo and "
+                           "OKX use the same endpoints either way.")
+
 
 
 @module.changes
@@ -200,6 +209,8 @@ async def start(ctx: Context) -> None:
     from .exchange_limits import ExchangeProfiles
     from .sources import official
 
+    # Before Market starts: its first catalog requests already go to the chosen channel's endpoints.
+    await apply_data_channel(ctx)
     rest_profiles.use(ExchangeProfiles())
     # Opening the stores reads the identity database, the sources' settings and every fetch job's record (hundreds
     # of kilobytes each): in a worker too.
@@ -221,7 +232,45 @@ async def start(ctx: Context) -> None:
     watcher = asyncio.create_task(follow_workspaces(market.jobs, changes))
     market.workspace_watch = changes, watcher
     watcher.add_done_callback(_workspace_watch_done)
+    # A data channel change is applied live: connections move to the new endpoints without a restart.
+    settings = await ctx.subscribe("platform.settings.changes")
+    settings_watcher = asyncio.create_task(follow_settings(market, settings))
+    market.settings_watch = settings, settings_watcher
+    settings_watcher.add_done_callback(_settings_watch_done)
     market.extensions_changed(await ctx.extensions("data_source"))
+
+
+async def apply_data_channel(ctx: Context) -> str:
+    """Read Market's data channel from the platform settings and put it in effect (the endpoints resolve from it).
+    An unreadable setting leaves the declared default, so Market still starts."""
+    from . import network
+
+    try:
+        value = await ctx.platform.setting("dataChannel", workspace="global")
+    except ContractError as exc:
+        log.warning("Market's data channel setting could not be read (%s); using the default", exc.code)
+        value = None
+    return network.set_channel(value)
+
+
+async def follow_settings(market, changes) -> None:
+    """Market's settings as they change. A new data channel moves every exchange connection to the new endpoints;
+    anything else Market declares is read where it is used."""
+    try:
+        async for change in changes:
+            if change["module"] != "market" or "dataChannel" not in change["keys"]:
+                continue
+            await apply_data_channel(market.ctx)
+            await market.channel_changed()
+    except ContractError as exc:
+        # The Host ends platform streams before it stops the module processes.
+        if (exc.code, exc.message) != ("unavailable", "TALYX is closing"):
+            raise
+
+
+def _settings_watch_done(task: asyncio.Task) -> None:
+    if not task.cancelled() and (error := task.exception()) is not None:
+        log.error("Settings subscription failed", exc_info=error)
 
 
 async def open_workspaces(ctx: Context, jobs):
@@ -315,6 +364,17 @@ async def instruments_search(input: inputs.Search, call: Call) -> outputs.Search
     With venue and no query: that exchange's instrument list. Use it when you have a company name or are unsure of
     a code; a known code (AAPL, 600519.SH, binance:BTC/USDT) goes straight to the read actions."""
     return await market.public.search(_value(input))
+
+
+@module.action("instruments.browse", effects=["read"], examples=[{}, {'venue': 'binance'}])
+async def instruments_browse(input: m.InstrumentsBrowseInput, call: Call) -> m.InstrumentsBrowseOutput:
+    """What a search window shows before anything is typed: the crypto exchanges, each with the spot pairs trading
+    most. Exchanges are ordered by BTC 24-hour quote volume (failing that, by their whole spot market's), and each
+    carries up to six instruments ordered by 24-hour quote volume; only pairs quoted in USDT, USDC or USD count, and
+    retired or delisted contracts are left out. An exchange that cannot be asked is listed with a problem and no
+    instruments. Stock markets have no volume-ranking source, so only crypto exchanges are listed. venue narrows the
+    answer to one exchange; the ranking is a snapshot kept for a minute."""
+    return await market.instruments.browse(_value(input))
 
 
 @module.action("instruments.get", effects=["read"], examples=[{'symbols': ['AAPL', 'DASH', '600519.SH']}, {'symbols': ['vi2_1793cd1caa114f60a8c44cebbf7d147f'], 'include': ['codes']}])
