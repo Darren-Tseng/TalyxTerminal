@@ -25,7 +25,9 @@ const baseCss = `
   font-weight: var(--tx-weight);
   line-height: var(--tx-leading);
   letter-spacing: var(--tx-tracking);
-  -webkit-font-smoothing: antialiased;
+  /* Keep the browser's own text rendering. "antialiased" turns off subpixel rendering, which on Windows leaves every
+     label lighter and softer than ClearType renders the same text; it is set here once and nowhere else. */
+  -webkit-font-smoothing: auto;
 }
 [data-tx-density] { font-size: var(--tx-size); line-height: var(--tx-leading); }
 .tx-root,.tx-root *,.tx-root *::before,.tx-root *::after { box-sizing: border-box; }
@@ -282,6 +284,39 @@ const baseCss = `
 @keyframes tx-slide { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
 .tx-progress-label { display: flex; align-items: center; justify-content: space-between; gap: var(--tx-space-3); font-size: var(--tx-size-sm); color: var(--tx-text-2); margin-bottom: var(--tx-space-1-half); }
 .tx-progress-label .tx-num { color: var(--tx-text); }
+
+/* ── Slider: a bounded number on a rail, its value at the end ────────────────────────── */
+/* The look of the shell's standalone range control (.talyx-range): a 4px rail filled with ember up to the current value,
+   and a round 14px thumb ringed in ember that grows under the pointer. The input itself is control height so the whole
+   row can be grabbed; only the rail is 4px. The fill width comes from --tx-slider-fill, set by TxSlider from value. */
+.tx-slider { display: flex; align-items: center; gap: var(--tx-space-2); min-width: 0; }
+.tx-slider-input {
+  appearance: none; -webkit-appearance: none; flex: 1 1 auto; min-width: 0; width: 100%;
+  height: var(--tx-control); margin: 0; padding: 0; background: transparent; cursor: pointer;
+}
+.tx-slider-input::-webkit-slider-runnable-track {
+  height: 4px; border-radius: var(--tx-radius-pill);
+  background: linear-gradient(90deg, var(--tx-ember) 0%, var(--tx-ember) var(--tx-slider-fill, 0%), var(--tx-line-2) var(--tx-slider-fill, 0%), var(--tx-line-2) 100%);
+}
+.tx-slider-input::-webkit-slider-thumb {
+  appearance: none; -webkit-appearance: none; box-sizing: border-box; width: 16px; height: 16px; margin-top: -6px;
+  border-radius: 50%; background: var(--tx-raised); border: var(--tx-stroke) solid var(--tx-ember);
+  box-shadow: 0 1px 3px var(--tx-black-35); transition: transform var(--tx-fast) var(--tx-ease);
+}
+.tx-slider-input:hover::-webkit-slider-thumb { transform: scale(1.1); }
+.tx-slider-input:active::-webkit-slider-thumb { transform: scale(1.1); background: var(--tx-ember); }
+.tx-slider-input:focus-visible { outline: var(--tx-space-half) solid var(--tx-ember); outline-offset: 2px; border-radius: var(--tx-radius-pill); }
+/* Firefox draws the rail and the filled part separately. */
+.tx-slider-input::-moz-range-track { height: 4px; border-radius: var(--tx-radius-pill); background: var(--tx-line-2); }
+.tx-slider-input::-moz-range-progress { height: 4px; border-radius: var(--tx-radius-pill); background: var(--tx-ember); }
+.tx-slider-input::-moz-range-thumb { box-sizing: border-box; width: 16px; height: 16px; border-radius: 50%; background: var(--tx-raised); border: var(--tx-stroke) solid var(--tx-ember); }
+.tx-slider-value { flex: none; min-width: calc(var(--tx-control) + var(--tx-space-2)); text-align: right; font-size: var(--tx-size-sm); color: var(--tx-text-2); }
+/* Off, the rail and thumb lose their fill colour so the control reads as unavailable. */
+.tx-slider[data-disabled] { opacity: .45; }
+.tx-slider[data-disabled] .tx-slider-input { cursor: default; }
+.tx-slider[data-disabled] .tx-slider-input::-webkit-slider-runnable-track { background: var(--tx-line-2); }
+.tx-slider[data-disabled] .tx-slider-input::-webkit-slider-thumb { background: var(--tx-text-4); border-color: var(--tx-line-3); }
+.tx-slider[data-disabled] .tx-slider-input::-moz-range-progress { background: var(--tx-line-2); }
 
 .tx-skeleton { height: var(--tx-space-2-half); border-radius: var(--tx-radius-xs); background: linear-gradient(100deg, var(--tx-white-04) 30%, var(--tx-white-07) 50%, var(--tx-white-04) 70%); background-size: 220% 100%; animation: tx-shimmer var(--tx-shimmer-time) linear infinite; }
 @keyframes tx-shimmer { from { background-position: 120% 0; } to { background-position: -120% 0; } }

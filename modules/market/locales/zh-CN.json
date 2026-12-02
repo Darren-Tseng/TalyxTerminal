@@ -575,5 +575,6 @@
   "Which endpoints Market's exchange data uses. International dials the exchanges directly; China uses the mirrors reachable from mainland China (Binance's market data). Yahoo and OKX use the same endpoints either way.": "行情数据使用的接口地址。国际通道直连交易所；中国通道使用中国大陆可访问的 Binance 行情镜像。Yahoo 与 OKX 两种通道使用相同地址。",
   "Which endpoints Market's exchange data uses. International dials the exchanges directly; China uses the mirrors reachable from mainland China. Yahoo and OKX use the same endpoints either way.": "行情数据使用的接口地址。国际通道直连交易所；中国通道使用中国大陆可访问的镜像。Yahoo 与 OKX 两种通道使用相同地址。",
   "{Source} can't list every instrument at once": "{Source} 无法一次列出全部品种",
-  "{Source} didn't answer in time": "{Source} 未在规定时间内响应"
+  "{Source} didn't answer in time": "{Source} 未在规定时间内响应",
+  "{Source} didn't answer; showing its last list": "{Source} 未响应，显示上次的列表"
 }

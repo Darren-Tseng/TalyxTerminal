@@ -13,6 +13,13 @@ export const chartStyles = `
 .chart-topbar > :not(.chart-tb-spacer), .chart-bottombar > :not(.chart-tb-spacer) { flex: none; }
 .chart-topbar { border-bottom: var(--tx-hairline) solid var(--tx-line); }
 .chart-bottombar { height: 32px; border-top: var(--tx-hairline) solid var(--tx-line); }
+/* The chart's own chrome (top bar, bottom bar, bottom toolbar) reads one step above the 12px control type: 13px labels,
+   and tracking off, so the small text stays crisp instead of thinning out. The bars keep their fixed heights (38px,
+   32px) with 26–28px controls and scroll sideways rather than wrap, so the larger type cannot grow a bar. Icons keep the
+   SDK's 16px glyphs and stroke; nothing here changes their size. */
+.chart-topbar :is(.tx-btn, .tx-seg button),
+.chart-bottombar :is(.tx-btn, .tx-seg button),
+.chart-bottom-toolbar :is(.tx-btn, .tx-seg button, .tx-select) { font-size: 13px; letter-spacing: 0; }
 .chart-tb-symbol { font-weight: var(--tx-weight-strong); color: var(--tx-text); }
 .chart-tb-divider { flex: none; width: var(--tx-hairline); height: 20px; margin: 0 var(--tx-space-1); background: var(--tx-line); }
 .chart-tb-spacer, .chart-dt-spacer { flex: 1 1 auto; }

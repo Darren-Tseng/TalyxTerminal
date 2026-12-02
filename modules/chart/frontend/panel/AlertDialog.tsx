@@ -48,7 +48,7 @@ export function AlertDialog({ ctx, panelId, chartId, alertId, price, drawingId }
     frequency: "once", expiresAt: null, message: "", name: null,
     channels: { toast: defaults?.toast ?? true, sound: defaults?.sound ?? true, mobile: false },
   } : null));
-  const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false), [deleting, setDeleting] = useState(false), [error, setError] = useState<string | null>(null), [confirmDelete, setConfirmDelete] = useState(false);
   const close = () => openOverlay(panelId, null);
   if (!spec || !chart) return null;
   const condition = spec.conditions[0];
@@ -61,11 +61,19 @@ export function AlertDialog({ ctx, panelId, chartId, alertId, price, drawingId }
     (existing ? post(ctx, "/alerts/update", { alertId: existing.id, revision: existing.revision, spec: body }) : post(ctx, "/alerts/create", { spec: body }))
       .then(close, failed => { setBusy(false); setError(message(failed)); });
   };
+  // Deleting takes a second click on the button (the first one asks), as TradingView does from the chart's label.
+  const remove = () => {
+    if (!existing) return;
+    if (!confirmDelete) { setConfirmDelete(true); return; }
+    setDeleting(true); setError(null);
+    post(ctx, "/alerts/delete", { alertId: existing.id }).then(close, failed => { setDeleting(false); setError(message(failed)); });
+  };
   const watchlistId = spec.target.kind === "watchlist" ? spec.target.watchlistId : "";
   const wall = (ms: number) => new Date(ms - new Date(ms).getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
   return <TxDialog open onOpenChange={open => { if (!open) close(); }} title={existing ? t("Edit alert on {symbol}", { symbol }) : t("Create alert on {symbol}", { symbol })}
-    footer={<><span className="chart-alert-error" role={error ? "alert" : undefined}>{error}</span><TxButton size="sm" onClick={close}>{t("Cancel")}</TxButton>
-      <TxButton size="sm" variant="primary" loading={busy} onClick={save}>{existing ? t("Save") : t("Create")}</TxButton></>}>
+    footer={<>{existing && <TxButton size="sm" variant="quiet" style={{ color: "var(--tx-state-fix)" }} disabled={busy} loading={deleting} onClick={remove}>{confirmDelete ? t("Delete alert?") : t("Delete")}</TxButton>}
+      <span className="chart-alert-error" role={error ? "alert" : undefined}>{error}</span><TxButton size="sm" onClick={close}>{t("Cancel")}</TxButton>
+      <TxButton size="sm" variant="primary" loading={busy} disabled={deleting} onClick={save}>{existing ? t("Save") : t("Create")}</TxButton></>}>
     <div className="chart-form chart-settings-form">
       {Object.keys(watchlists).length > 0 && <TxField label={t("Symbols")} layout="inline">
         <TxSelect aria-label={t("Symbols")} value={watchlistId} onChange={event => setSpec({ ...spec, target: event.target.value

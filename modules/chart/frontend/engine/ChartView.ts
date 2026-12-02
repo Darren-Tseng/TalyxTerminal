@@ -26,6 +26,7 @@ import { PaneLayout, type PaneRect } from "./paneLayout";
 import type { DrawingSurface, PaneHit } from "../drawings/controller";
 import type { GeometryBar, Point } from "../drawings/types";
 import { anchoredRange, clampWheelZoom, wheelZoomFactor } from "./wheelZoom";
+import type { AlertLine } from "./alertLines";
 
 export type ScaleMode = "regular" | "log" | "percent" | "indexed";
 export type ScaleSide = "left" | "right";
@@ -50,6 +51,10 @@ export interface ChartViewOptions {
   snapshot?: boolean;
   /** The wheel's zoom speed against the standard one (Chart's setting wheelZoomSensitivity; 0.7 when left out). */
   wheelZoom?: number;
+  /** An alert line was dragged to a new price; the chart's owner submits it (binding.ts). The line itself is already there. */
+  onAlertMoved?(alertId: string, price: number): void;
+  /** Whether alert lines can be dragged. Off while a drawing tool is armed: the tool takes the pointer (binding.ts). */
+  alertEditing?: boolean;
 }
 
 export interface CrosshairAt { index: number | null; time: number | null; x: number; y: number; paneIndex: number; fromPointer: boolean }
@@ -64,6 +69,12 @@ type TimeWindow = { following: boolean; right: number; width: number; from: numb
 /** Bars the series hold to the left of the view: at least this many, or the view's own width when wider. The window
     moves when the view comes within one margin of its start or is more than four margins past it. */
 const WINDOW_MARGIN = 1000;
+/** How near an alert line's own y the pointer grabs it. */
+const ALERT_GRAB = 4;
+
+/** An alert line being dragged: the line and its price line, the price it was grabbed at, and how far the pointer was
+    from that price (so the line stays where it was grabbed rather than jumping under the pointer). */
+type AlertDrag = { pointerId: number; key: string; alertId: string; line: AlertLine; priceLine: IPriceLine; original: number; price: number; offset: number; cursor: string };
 
 /** One observer sizes every chart, on the next frame: resizing a canvas inside the observer's callback (the engine's
     own autoSize) changes layout under it and the browser reports a resize loop. */
@@ -140,6 +151,7 @@ export class ChartView implements DrawingSurface {
 
   constructor(readonly element: HTMLElement, private options: ChartViewOptions, bars: Bars) {
     this.wheelZoom = clampWheelZoom(options.wheelZoom);
+    this.alertEditing = options.alertEditing ?? true;
     this.paneLayout = new PaneLayout(element, tops => this.options.panePositions?.(tops));
     const { colors } = options;
     this.scale = new ZonedTimeScale(options.zone);
@@ -194,6 +206,13 @@ export class ChartView implements DrawingSurface {
     element.addEventListener("pointerdown", this.markUserDriven, { capture: true, passive: true });
     element.addEventListener("touchstart", this.markUserDriven, { capture: true, passive: true });
     element.addEventListener("dblclick", this.markUserDriven, { capture: true, passive: true });
+    element.addEventListener("pointerdown", this.alertPointerDown, { capture: true });
+    element.addEventListener("pointermove", this.alertPointerMove, { capture: true, passive: false });
+    element.addEventListener("pointerup", this.alertPointerUp, { capture: true });
+    element.addEventListener("pointercancel", this.alertPointerCancel, { capture: true });
+    element.addEventListener("lostpointercapture", this.alertPointerCancel, { capture: true });
+    element.addEventListener("mousedown", this.alertMouseDown, true);
+    element.addEventListener("keydown", this.alertKey, true);
     observeSize(element, this);
     element.tabIndex = -1;
     element.style.outline = "none";
@@ -211,6 +230,14 @@ export class ChartView implements DrawingSurface {
     this.element.removeEventListener("pointerdown", this.markUserDriven, { capture: true });
     this.element.removeEventListener("touchstart", this.markUserDriven, { capture: true });
     this.element.removeEventListener("dblclick", this.markUserDriven, { capture: true });
+    this.element.removeEventListener("pointerdown", this.alertPointerDown, { capture: true });
+    this.element.removeEventListener("pointermove", this.alertPointerMove, { capture: true });
+    this.element.removeEventListener("pointerup", this.alertPointerUp, { capture: true });
+    this.element.removeEventListener("pointercancel", this.alertPointerCancel, { capture: true });
+    this.element.removeEventListener("lostpointercapture", this.alertPointerCancel, { capture: true });
+    this.element.removeEventListener("mousedown", this.alertMouseDown, true);
+    this.element.removeEventListener("keydown", this.alertKey, true);
+    if (this.alertDrag) this.endAlertDrag("gone");
     this.chart.unsubscribeCrosshairMove(this.crosshair);
     this.chart.timeScale().unsubscribeVisibleLogicalRangeChange(this.range);
     this.chart.timeScale().unsubscribeVisibleLogicalRangeChange(this.followWindow);
@@ -465,8 +492,8 @@ export class ChartView implements DrawingSurface {
     this.main.setData(this.allPoints());
     if (keep) this.restoreWindow(keep);
     // Price lines went with the old series.
-    this.alertLines = [];
-    this.setAlertLines(this.alertPrices);
+    this.alertPriceLines = [];
+    this.setAlertLines(this.alertLines);
     this.attachDrawingLayers();
     if (isBaseline(type) && this.bars.time.length) this.main.applyOptions({ baseValue: { type: "price", price: baselineValue(this.bars) } });
   }
@@ -802,25 +829,182 @@ export class ChartView implements DrawingSurface {
     this.chart.timeScale().setVisibleLogicalRange({ from: at - half, to: at + half });
   }
 
-  /** The prices active alerts on this symbol watch (TradingView draws each as a dashed line with its label on the scale). */
-  setAlertLines(prices: number[]): void {
-    this.alertPrices = prices;
-    for (const line of this.alertLines) this.main.removePriceLine(line);
+  /** The alerts on this symbol that compare the price with a value; each is a dashed line with its label on the scale
+      (TradingView's alert lines). Dragging one moves its alert, when the alert has a single price value to move. */
+  setAlertLines(lines: AlertLine[]): void {
+    this.alertLines = lines;
+    for (const line of this.alertPriceLines) this.main.removePriceLine(line);
     const { color, width, style } = this.alertLook;
-    this.alertLines = prices.map(price => this.main.createPriceLine({
-      price, color: color ?? this.options.colors.accent, lineWidth: (width ?? 1) as 1, lineStyle: ALERT_STYLES[style ?? "dashed"], axisLabelVisible: false, title: t("Alert"),
+    this.alertPriceLines = lines.map(line => this.main.createPriceLine({
+      price: line.price, color: color ?? this.options.colors.accent, lineWidth: (width ?? 1) as 1, lineStyle: ALERT_STYLES[style ?? "dashed"], axisLabelVisible: false, title: t("Alert"),
     }));
+    // The alerts changed under a drag: the line it was started on is followed into the new set by its own key (a line
+    // that is gone ends the drag).
+    const drag = this.alertDrag;
+    if (drag) {
+      const at = lines.findIndex(line => line.key === drag.key);
+      if (at < 0) this.endAlertDrag("gone");
+      else {
+        drag.line = lines[at]; drag.priceLine = this.alertPriceLines[at];
+        drag.line.price = drag.price; drag.priceLine.applyOptions({ price: drag.price });
+      }
+    }
+    this.mainLabels.update();
+  }
+
+  /** Where each alert line is in the price pane (its y), for the settings button beside its price label. Each line has
+      its own key: one alert can have a line at each of its values. */
+  alertLinePositions(): { key: string; alertId: string; y: number | null }[] {
+    return this.alertLines.map(line => ({ key: line.key, alertId: line.alertId, y: this.main.priceToCoordinate(line.price) }));
   }
 
   /** Chart settings › Alerts: the alert lines' colour, width and style. */
   setAlertLook(look: AlertLook): void {
     if (JSON.stringify(look) === JSON.stringify(this.alertLook)) return;
     this.alertLook = look;
-    this.setAlertLines(this.alertPrices);
+    this.setAlertLines(this.alertLines);
   }
+
+  /** Whether the pointer may drag alert lines: off while a drawing tool is armed and owns the pointer (binding.ts). */
+  setAlertEditing(enabled: boolean): void {
+    if (enabled === this.alertEditing) return;
+    if (!enabled) { this.endAlertDrag("cancel", false); this.alertCursor = false; }
+    this.alertEditing = enabled;
+  }
+
   private alertLook: AlertLook = {};
-  private alertPrices: number[] = [];
-  private alertLines: IPriceLine[] = [];
+  /** The alert lines shown: one per price, with the alert it belongs to. */
+  private alertLines: AlertLine[] = [];
+  private alertPriceLines: IPriceLine[] = [];
+  /** Alert lines can be dragged; a drawing tool being armed takes the pointer instead. */
+  private alertEditing: boolean;
+  private alertDrag: AlertDrag | null = null;
+  /** The pointer is near a draggable alert line and the resize cursor is ours. */
+  private alertCursor = false;
+  /** The chart pans with the pointer; off while an alert line is dragged. */
+  private chartDrag = true;
+
+  /** The draggable alert line within a few pixels of a y in the price pane. */
+  private alertLineAt(y: number): AlertLine | null {
+    let found: AlertLine | null = null, nearest = ALERT_GRAB;
+    for (const line of this.alertLines) {
+      if (!line.draggable) continue;
+      const at = this.main.priceToCoordinate(line.price);
+      if (at === null) continue;
+      const distance = Math.abs(at - y);
+      if (distance <= nearest) { nearest = distance; found = line; }
+    }
+    return found;
+  }
+
+  /** A price at the chart's precision: a dragged line lands on a value the scale can show. */
+  private roundedPrice(price: number): number {
+    return Number(price.toFixed(Math.max(0, Math.min(12, this.options.format.precision))));
+  }
+
+  private previewAlertPrice(drag: AlertDrag, price: number): void {
+    if (price === drag.price) return;
+    drag.price = price;
+    drag.line.price = price;
+    drag.priceLine.applyOptions({ price });
+    this.mainLabels.update();
+  }
+
+  /** Ends a drag: `move` sends the new price to the chart's owner, `cancel` puts the line back, `gone` drops a line
+      whose alert left the chart. `restoreCursor` is off when a drawing tool already set its own cursor. */
+  private endAlertDrag(outcome: "move" | "cancel" | "gone", restoreCursor = true): void {
+    const drag = this.alertDrag;
+    if (!drag) return;
+    this.alertDrag = null;
+    try { if (this.element.hasPointerCapture(drag.pointerId)) this.element.releasePointerCapture(drag.pointerId); } catch { /* already released */ }
+    this.setChartPanning(true);
+    // Every outcome puts the pointer's own cursor back, the line disappearing under the drag included.
+    if (restoreCursor) this.element.style.cursor = this.alertEditing ? drag.cursor : "";
+    this.alertCursor = false;
+    if (outcome === "gone") return;
+    if (outcome === "move") { if (drag.price !== drag.original) this.options.onAlertMoved?.(drag.alertId, drag.price); return; }
+    drag.line.price = drag.original;
+    drag.priceLine.applyOptions({ price: drag.original });
+    this.mainLabels.update();
+  }
+
+  /** The engine pans from a press on the canvas; while a line is dragged it must not (the price scale's drags neither). */
+  private setChartPanning(on: boolean): void {
+    if (on === this.chartDrag) return;
+    this.chartDrag = on;
+    this.chart.applyOptions(on ? {
+      handleScroll: { pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: true },
+      handleScale: { axisPressedMouseMove: true },
+    } : {
+      handleScroll: { pressedMouseMove: false, horzTouchDrag: false, vertTouchDrag: false },
+      handleScale: { axisPressedMouseMove: false },
+    });
+  }
+
+  /** A press on an alert line starts its drag, before the engine's own press (which is stopped) and the drawing tool's. */
+  private readonly alertPointerDown = (event: PointerEvent) => {
+    if (!this.alertEditing || this.alertDrag || event.button !== 0) return;
+    const hit = this.paneAt(event.clientX, event.clientY);
+    if (!hit || hit.pane !== this.pricePane) return;
+    const line = this.alertLineAt(hit.y);
+    if (!line) return;
+    const price = this.main.coordinateToPrice(hit.y), priceLine = this.alertPriceLines[this.alertLines.indexOf(line)];
+    if (price === null || !Number.isFinite(price) || !priceLine) return;
+    event.stopPropagation(); event.preventDefault();
+    this.element.focus({ preventScroll: true });
+    // The cursor we put back is the one before the hover's resize cursor, not that cursor itself.
+    const cursor = this.alertCursor ? "" : this.element.style.cursor;
+    this.alertDrag = { pointerId: event.pointerId, key: line.key, alertId: line.alertId, line, priceLine, original: line.price, price: line.price, offset: price - line.price, cursor };
+    try { this.element.setPointerCapture(event.pointerId); } catch { /* the pointer still moves over the element */ }
+    this.setChartPanning(false);
+    this.element.style.cursor = "ns-resize";
+  };
+
+  /** The compatibility press after an alert's pointer press: the engine starts panning from mousedown, so it stops here. */
+  private readonly alertMouseDown = (event: MouseEvent) => {
+    if (!this.alertDrag) return;
+    event.stopImmediatePropagation(); event.preventDefault();
+  };
+
+  private readonly alertPointerMove = (event: PointerEvent) => {
+    const drag = this.alertDrag;
+    if (drag) {
+      if (event.pointerId !== drag.pointerId) return;
+      event.stopPropagation(); event.preventDefault();
+      const price = this.main.coordinateToPrice(this.local(this.pricePane, event.clientX, event.clientY).y);
+      if (price === null || !Number.isFinite(price)) return;
+      this.previewAlertPrice(drag, this.roundedPrice(price - drag.offset));
+      return;
+    }
+    if (!this.alertEditing) return;
+    const hit = this.paneAt(event.clientX, event.clientY);
+    const near = !!hit && hit.pane === this.pricePane && this.alertLineAt(hit.y) !== null;
+    if (near === this.alertCursor) return;
+    this.alertCursor = near;
+    this.element.style.cursor = near ? "ns-resize" : "";
+  };
+
+  private readonly alertPointerUp = (event: PointerEvent) => {
+    const drag = this.alertDrag;
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    event.stopPropagation(); event.preventDefault();
+    // The pane can be left while dragging (an extrapolated price may be zero or negative): nothing is sent then.
+    if (!(drag.price > 0)) { this.endAlertDrag("cancel"); return; }
+    this.endAlertDrag("move");
+  };
+
+  /** A cancelled pointer (the window lost it) leaves the alert where it was, like Esc. */
+  private readonly alertPointerCancel = (event: PointerEvent) => {
+    if (!this.alertDrag || event.pointerId !== this.alertDrag.pointerId) return;
+    this.endAlertDrag("cancel");
+  };
+
+  /** Esc while dragging puts the line back where it was (the drawing tool's Esc then still works). */
+  private readonly alertKey = (event: KeyboardEvent) => {
+    if (event.key !== "Escape" || !this.alertDrag) return;
+    event.stopImmediatePropagation(); event.preventDefault();
+    this.endAlertDrag("cancel");
+  };
 
   /** Chart settings › Scales and lines: the main series' last price label on the scale and its line across the chart. */
   setLastPrice(label: boolean, line: boolean): void {
@@ -833,7 +1017,7 @@ export class ChartView implements DrawingSurface {
     const last = this.lastPrice.label ? lastValueLabel(series) : [], closeTime = this.closeTime;
     if (last.length && closeTime !== null && closeTime > Date.now()) last[0].under = { text: countdownText(closeTime - Date.now()) };
     const alert = this.alertLook.color ?? this.options.colors.accent;
-    return [...last, ...this.alertPrices.map(price => ({ price, color: alert }))];
+    return [...last, ...this.alertLines.map(line => ({ price: line.price, color: alert }))];
   };
 
   /** The symbol and interval drawn faintly in the middle of the price pane (Canvas › Watermark), or none. */

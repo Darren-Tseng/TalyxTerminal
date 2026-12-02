@@ -14,6 +14,7 @@ import { chartColorsWith, comparisonColor, watchUpColor } from "../engine/theme"
 import { shownFormat } from "../engine/precision";
 import type { FutureBars } from "../engine/timeMap";
 import { DrawingController } from "../drawings/controller";
+import { linesFromAlerts, withPrice } from "../engine/alertLines";
 import type { Drawing } from "../drawings/types";
 import { positionUnits } from "../drawings/positionMetrics";
 import { post } from "../api";
@@ -142,6 +143,7 @@ export class ChartBinding {
   setUi(ui: PanelUi): void {
     this.ui = ui;
     this.controller?.arm(ui.tool);
+    this.view?.setAlertEditing(ui.tool === null);
     this.controller?.setOptions(this.drawingOptions());
     this.view?.setMagnet(ui.magnet === "strong");
     this.showDrawings();
@@ -190,6 +192,8 @@ export class ChartBinding {
       zone: this.zone(document), type: document.chartType, format: this.format(), colors: chartColorsWith(document.display.appearance),
       magnet: this.ui.magnet === "strong", box: feed.boxSize, future: this.future ?? undefined, panePositions: this.panePositions,
       wheelZoom: store.getState().chartSettings.wheelZoom,
+      alertEditing: this.ui.tool === null,
+      onAlertMoved: (alertId, price) => this.moveAlert(alertId, price),
     }, feed.bars);
     this.view = view;
     view.pointValue = positionUnits(document.instrument).pointValue;
@@ -238,15 +242,25 @@ export class ChartBinding {
     this.resendView();
   }
 
-  /** Active alerts on this chart's symbol that compare the price with a value: their values as lines. */
+  /** Active alerts on this chart's symbol that compare the price with a value: their values as lines, each with the alert
+      a drag edits. */
   private showAlerts(): void {
     const instrumentId = this.document?.instrument.instrumentId;
     if (!this.view || !instrumentId) return;
-    const prices = Object.values(store.getState().alerts)
-      .filter(alert => alert.state === "active" && alert.target.kind === "series" && alert.target.instrument.instrumentId === instrumentId)
-      .flatMap(alert => alert.conditions.flatMap(condition => [condition.right, condition.right2]
-        .filter(operand => condition.left.kind === "price" && operand?.kind === "value").map(operand => (operand as { value: number }).value)));
-    this.view.setAlertLines([...new Set(prices)]);
+    this.view.setAlertLines(linesFromAlerts(Object.values(store.getState().alerts), instrumentId));
+  }
+
+  /** A dragged alert line's price: the alert's one value condition moves and the rest of its spec stays (TradingView's
+      line drag edits the alert). A refusal - a revision conflict, or an alert that changed underneath - shows on the
+      chart and puts the line back where the store has it. */
+  private moveAlert(alertId: string, price: number): void {
+    const alert = store.getState().alerts[alertId], update = alert ? withPrice(alert, price) : null;
+    if (!update) { this.showAlerts(); return; }
+    post(this.ctx, "/alerts/update", update).catch(error => {
+      if (this.disposed) return;
+      reportChartError(this.chartId, message(error), () => this.moveAlert(alertId, price));
+      this.showAlerts();
+    });
   }
 
   private format() { return shownFormat(chartEntry(this.chartId).feed.priceFormat, this.document?.display.precision); }
@@ -260,7 +274,7 @@ export class ChartBinding {
   }
 
   private drawingOptions() {
-    return { magnet: this.ui.magnet, keepDrawing: this.ui.keepDrawing };
+    return { magnet: this.ui.magnet, weakRange: this.ui.weakRange, strongRange: this.ui.strongRange, keepDrawing: this.ui.keepDrawing };
   }
 
   private applyScale(document: ChartDocument): void {

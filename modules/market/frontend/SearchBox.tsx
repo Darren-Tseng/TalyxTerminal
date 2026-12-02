@@ -37,6 +37,16 @@ function Matched({ text, query }: { text: string; query: string }) {
 }
 const kindLabel = (instrument: Instrument) => instrument.identityVersion === 2 ? kinds[instrument.assetClass] ?? instrument.assetClass : products[instrument.marketType] ?? instrument.marketType;
 
+/** The groups as the product-type filter leaves them: only that product's instruments, and a group left with none is
+    dropped rather than shown as an empty exchange section. A group that failed keeps its problem. */
+export function productGroups(groups: BrowseVenue[], product: string): BrowseVenue[] {
+  if (!product) return groups;
+  return groups.flatMap(venue => {
+    const instruments = venue.instruments.filter(instrument => instrument.marketType === product);
+    return instruments.length || venue.problem ? [{ ...venue, instruments }] : [];
+  });
+}
+
 /** Catalog loading or failing, in the user's words; nothing when every catalog answered. */
 function CatalogFeedback({ states, onRetry }: { states: CatalogState[]; onRetry: () => void }) {
   const failed = states.filter(item => item.state === "failed"), loading = states.filter(item => item.state === "loading");
@@ -71,10 +81,26 @@ export function SearchBox({ ctx, props, onSelected, onCallerAction, onClosed, au
   const [browse, setBrowse] = useState<BrowseVenue[] | null>(null), [browsing, setBrowsing] = useState(false);
   const [browseError, setBrowseError] = useState<string | null>(null);
   const [active, setActive] = useState<string | null>(null);
+  // Bumped when the platform's data channel changes: both requests were built for the old endpoints and run again.
+  const [channelVersion, setChannelVersion] = useState(0);
   const latest = useRef(0), listId = useId(), list = useRef<HTMLDivElement>(null);
   const search = useRef(createClient(ctx)["instruments.search"]);
   const browseCall = useRef(createClient(ctx)["instruments.browse"]);
   useEffect(() => setQuery(props.query ?? ""), [props.query]);
+  // The channel is a platform setting the backend reads on every request: a change makes the groups and results
+  // stale, so they are dropped and the requests below run again against the new endpoints.
+  useEffect(() => {
+    let closed = false;
+    let close: (() => Promise<void>) | null = null;
+    void ctx.streams.subscribe("platform.settings.changes", {}, item => {
+      const change = item as { module?: string; keys?: string[] };
+      if (change.module !== "market" || !(change.keys ?? []).includes("dataChannel")) return;
+      setBrowse(null); setBrowseError(null); setResults([]); setStates([]);
+      setCursor(null); setError(null); setActive(null);
+      setChannelVersion(value => value + 1);
+    }).then(subscription => { if (closed) void subscription.close(); else close = subscription.close; }, () => undefined);
+    return () => { closed = true; void close?.(); };
+  }, [ctx]);
   // The exchange groups belong to the crypto/All tabs: the other tabs only ever show a typed search.
   const cryptoView = !props.constraint && (asset === "" || asset === "crypto");
   const request = (after: string | null): ContractTypes["instruments.search"]["input"] => ({
@@ -97,7 +123,11 @@ export function SearchBox({ ctx, props, onSelected, onCallerAction, onClosed, au
       .finally(() => { if (!closed) setBrowsing(false); });
     // Another tab's groups are not loaded here; leaving this one drops its loading state with it.
     return () => { closed = true; setBrowsing(false); };
-  }, [cryptoView, retry]);
+  }, [cryptoView, retry, channelVersion]);
+  // A channel can drop the exchange being filtered on: a filter that no longer names a group resets to every exchange.
+  useEffect(() => {
+    if (browse && exchange && !browse.some(venue => venue.venueId === exchange)) setExchange("");
+  }, [browse, exchange]);
   useEffect(() => {
     const id = ++latest.current;
     setActive(null); setError(null);
@@ -113,7 +143,7 @@ export function SearchBox({ ctx, props, onSelected, onCallerAction, onClosed, au
       } finally { if (latest.current === id) setLoading(false); }
     }, 120);
     return () => clearTimeout(timer);
-  }, [query, asset, product, exchange, retry, props.markets, props.venues, props.environment, props.constraint]);
+  }, [query, asset, product, exchange, retry, channelVersion, props.markets, props.venues, props.environment, props.constraint]);
   const more = async () => {
     const id = latest.current;
     try {
@@ -122,10 +152,15 @@ export function SearchBox({ ctx, props, onSelected, onCallerAction, onClosed, au
       setResults(value => [...value, ...page.results]); setCursor(page.nextCursor);
     } catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
   };
-  // The exchange filter narrows the groups to one; the select's options keep the ranking's order.
-  const shown = !query.trim() && cryptoView ? (browse ?? []).filter(venue => !exchange || venue.venueId === exchange) : [];
+  // The product-type and exchange filters narrow the groups; the select's options keep the ranking's order.
+  const shown = !query.trim() && cryptoView
+    ? productGroups(browse ?? [], product).filter(venue => !exchange || venue.venueId === exchange) : [];
   const rows: Row[] = query.trim() ? results.map(result => ({ instrument: result.instrument, result }))
     : shown.flatMap(venue => venue.instruments.map(instrument => ({ instrument })));
+  // The groups themselves are shown even with no rows: an exchange that is still warming or failed is its own
+  // section with its own message, never a blank window with nothing under the filters.
+  const groupsShown = !query.trim() && shown.length > 0;
+  const nothingLoaded = groupsShown && !browsing && shown.every(venue => venue.problem !== null || venue.instruments.length === 0);
   useEffect(() => { if (active) list.current?.querySelector(`[id="${listId}-${active}"]`)?.scrollIntoView({ block: "nearest" }); }, [active, listId]);
   const allowed = props.constraint ? new Set(props.constraint.products) : null;
   const renderRow = ({ instrument, result }: Row) => {
@@ -157,7 +192,7 @@ export function SearchBox({ ctx, props, onSelected, onCallerAction, onClosed, au
   };
   return <div data-market-search="" className="market-search">
     <TxSearch value={query} onValueChange={setQuery} autoFocus={autoFocus} placeholder={props.placeholder ?? t("Search instruments")} aria-label={t("Search instruments")}
-      role="combobox" aria-autocomplete="list" aria-expanded={rows.length > 0} aria-controls={listId}
+      role="combobox" aria-autocomplete="list" aria-expanded={rows.length > 0 || groupsShown} aria-controls={listId}
       aria-activedescendant={active ? `${listId}-${active}` : undefined}
       onKeyDown={event => {
         if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -187,10 +222,14 @@ export function SearchBox({ ctx, props, onSelected, onCallerAction, onClosed, au
     {cryptoView && browse === null && (browsing || !query.trim()) && !browseError &&
       <div className="tx-search-loading" role="status" aria-label={t("Loading…")}>{[0, 1, 2].map(index => <TxSkeleton key={index} width={`${80 - index * 12}%`} />)}</div>}
     {cryptoView && !query.trim() && browseError && <div role="alert" className="tx-error">{browseError} <TxButton size="sm" variant="quiet" onClick={() => setRetry(value => value + 1)}>{t("Retry")}</TxButton></div>}
+    {nothingLoaded && <div role="alert" className="market-search-source-error tx-hint">
+      <span>{t("Couldn't load")}</span>
+      <TxButton size="sm" variant="quiet" onClick={() => setRetry(value => value + 1)}>{t("Retry")}</TxButton>
+    </div>}
     {error && <div role="alert" className="tx-error">{error} <TxButton size="sm" variant="quiet" onClick={() => setRetry(value => value + 1)}>{t("Retry")}</TxButton></div>}
     {!query.trim() && (!cryptoView || (!browsing && shown.length === 0)) && <TxEmpty title={t("Search for a symbol")} text={t("Type a code or a name, such as BTCUSDT, AAPL or 00700.")} />}
     {!loading && !error && query.trim() && !results.length && !states.some(item => item.state !== "ready") && <TxEmpty title={t("No matches")} text={t("Nothing matches \"{query}\".", { query: query.trim() })} />}
-    {!!rows.length && <div ref={list} id={listId} role="listbox" aria-label={query.trim() ? t("Instruments") : t("Exchanges")} className="market-search-results">
+    {(rows.length > 0 || groupsShown) && <div ref={list} id={listId} role="listbox" aria-label={query.trim() ? t("Instruments") : t("Exchanges")} className="market-search-results">
       {query.trim() ? results.map(result => renderRow({ instrument: result.instrument, result }))
         : shown.map(venue => <div key={venue.venueId} className="market-search-venue-group">
           <div className="market-search-venue-header tx-hint" role="presentation"
@@ -200,7 +239,9 @@ export function SearchBox({ ctx, props, onSelected, onCallerAction, onClosed, au
           </div>
           {venue.problem
             ? <p role="alert" className="market-search-source-error tx-hint">{venue.problem.message}</p>
-            : venue.instruments.map(instrument => renderRow({ instrument }))}
+            : venue.instruments.length
+              ? venue.instruments.map(instrument => renderRow({ instrument }))
+              : <p role="status" className="tx-hint">{t("Nothing here")}</p>}
         </div>)}
       {query.trim() && cursor !== null && <TxButton size="sm" variant="quiet" onClick={() => void more()}>{t("More matches")}</TxButton>}
     </div>}

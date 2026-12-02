@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import math
 import time
@@ -22,10 +23,26 @@ from .routing import in_worker
 DISCOVERY_MEMORY = 600.0
 CATALOG_REFRESH_NS = 24 * 3600 * 10**9
 # The search window's exchange groups: a batch ticker request per venue, a venue that takes longer is reported as
-# unreachable, and the ranking is kept for a minute (it is a snapshot, not a live quote).
+# unreachable, and the ranking is kept for a minute (it is a snapshot, not a live quote). Ten seconds leaves room for a
+# venue whose market list still has to load; a group that answered before keeps its instruments when a later request
+# fails, so only a venue that never answered is shown as a problem.
 BROWSE_SECONDS = 60.0
-BROWSE_TIMEOUT = 4.0
+BROWSE_TIMEOUT = 10.0
 BROWSE_INSTRUMENTS = 6
+# Perpetuals carried after the spot pairs: the same venue's perpetual for each of the busiest spot bases, so the
+# window's groups have contracts to open too.
+BROWSE_PERPETUALS = 4
+# Venues asked in one wave. Every request joins the platform's exchange queue, so a bounded wave keeps the channel's
+# busiest venues (asked first) from waiting behind every other venue's request.
+BROWSE_CONCURRENCY = 6
+# A venue's clients are rebuilt when the data channel changes, so its first answer after the switch can be empty
+# while it warms up: it is asked once more after this pause. A window that still holds a blank, failed or stale group
+# is not cached as the minute's ranking, so reopening or Retry asks again as the venue recovers.
+BROWSE_WARMING_DELAY = 0.5
+# How long the head start may wait for one venue's market list before leaving it to the window itself.
+BROWSE_WARM_SECONDS = 60.0
+# How long a venue's last good group may stand in for one it cannot answer now (10 minutes).
+BROWSE_LAST_SECONDS = 600.0
 # Quotes a pair's 24-hour quote volume can be compared in; other quotes value the base differently.
 BROWSE_QUOTES = ("USDT", "USDC", "USD")
 
@@ -74,6 +91,11 @@ class Instruments:
         self._environments: dict[tuple[str, str], list[dict]] = {}
         self._discoveries: dict[tuple, tuple[float, list[str]]] = {}
         self._browse: tuple[float, list[dict]] | None = None
+        # The last group each venue answered with and when: a venue that later fails or times out keeps its pairs
+        # instead of emptying its section, for a while (a group from another channel must not pass for current).
+        self._browse_last: dict[str, tuple[float, dict]] = {}
+        # The head-start task, so a second call (start and a channel change in quick succession) joins the one running.
+        self._warming: asyncio.Task | None = None
         # Callers share a lock only while looking up the same text, scope and set of enabled providers.
         self._discovery_locks: WeakValueDictionary[tuple, asyncio.Lock] = WeakValueDictionary()
 
@@ -270,15 +292,41 @@ class Instruments:
     # ── the search window's exchange groups ────────────────────────────────
 
     def browse_changed(self) -> None:
-        """Forget the exchange ranking: the data channel changed, or sources came and went."""
+        """Forget the exchange ranking: the data channel changed, or sources came and went. Each venue's last group is
+        kept, so a failed re-read falls back to it rather than emptying that exchange's section."""
         self._browse = None
 
     def browse_venues(self) -> list[str]:
-        """The crypto exchanges a search window can show: catalog-capable CCXT venues that are usable now."""
+        """The crypto exchanges a search window can show: catalog-capable CCXT venues that are usable now.
+
+        Deribit is left out: its batch ticker call needs a currency (BTC, ETH, ...) rather than answering every
+        market at once, so it cannot be one of the window's ranked groups; its contracts are still found by a typed
+        search."""
         return sorted({source_id for source_id, entry in self.market.registry.entries.items()
-                       if getattr(entry.source, "id", None) == "ccxt"
+                       if getattr(entry.source, "id", None) == "ccxt" and source_id != "deribit"
                        and "catalog" in entry.descriptor["supports"]
                        and self.market.registry.usable(entry)})
+
+    async def warm_browse(self) -> None:
+        """Load each browsable venue's market list in the background, so the first search window ranks it without
+        paying for the load (Gate's list takes ten seconds the first time). A venue that fails is left to the window's
+        own report; this is only a head start, never a requirement. One run at a time: a second caller joins it."""
+        running = self._warming
+        if running is not None and not running.done():
+            await running
+            return
+        self._warming = asyncio.current_task()
+        await self._warm_browse()
+
+    async def _warm_browse(self) -> None:
+        gate = asyncio.Semaphore(BROWSE_CONCURRENCY)
+
+        async def warm(venue: str) -> None:
+            async with gate:
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(self.market.registry.entry(venue).source.markets(venue), BROWSE_WARM_SECONDS)
+
+        await asyncio.gather(*(warm(venue) for venue in self.browse_venues()))
 
     async def browse(self, value: dict) -> dict:
         """The exchange groups a search window shows before anything is typed, ordered by BTC 24-hour quote volume."""
@@ -288,38 +336,80 @@ class Instruments:
             groups = [group for group in groups if group["venueId"] == venue]
         return {"venues": groups}
 
+    def _preferred_venues(self) -> list[str]:
+        """Every browsable venue, the channel's own venues first: the first wave holds its busiest exchanges."""
+        preference = {venue: index for index, venue in enumerate(network.venue_preference())}
+        return sorted(self.browse_venues(), key=lambda venue: (preference.get(venue, len(preference)), venue))
+
     async def _browse_groups(self) -> list[dict]:
         cached = self._browse
         if cached is not None and cached[0] > time.monotonic():
             return cached[1]
-        venues = self.browse_venues()
-        # One batch request per venue, in parallel and bounded: the window opens on what answers, and a venue that
-        # does not answer is one reported group rather than a wait.
-        groups = list(await asyncio.gather(*(self._venue_group(venue) for venue in venues)))
+        venues = self._preferred_venues()
+        # One batch request per venue, a bounded wave at a time and the channel's nearest venues first: the window
+        # opens on what answers, a venue that does not answer is one reported group rather than a wait, and the
+        # busiest exchange is asked before the queue fills with the rest.
+        gate = asyncio.Semaphore(BROWSE_CONCURRENCY)
+
+        async def group(venue: str) -> dict:
+            async with gate:
+                return await self._venue_group(venue)
+
+        groups = list(await asyncio.gather(*(group(venue) for venue in venues)))
         preference = {venue: index for index, venue in enumerate(network.venue_preference())}
         # Ranking is by volume; a venue with no measured volume goes last, and the channel's preferred venues come
         # first when volumes rank the same.
-        groups.sort(key=lambda group: (group["_volume"] is None, -(group["_volume"] or 0.0),
-                                       preference.get(group["venueId"], len(preference)), group["venueId"]))
-        for group in groups:
-            group.pop("_volume", None)
-        self._browse = (time.monotonic() + BROWSE_SECONDS, groups)
-        return groups
+        groups.sort(key=lambda item: (item["_volume"] is None, -(item["_volume"] or 0.0),
+                                      preference.get(item["venueId"], len(preference)), item["venueId"]))
+        # A window with a blank or failed section is a snapshot taken while that venue is still answering (its
+        # clients are rebuilt when the data channel changes): it is not kept as the minute's ranking, so the next
+        # open (or Retry) asks again. A window whose venues returned pairs — a last known group included — is kept.
+        warming = any(item["problem"] is not None or not item["instruments"] for item in groups)
+        public = [{key: value for key, value in item.items() if not key.startswith("_")} for item in groups]
+        self._browse = None if warming else (time.monotonic() + BROWSE_SECONDS, public)
+        return public
 
-    async def _venue_group(self, venue: str) -> dict:
-        name = place_name(venue)
-        problem = None
+    async def _venue_tickers(self, venue: str, name: str) -> tuple[dict, dict, dict | None]:
+        """One venue's markets and batch tickers, or the problem that kept them from answering."""
         try:
             markets, tickers = await asyncio.wait_for(self._tickers(venue), BROWSE_TIMEOUT)
         except TimeoutError:
+            return {}, {}, MarketError("source_unavailable", t("{Source} didn't answer in time", Source=name),
+                                       source_id=venue).problem()
+        except MarketError as exc:
+            return {}, {}, exc.problem()
+        except Exception as exc:  # noqa: BLE001 - one venue's failure is its own group, not the whole window
+            return {}, {}, MarketError("source_unavailable",
+                                       t("Can't reach {Source}. Check your network or proxy.", Source=name),
+                                       source_id=venue, details={"reason": str(exc)}).problem()
+        return markets, tickers, None
+
+    async def _venue_group(self, venue: str) -> dict:
+        name = place_name(venue)
+        markets, tickers, problem = await self._venue_tickers(venue, name)
+        if problem is None and not (markets and tickers):
+            # An empty answer is a venue that is still warming after its clients were rebuilt (a data-channel
+            # change), not an exchange with nothing to trade: ask once more, then report it rather than caching
+            # an empty section.
+            await asyncio.sleep(BROWSE_WARMING_DELAY)
+            markets, tickers, problem = await self._venue_tickers(venue, name)
+        if problem is None and not (markets and tickers):
             problem = MarketError("source_unavailable", t("{Source} didn't answer in time", Source=name),
                                   source_id=venue).problem()
-        except MarketError as exc:
-            problem = exc.problem()
         if problem is not None:
-            return {"venueId": venue, "venueName": name, "volume": None, "problem": problem,
-                    "instruments": [], "_volume": None}
-        return self._venue_ranking(venue, markets, tickers)
+            previous = self._browse_last.get(venue)
+            if previous is None or time.monotonic() - previous[0] > BROWSE_LAST_SECONDS:
+                return {"venueId": venue, "venueName": name, "volume": None, "problem": problem,
+                        "instruments": [], "_volume": None}
+            # The pair list is the last one the venue gave, and saying so: its section keeps pairs rather than going
+            # blank, without passing an old snapshot off as this channel's answer.
+            stale = MarketError("source_unavailable", t("{Source} didn't answer; showing its last list", Source=name),
+                                source_id=venue).problem()
+            return {**previous[1], "problem": stale, "_stale": True}
+        group = self._venue_ranking(venue, markets, tickers)
+        if group["instruments"]:
+            self._browse_last[venue] = (time.monotonic(), group)
+        return group
 
     async def _tickers(self, venue: str) -> tuple[dict, dict]:
         """A venue's whole spot market in one batch ticker request. It goes through the source's own call mapping, so
@@ -354,9 +444,44 @@ class Instruments:
         ranked = sorted(volumes.items(), key=lambda item: item[1], reverse=True)[:BROWSE_INSTRUMENTS]
         instruments = [record for record in (self._browse_record(venue, markets[symbol]) for symbol, _ in ranked)
                        if record is not None]
+        # The contracts of the same bases follow the spot pairs: a window with nothing typed is where a trader looks
+        # for the perpetual of a coin, not only its spot pair.
+        instruments += self._perpetuals(venue, markets, [symbol for symbol, _ in ranked])
         return {"venueId": venue, "venueName": place_name(venue),
                 "volume": volume_text(measured) if measured is not None else None,
                 "problem": None, "instruments": instruments, "_volume": measured}
+
+    def _perpetuals(self, venue: str, markets: dict, ranked: list[str]) -> list[dict]:
+        """The venue's linear perpetuals for the busiest spot bases, at most BROWSE_PERPETUALS of them."""
+        records = []
+        used = set()
+        for symbol in ranked:
+            market = self._perpetual_market(markets, markets[symbol])
+            if market is None or market["symbol"] in used:
+                continue
+            record = self._browse_record(venue, market)
+            if record is None:
+                continue
+            used.add(market["symbol"])
+            records.append(record)
+            if len(records) >= BROWSE_PERPETUALS:
+                break
+        return records
+
+    @staticmethod
+    def _perpetual_market(markets: dict, spot: dict) -> dict | None:
+        """One spot market's perpetual on the same venue: the same base and quote (BTC/USDT -> BTC/USDT:USDT) first,
+        then a linear swap on the base quoted in one of the ranking currencies; nothing when the venue has none."""
+        base, quote = spot.get("base"), spot.get("quote")
+        if not base:
+            return None
+        swaps = sorted((market for market in markets.values()
+                        if market.get("swap") and market.get("linear") and market.get("expiry") is None
+                        and market.get("active") is not False and market.get("base") == base),
+                       key=lambda market: market["symbol"])
+        same = [market for market in swaps if market.get("quote") == quote]
+        settled = [market for market in same if market.get("settle") == quote]
+        return next(iter(settled or same or [market for market in swaps if market.get("quote") in BROWSE_QUOTES]), None)
 
     def _browse_record(self, venue: str, market: dict) -> dict | None:
         """The instrument record of one CCXT market, as the search results carry them."""

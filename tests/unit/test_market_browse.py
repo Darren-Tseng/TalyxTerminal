@@ -1,4 +1,4 @@
-"""instruments.browse: the search window's exchange groups, ranked by volume with six pairs each."""
+"""instruments.browse: the search window's exchange groups, ranked by volume with six pairs and their perpetuals."""
 
 from __future__ import annotations
 
@@ -233,5 +233,194 @@ def test_venue_narrows_the_answer_and_equal_volumes_follow_the_channels_venue_or
         network.set_channel("international")
         only = await instruments.browse({"venue": "okx"})
         assert [venue["venueId"] for venue in only["venues"]] == ["okx"]
+
+    run(scenario())
+
+def perpetual_book(bases: list[str]) -> tuple[dict, dict]:
+    """A venue with a spot pair and its linear perpetual for each base."""
+    markets = {f"{base}/USDT": ccxt_market(f"{base}/USDT", base, "USDT") for base in bases}
+    markets |= {f"{base}/USDT:USDT": ccxt_market(f"{base}/USDT:USDT", base, "USDT", spot=False) for base in bases}
+    return markets, {f"{base}/USDT": ticker(100 - index) for index, base in enumerate(bases)}
+
+
+def test_the_groups_carry_the_venues_perpetuals_after_the_spot_pairs():
+    async def scenario():
+        markets = {
+            "BTC/USDT": ccxt_market("BTC/USDT", "BTC", "USDT"),
+            "ETH/USDT": ccxt_market("ETH/USDT", "ETH", "USDT"),
+            "BTC/USDT:USDT": ccxt_market("BTC/USDT:USDT", "BTC", "USDT", spot=False),
+            "ETH/USDT:USDT": ccxt_market("ETH/USDT:USDT", "ETH", "USDT", spot=False),
+            "SOL/USDT:USDT": ccxt_market("SOL/USDT:USDT", "SOL", "USDT", spot=False),
+        }
+        tickers = {"BTC/USDT": ticker(1000), "ETH/USDT": ticker(900),
+                   "BTC/USDT:USDT": ticker(5000), "ETH/USDT:USDT": ticker(4000), "SOL/USDT:USDT": ticker(3000)}
+        instruments = instruments_for({"binance": TickerSource({"binance": {"markets": markets, "tickers": tickers}})})
+        (binance,) = (await instruments.browse({}))["venues"]
+        # The busiest spot pairs first, then the perpetuals of those same bases: a window with nothing typed shows
+        # what can be traded, both spot and contract. A perpetual without a spot pair in the ranking is not added.
+        assert [item["symbol"] for item in binance["instruments"]] == [
+            "BTC/USDT", "ETH/USDT", "BTC/USDT:USDT", "ETH/USDT:USDT"]
+        perps = binance["instruments"][2:]
+        assert [item["marketType"] for item in perps] == ["swap", "swap"]
+        assert [item["displaySymbol"] for item in perps] == ["BTCUSDT.P", "ETHUSDT.P"]
+        # The venue ranks by its spot volume; contract volume is not mixed into it.
+        assert binance["volume"] == "1000.00"
+        m.InstrumentsBrowseOutput.model_validate({"venues": [binance]})
+
+    run(scenario())
+
+
+def test_at_most_four_perpetuals_follow_the_spot_pairs():
+    async def scenario():
+        markets, tickers = perpetual_book(["BTC", "ETH", "SOL", "XRP", "ADA", "DOGE"])
+        instruments = instruments_for({"binance": TickerSource({"binance": {"markets": markets, "tickers": tickers}})})
+        (binance,) = (await instruments.browse({}))["venues"]
+        assert [item["marketType"] for item in binance["instruments"]] == ["spot"] * 6 + ["swap"] * 4
+
+    run(scenario())
+
+
+def test_a_perpetual_is_found_when_its_quote_differs_from_the_spot_pair():
+    async def scenario():
+        markets = {"BTC/USDT": ccxt_market("BTC/USDT", "BTC", "USDT"),
+                   "BTC/USDC:USDC": ccxt_market("BTC/USDC:USDC", "BTC", "USDC", spot=False)}
+        tickers = {"BTC/USDT": ticker(100)}
+        instruments = instruments_for({"okx": TickerSource({"okx": {"markets": markets, "tickers": tickers}})})
+        (okx,) = (await instruments.browse({}))["venues"]
+        assert [item["marketType"] for item in okx["instruments"]] == ["spot", "swap"]
+        assert okx["instruments"][1]["displaySymbol"] == "BTCUSDC.P"
+
+    run(scenario())
+
+
+def test_a_venue_keeps_the_group_it_had_when_it_stops_answering():
+    class FlakySource(TickerSource):
+        def __init__(self, answers: dict[str, dict | BaseException]):
+            super().__init__(answers)
+            self.asked = 0
+
+        async def markets(self, venue: str) -> dict:
+            self.asked += 1
+            if self.asked > 1:
+                raise MarketError("rate_limited", "Rate limited", source_id=venue)
+            return await super().markets(venue)
+
+    async def scenario():
+        source = FlakySource({"okx": book({"BTC/USDT": ticker(500)})})
+        instruments = instruments_for({"okx": source})
+        first = await instruments.browse({})
+        instruments.browse_changed()
+        again = await instruments.browse({})
+        # The venue answered before, so its pairs stay instead of its section emptying; the group says they are the
+        # last list it gave, so an old snapshot is never passed off as this channel's answer.
+        (okx,) = again["venues"]
+        assert okx["volume"] == "500.00"
+        assert [item["symbol"] for item in okx["instruments"]] == ["BTC/USDT"]
+        assert okx["problem"] is not None and okx["problem"]["code"] == "source_unavailable"
+        m.InstrumentsBrowseOutput.model_validate(again)
+
+    run(scenario())
+
+
+def test_one_venues_unexpected_failure_is_its_own_group_not_the_whole_window():
+    class BrokenSource(TickerSource):
+        async def markets(self, venue: str) -> dict:
+            raise RuntimeError("the venue answers something CCXT cannot read")
+
+    async def scenario():
+        instruments = instruments_for({
+            "binance": TickerSource({"binance": book({"BTC/USDT": ticker(900)})}),
+            "okx": BrokenSource({"okx": book({"BTC/USDT": ticker(100)})}),
+        })
+        result = await instruments.browse({})
+        assert [venue["venueId"] for venue in result["venues"]] == ["binance", "okx"]
+        okx = result["venues"][1]
+        assert okx["instruments"] == [] and okx["volume"] is None
+        assert okx["problem"]["code"] == "source_unavailable"
+        m.InstrumentsBrowseOutput.model_validate(result)
+
+    run(scenario())
+
+
+def test_venues_are_asked_in_the_channels_order_a_bounded_wave_at_a_time(monkeypatch):
+    async def scenario():
+        monkeypatch.setattr(browse_module, "BROWSE_CONCURRENCY", 2)
+        active = [0, 0]
+        started: list[str] = []
+
+        class TrackingSource(TickerSource):
+            async def markets(self, venue: str) -> dict:
+                started.append(venue)
+                active[0] += 1
+                active[1] = max(active[1], active[0])
+                try:
+                    await asyncio.sleep(0)
+                finally:
+                    active[0] -= 1
+                return await super().markets(venue)
+
+        sources = {venue: TrackingSource({venue: book({"BTC/USDT": ticker(100)})})
+                   for venue in ("binance", "okx", "gate")}
+        await instruments_for(sources).browse({})
+        # The channel's own venues are asked first and the queue never holds more than one wave of them.
+        assert started == ["binance", "okx", "gate"]
+        assert active[1] <= 2
+
+    run(scenario())
+
+def test_an_empty_answer_is_asked_again_and_not_kept_as_an_empty_group(monkeypatch):
+    class EmptySource(TickerSource):
+        def __init__(self, answers: dict[str, dict | BaseException]):
+            super().__init__(answers)
+            self.asked = 0
+
+        async def markets(self, venue: str) -> dict:
+            self.asked += 1
+            return await super().markets(venue)
+
+    async def scenario():
+        monkeypatch.setattr(browse_module, "BROWSE_WARMING_DELAY", 0)
+        source = EmptySource({"binance": {"markets": {}, "tickers": {}}})
+        instruments = instruments_for({"binance": source})
+        result = await instruments.browse({})
+        (binance,) = result["venues"]
+        # A venue whose clients were just rebuilt (a data-channel change) answers empty while it warms up: that is
+        # asked again and reported, never a blank section kept for the minute.
+        assert binance["instruments"] == [] and binance["volume"] is None
+        assert binance["problem"]["code"] == "source_unavailable"
+        assert source.asked == 2
+        # A window holding that problem is not kept as the minute's ranking: reopening (or Retry) asks again.
+        await instruments.browse({})
+        assert source.asked == 4
+
+    run(scenario())
+
+
+def test_a_venue_that_answers_empty_after_answering_keeps_its_group(monkeypatch):
+    class DrainingSource(TickerSource):
+        def __init__(self, answers: dict[str, dict | BaseException]):
+            super().__init__(answers)
+            self.asked = 0
+
+        async def markets(self, venue: str) -> dict:
+            self.asked += 1
+            return await super().markets(venue) if self.asked == 1 else {}
+
+        async def _call(self, venue: str, function, *args):
+            return await super()._call(venue, function, *args) if self.asked == 1 else {}
+
+    async def scenario():
+        monkeypatch.setattr(browse_module, "BROWSE_WARMING_DELAY", 0)
+        source = DrainingSource({"okx": book({"BTC/USDT": ticker(700)})})
+        instruments = instruments_for({"okx": source})
+        first = await instruments.browse({})
+        instruments.browse_changed()
+        # The same fallback covers a venue that answers empty after a channel change instead of a failure: its pairs
+        # stay, marked as the last list that answered.
+        again = await instruments.browse({})
+        (okx,) = again["venues"]
+        assert [item["symbol"] for item in okx["instruments"]] == [item["symbol"] for item in first["venues"][0]["instruments"]]
+        assert okx["problem"] is not None and okx["problem"]["code"] == "source_unavailable"
+        m.InstrumentsBrowseOutput.model_validate(again)
 
     run(scenario())

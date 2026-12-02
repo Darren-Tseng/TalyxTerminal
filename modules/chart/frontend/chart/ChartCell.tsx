@@ -10,6 +10,7 @@ import { Legend } from "./Legend";
 import { DrawingBar } from "./DrawingBar";
 import { ReplayBar, ReplayPicker } from "./Replay";
 import { PricePlus } from "./PricePlus";
+import { AlertLineActions } from "./AlertLineActions";
 
 export interface CellProps {
   ctx: ModuleContext;
@@ -55,5 +56,6 @@ export function ChartCell({ ctx, panelId, chartId, active, onActivate, events, b
     {ui.replayPick === chartId && <ReplayPicker ctx={ctx} panelId={panelId} chartId={chartId} binding={() => binding.current} />}
     <ReplayBar ctx={ctx} panelId={panelId} chartId={chartId} />
     <PricePlus panelId={panelId} chartId={chartId} binding={() => binding.current} paneTop={paneRects.get(PRICE_PANE)?.top ?? 0} />
+    <AlertLineActions panelId={panelId} chartId={chartId} binding={() => binding.current} pane={paneRects.get(PRICE_PANE)} />
   </div>;
 }

@@ -92,6 +92,8 @@ class Market:
         if load_catalogs:
             self.instruments.start_loading()
             self.track_task(asyncio.ensure_future(self._after_loading()))
+        # The search window ranks exchanges from their market lists: load those now so its first open does not.
+        self.track_task(asyncio.ensure_future(self.instruments.warm_browse()))
         self.track_task(asyncio.ensure_future(self._housekeeping()))
         self.track_task(asyncio.create_task(self._watch_routes()))
 
@@ -123,6 +125,8 @@ class Market:
         self.egress.reachability = Reachability()
         await self._forget_region_refusals()
         self.instruments.browse_changed()
+        # The new endpoints start with no market list: load them in the background for the next search window.
+        self.track_task(asyncio.ensure_future(self.instruments.warm_browse()))
 
     async def _forget_region_refusals(self) -> None:
         """A regional block (403, 451) was the old route's verdict: another route may answer."""

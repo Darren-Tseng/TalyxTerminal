@@ -63,6 +63,10 @@ export const DEFAULT_FAVORITE_TOOLS: FavoriteToolsUi = { x: 8, y: 64, hidden: fa
 export interface PanelUi {
   tool: OverlayType | null;
   magnet: Magnet;
+  /** How near a bar's open, high, low or close the pointer must be for a drawing point to snap: weak and strong
+      magnets each have their own distance in pixels (Chart settings › Magnet). */
+  weakRange: number;
+  strongRange: number;
   keepDrawing: boolean;
   drawingsLocked: boolean;
   drawingsHidden: boolean;
@@ -118,7 +122,7 @@ export const store = createStore<State>(() => ({ charts: {}, overlays: {}, layou
 export const useStore = <T,>(select: (state: State) => T): T => useZustand(store, select);
 
 export function newPanelUi(): PanelUi {
-  return { tool: null, magnet: "off", keepDrawing: false, drawingsLocked: false, drawingsHidden: false, rightPanel: null, rightWidth: 300, bottomPanel: null, bottomHeight: 300, script: null, replayPick: null, favoriteTools: { ...DEFAULT_FAVORITE_TOOLS } };
+  return { tool: null, magnet: "off", weakRange: 30, strongRange: 120, keepDrawing: false, drawingsLocked: false, drawingsHidden: false, rightPanel: null, rightWidth: 300, bottomPanel: null, bottomHeight: 300, script: null, replayPick: null, favoriteTools: { ...DEFAULT_FAVORITE_TOOLS } };
 }
 
 const setChart = (chartId: string, change: (entry: ChartEntry) => Partial<ChartEntry>) =>
