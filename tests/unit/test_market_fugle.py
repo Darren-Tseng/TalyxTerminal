@@ -99,12 +99,19 @@ def test_fugle_is_registered_with_the_declaration_the_manifest_gives(tmp_path):
             assert settings["apiKey"]["secret"] is True and settings["apiKey"]["required"] is True
             coverage = await source.describe("fugle")
             kinds = [item["kind"] for item in coverage["rows"]]
-            assert kinds.count("bars") == 3 and "quotes" in kinds and "listings" in kinds
+            assert kinds.count("bars") == 4 and "quotes" in kinds and "listings" in kinds
             daily = [item for item in coverage["rows"] if item["kind"] == "bars" and
                      any(period["timeframe"] == "1d" for period in item["periods"])]
             assert len(daily) == 2  # equity/fund and index rows declare their own depths
             depths = {period["depth"] for item in daily for period in item["periods"] if period["timeframe"] == "1d"}
             assert depths == {"2010-01-04", "2015-01-05"}
+            intraday = [item for item in coverage["rows"] if item["kind"] == "bars" and
+                        any(period["timeframe"] == "5m" for period in item["periods"])]
+            # Stocks, funds and indices all answer minute bars (a compiled index may answer 404, an empty answer).
+            assert len(intraday) == 2
+            assert {tuple(sorted(item["scope"]["assetClasses"])) for item in intraday} == {
+                ("equity", "fund"), ("index",)}
+            assert {period["depth"] for item in intraday for period in item["periods"]} == {"2023-05-23"}
             assert coverage["requestsPerMinute"] == 60 and coverage["concurrency"] == 2
         finally:
             await market.close()
@@ -323,6 +330,42 @@ def test_a_read_before_today_continues_into_todays_intraday_answers(tmp_path, at
             today = await source.history("fugle", target("2412.TW"), "bars", "1m", "last", history.next, stop)
             assert egress.count("/intraday/candles/2412") == 1
             assert int(today.columns["time"][0]) == history.next
+        finally:
+            await market.close()
+    run(scenario())
+
+
+def test_index_intraday_reads_minute_bars_without_lot_conversion(tmp_path, clock):
+    async def scenario():
+        market, _source, egress = await opened(tmp_path, ("fugle", "tickers"))
+        tickers(egress)
+        rows = [
+            {"date": "2024-06-28T09:00:00.000+08:00", "open": 22000.0, "high": 22050.0, "low": 21950.0,
+             "close": 22010.0, "volume": 1234567890},
+            {"date": "2024-06-28T09:05:00.000+08:00", "open": 22010.0, "high": 22060.0, "low": 22000.0,
+             "close": 22040.0, "volume": 2345678901},
+            # The closing auction's own row, which joins the 13:25 bar.
+            {"date": "2024-06-28T13:30:00.000+08:00", "open": 22100.0, "high": 22120.0, "low": 22090.0,
+             "close": 22110.0, "volume": 9999999999},
+        ]
+        egress.add(lambda url, _params: "/historical/candles/IX0001" in url,
+                   {"symbol": "IX0001", "type": "INDEX", "exchange": "TWSE", "market": "TSE",
+                    "timeframe": "5", "data": rows, "sort": "asc"})
+        try:
+            await market.instruments.load("fugle", "TW", "listings")
+            index = (await market.instruments.resolve({"text": "IX0001.TW"}))["instrument"]
+            start = local("2024-06-28") + 9 * 3600 * NS
+            close = local("2024-06-28") + (13 * 3600 + 30 * 60) * NS
+            page = await market.data.read({"instrument": index, "series": series(index, "5m"),
+                                           "start": str(start), "end": str(close), "fill": "await"})
+            assert page["source"]["sourceId"] == "fugle"
+            times = [int(value) for value in page["columns"]["time"]]
+            assert times == [start, start + 5 * 60 * NS, local("2024-06-28") + (13 * 3600 + 25 * 60) * NS]
+            assert int(page["columns"]["closeTime"][-1]) == close
+            # An index's intraday volume is traded amount (TWD), not lots: it is not multiplied by 1,000.
+            assert [float(value) for value in page["columns"]["volume"]] == [
+                1234567890.0, 2345678901.0, 9999999999.0]
+            assert [round(float(value), 2) for value in page["columns"]["close"]] == [22010.0, 22040.0, 22110.0]
         finally:
             await market.close()
     run(scenario())

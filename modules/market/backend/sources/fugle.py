@@ -19,8 +19,10 @@ timeframe, data: [{date, open, high, low, close, volume, ...}], sort}`. Daily ro
 after the 13:30 close, so a daily bar is final three hours after its close (`publishDelay`).
 Intraday history starts 2023-05-23 and labels a bar with the start of its minute; today's bars come
 from `/intraday/candles/{symbol}`, which leaves out minutes without a trade and reports the
-closing auction as its own 13:30 row. Intraday volume is in lots of 1,000 shares; daily volume is in
-shares.
+closing auction as its own 13:30 row. Intraday volume is in lots of 1,000 shares for listed stocks
+and funds and in traded amount (TWD) for indices; daily volume is in shares. Indices get the same
+intraday periods as stocks (the API serves their minute bars, though some compiled indices answer 404
+for them, which is an empty answer here).
 
 `/intraday/quote/{symbol}` gives the current quote (last price, change, best five bids and asks,
 `lastUpdated` in nanoseconds). `/intraday/tickers` lists the day's codes per type and
@@ -82,6 +84,7 @@ class FugleSource(MeteredSource):
             row(EQUITY_SCOPE, "bars", [("1d", _DAILY_FROM, _DAILY_ROWS)], publish_delay=_DAILY_DELAY),
             row(EQUITY_SCOPE, "bars", intraday),
             row(INDEX_SCOPE, "bars", [("1d", _INDEX_FROM, _DAILY_ROWS)], publish_delay=_DAILY_DELAY),
+            row(INDEX_SCOPE, "bars", intraday),
             row(SCOPE, "quotes", live="realtime"),
         ], concurrency=2, rpm=self.rpm, plan="Fugle market data")
 
@@ -133,7 +136,9 @@ class FugleSource(MeteredSource):
         code = target.code_at(start).split(".", 1)[0]
         if timeframe == "1d":
             return await self._daily(code, calendar, start, stop)
-        return await self._intraday(code, calendar, timeframe, start, stop)
+        # Intraday volume counts lots for listed stocks and funds; an index's is the traded amount already.
+        lots = target.instrument["assetClass"] in ("equity", "fund")
+        return await self._intraday(code, calendar, timeframe, start, stop, lots)
 
     async def _daily(self, code: str, calendar: str, start: int, stop: int) -> History:
         first = _day(calendar, start)
@@ -150,14 +155,15 @@ class FugleSource(MeteredSource):
             history.empty_reason = "source_has_none"
         return history
 
-    async def _intraday(self, code: str, calendar: str, timeframe: str, start: int, stop: int) -> History:
+    async def _intraday(self, code: str, calendar: str, timeframe: str, start: int, stop: int,
+                        lots: bool) -> History:
         now = now_ns()
         session = _session(calendar, now)  # today's session, when today trades
         boundary = session[0] if session is not None else None
         if boundary is not None and start >= boundary:
             # Today's session: one answer holds every bar of the day, the forming one dropped below.
             rows = await self._today(code, timeframe)
-            columns = bars.window(_intraday_columns(rows, calendar, timeframe), start, stop)
+            columns = bars.window(_intraday_columns(rows, calendar, timeframe, lots), start, stop)
             history = History(columns)
             if not bars.length(columns):
                 history.empty_reason = "source_has_none"
@@ -173,7 +179,7 @@ class FugleSource(MeteredSource):
         if first > last:
             return History(bars.empty(), next=next_, empty_reason="source_has_none")
         rows = await self._candles(code, _TIMEFRAMES[timeframe], first, last)
-        columns = bars.window(_intraday_columns(rows, calendar, timeframe), start, chunk)
+        columns = bars.window(_intraday_columns(rows, calendar, timeframe, lots), start, chunk)
         history = History(columns, next=next_)
         if not bars.length(columns):
             history.empty_reason = "source_has_none"
@@ -254,7 +260,7 @@ def _daily_columns(rows: list[dict], calendar: str) -> bars.Columns:
     return bars.sort_unique({"time": opens, "close_time": closes, **_values(rows, lots=False)})
 
 
-def _intraday_columns(rows: list[dict], calendar: str, timeframe: str) -> bars.Columns:
+def _intraday_columns(rows: list[dict], calendar: str, timeframe: str, lots: bool) -> bars.Columns:
     if not rows:
         return bars.empty()
     rows = sorted(rows, key=lambda row: ns_of_iso(str(row["date"])))
@@ -275,7 +281,7 @@ def _intraday_columns(rows: list[dict], calendar: str, timeframe: str) -> bars.C
                           t("Fugle's {timeframe} bar at {times} is off the {calendar} bar times",
                             timeframe=timeframe, times=_iso(int(times[int(np.flatnonzero(off)[0])])),
                             calendar=CALENDAR), source_id="fugle")
-    columns = bars.group({"time": key, "close_time": close, **_values(rows, lots=True)}, key, close)
+    columns = bars.group({"time": key, "close_time": close, **_values(rows, lots=lots)}, key, close)
     return bars.take(columns, columns["close_time"] <= now_ns())
 
 
