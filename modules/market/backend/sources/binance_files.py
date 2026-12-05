@@ -39,14 +39,13 @@ from talyx_sdk.i18n import t
 
 from vocabulary.identity import timeframe_nanoseconds
 
-from .. import bars
+from .. import bars, network
 from ..common import DAY_NS, NS, MarketError, now_ns
 from ..routing import in_worker
 from .base import History, archive, empty_history, row
 
 FILES = "https://data.binance.vision/data"
 LISTING = "https://s3-ap-northeast-1.amazonaws.com/data.binance.vision"
-SPOT_API = "https://data-api.binance.vision/api/v3"
 KLINES = {"last": "klines", "mark": "markPriceKlines", "index": "indexPriceKlines", "premium": "premiumIndexKlines"}
 METRICS = {"open_interest": ("sum_open_interest", "sum_open_interest_value"),
            "top_trader_account_ratio": ("count_toptrader_long_short_ratio",),
@@ -416,7 +415,7 @@ class BinanceFiles:
         """Every daily bar of a spot pair: the 1,000-day pages are asked at once (one round trip)."""
         page_ms = 1000 * 86_400_000
         starts = range(SPOT_HISTORY_START_MS, now_ns() // MS + 86_400_000, page_ms)
-        pages = await asyncio.gather(*(self.egress.json("binance", f"{SPOT_API}/klines",
+        pages = await asyncio.gather(*(self.egress.json("binance", f"{network.binance_spot_rest()}/klines",
                                                         params={"symbol": native, "interval": "1d",
                                                                 "startTime": since, "endTime": since + page_ms - 1,
                                                                 "limit": 1000}, timeout=30)

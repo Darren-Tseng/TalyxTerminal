@@ -53,6 +53,17 @@ def test_open_workspaces_resume_at_start_like_one_that_opens():
     asyncio.run(scenario())
 
 
+class SettingsChanges:
+    """Market's settings stream: closed with the market, silent while it runs."""
+
+    def __init__(self):
+        self.close = AsyncMock()
+
+    async def __aiter__(self):
+        await asyncio.Future()
+        yield  # a settings stream that emits nothing
+
+
 class WorkspaceChanges:
     def __init__(self, error=None):
         self.error = error
@@ -79,9 +90,15 @@ async def start_market(tmp_path, changes, monkeypatch):
 
     from modules.market.backend import app
 
+    settings = SettingsChanges()
+
+    async def subscribe(name):
+        return settings if name == "platform.settings.changes" else changes
+
     ctx = SimpleNamespace(platform=SimpleNamespace(storage=AsyncMock(return_value={"dataDir": str(tmp_path)}),
-                                                   open_workspaces=AsyncMock(return_value=[])),
-                          watch_extensions=Mock(), subscribe=AsyncMock(return_value=changes),
+                                                   open_workspaces=AsyncMock(return_value=[]),
+                                                   setting=AsyncMock(return_value="china")),
+                          watch_extensions=Mock(), subscribe=subscribe,
                           extensions=AsyncMock(return_value=[]))
     market = Market(ctx, tmp_path, sources=[])
     monkeypatch.setattr(app, "Market", lambda ctx, path: market)

@@ -24,7 +24,7 @@ from .common import DAY_NS, NS, MarketError
 
 CONTINUOUS = "24_7"
 FX_24_5 = "FX_24_5"
-EXCHANGES = ("XNYS", "XSHG", "XHKG")
+EXCHANGES = ("XNYS", "XSHG", "XHKG", "XTAI")
 _ALIASES = {"XNAS": "XNYS", "XASE": "XNYS", "ARCX": "XNYS", "BATS": "XNYS", "OTCM": "XNYS", "XSHE": "XSHG",
             "XBSE": "XSHG"}
 # Rule-driven 24/5 or broker calendars (e.g. FX_24_5 and mt5:<server>).
@@ -66,7 +66,9 @@ def _rule_spec(calendar_id: str) -> dict | None:
         # Unregistered MT5 calendar falls back to NY 17:00 rollover with evidence="unknown".
         return {"timezone": "America/New_York", "day_start": "17:00", "weekdays": (0, 1, 2, 3, 4), "verified": False}
     return None
-_STARTS = {"XSHG": "1991-01-01"}
+# XSHG: its Shanghai sessions are defined from 1991. XTAI: Taiwan kept daylight saving until 1979, and a
+# 1960-1979 summer midnight does not exist in Asia/Taipei; 1980 is the first year without it (TW data starts 2010).
+_STARTS = {"XSHG": "1991-01-01", "XTAI": "1980-01-01"}
 # US extended hours (pre-market 04:00, after hours until 20:00 New York time).
 _EXTENDED = {"XNYS": (4 * 3600, 20 * 3600)}
 # A-share closures published after the bundled exchange_calendars: the weekdays of the State Council's

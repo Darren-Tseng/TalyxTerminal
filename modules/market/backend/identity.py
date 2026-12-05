@@ -26,6 +26,9 @@ from . import codes as codes_module
 from .common import DAY_NS, MarketError, now_ns
 from .display import presented, typed_codes
 
+# Yahoo covers US, HK and CN, Baostock and Tushare CN. Fugle serves Taiwan's bars and quotes but no actions
+# yet, so a Taiwan series stays raw and an adjustment request is refused rather than answered with unadjusted prices.
+ADJUSTMENT_MARKETS = frozenset({"US", "HK", "CN"})
 FAR = 2**62
 SCHEMA = """
 create table if not exists instruments(
@@ -358,7 +361,7 @@ class IdentityStore:
             "expiry": None, "strike": None,
             "optionSide": None, "underlyingSymbol": None, "retiredAt": None,
             "calendarId": row.get("calendarId") or (previous or {}).get("calendarId") or calendar,
-            "adjustmentEligible": asset in ("equity", "fund"),
+            "adjustmentEligible": asset in ("equity", "fund") and market in ADJUSTMENT_MARKETS,
             "name": row.get("name") or (previous or {}).get("name"),
             "currency": row.get("currency") or codes_module.MARKET_CURRENCIES.get(market),
             "securityType": row.get("securityType"), "mic": row.get("mic"),
@@ -874,6 +877,9 @@ class IdentityStore:
                 typed = (None, upper)
             if typed[0] is not None:
                 variants.add(typed[1].upper())  # 600519 → 600519.SH, 700.HK → 00700.HK
+            # A bare Taiwan code names one of the two exchanges' listings: search both spelled codes.
+            for name in ([typed[0]] if typed[0] else list(codes_module.MARKET_CALENDARS)):
+                variants.update(code.upper() for code in codes_module.market_codes(name, typed[1]))
             variants |= typed_codes(text)  # what the chart shows: BTCUSDT, BTCUSDT.P, BTCUSDTZ2026
             market_placeholders = ",".join("?" for _ in markets) if markets else ""
             market_params = tuple(m.lower() for m in markets) if markets else ()

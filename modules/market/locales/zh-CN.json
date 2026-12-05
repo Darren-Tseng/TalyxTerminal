@@ -1198,5 +1198,15 @@
   "{venue} · Perpetual": "{venue} · 永续",
   "{venue} · Spot": "{venue} · 现货",
   "•••••••• (set)": "••••••••（已设置）",
-  "•••••••••••••••• (set)": "••••••••••••••••（已设置）"
+  "•••••••••••••••• (set)": "••••••••••••••••（已设置）",
+  "Fugle": "Fugle",
+  "Fugle API key": "Fugle API 密钥",
+  "Fugle needs an API key in its settings": "请在设置中填写 Fugle 的 API 密钥",
+  "Fugle's plan doesn't include this data": "Fugle 的当前方案不包含此数据",
+  "Fugle gives daily and 1/3/5/10/15/30 minute bars (asked {kind} {timeframe})": "Fugle 仅提供日线和 1/3/5/10/15/30 分钟 K 线（请求的是 {kind} {timeframe}）",
+  "Fugle's {timeframe} bar at {times} is off the {calendar} bar times": "Fugle 的 {timeframe} K 线（{times}）不在 {calendar} 的 K 线时间网格上",
+  "Data channel": "数据通道",
+  "Which endpoints Market's exchange data uses. China, the default, uses the mirrors reachable from mainland China (Binance's market data); international dials the exchanges directly. Yahoo and OKX use the same endpoints either way.": "行情数据使用的接口地址。中国通道（默认）使用中国大陆可访问的 Binance 行情镜像；国际通道直连交易所。Yahoo 与 OKX 两种通道使用相同地址。",
+  "China (mainland-accessible mirrors)": "中国（大陆可访问的镜像）",
+  "International (direct)": "国际（直连）"
 }

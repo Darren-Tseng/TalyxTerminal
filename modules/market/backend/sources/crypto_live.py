@@ -24,7 +24,7 @@ MS = 1_000_000
 
 OKX_BUSINESS = "wss://ws.okx.com/ws/v5/business"
 OKX_PUBLIC = "wss://ws.okx.com/ws/v5/public"
-BINANCE_SPOT = "wss://data-stream.binance.vision/stream"
+# Binance's spot pool URL follows the data channel (network.binance_spot_stream()), not a constant here.
 # USD-M klines and tickers are "market" streams: Binance retired the legacy fstream /stream path on 2026-04-23 (it still
 # accepts the connection but sends nothing).
 BINANCE_USDM = "wss://fstream.binance.com/market/stream"

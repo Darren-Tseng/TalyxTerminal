@@ -36,7 +36,7 @@ from .jobs import Jobs
 from .live import Sessions
 from .merged_store import MergedStore
 from .microstructure import Microstructure
-from .network import Egress
+from .network import Egress, Reachability
 from .panel import Panel
 from .public_actions import PublicActions
 from .quotes import Quotes
@@ -74,6 +74,7 @@ class Market:
         self.watchlists = Watchlists(self, self.workspace_store)
         self.screens = Screens(self, self.workspace_store, user_dir=self.user_dir)
         self.workspace_watch = None
+        self.settings_watch = None
         self.exports = Exports(self)
         self.admin = SourceAdmin(self)
         self.terms = Terms(self)
@@ -343,6 +344,14 @@ class Market:
         self.sessions.retry_region_refusals()
         self.quotes.retry_region_refusals()
 
+    async def channel_changed(self) -> None:
+        """Market's data channel changed: no exchange connection built on the old regional endpoints is kept, so the
+        next request, quote or watch dials the new ones and the live streams redial in place; refusals recorded for the
+        old region are forgotten."""
+        # The reachability probes name the channel's endpoints too: the next failed request must ask the new ones.
+        self.egress.reachability = Reachability()
+        await self.route_changed()
+
     async def _after_loading(self) -> None:
         loads = [task for task in self.instruments._loads.values() if not task.done()]
         await asyncio.gather(*loads, return_exceptions=True)
@@ -385,12 +394,15 @@ class Market:
         return applied
 
     async def close(self) -> None:
-        if self.workspace_watch is not None:
-            changes, watcher = self.workspace_watch
+        for name in ("workspace_watch", "settings_watch"):
+            watch = getattr(self, name)
+            if watch is None:
+                continue
+            changes, watcher = watch
             watcher.cancel()
             await asyncio.gather(watcher, return_exceptions=True)  # failures are reported by its done callback
             await changes.close()
-            self.workspace_watch = None
+            setattr(self, name, None)
         await self.jobs.close()
         await self.screener.close()
         await self.microstructure.close()
@@ -626,6 +638,7 @@ def _official(market: Market) -> list:
     from .sources.crypto import CryptoSource
     from .sources.databento import DatabentoSource
     from .sources.eastmoney import EastmoneySource
+    from .sources.fugle import FugleSource
     from .sources.gateways import FutuSource, IbSource
     from .sources.hkex import HkexListings
     from .sources.indices import Sp500History
@@ -642,5 +655,6 @@ def _official(market: Market) -> list:
     return [YahooSource(market), CryptoSource(market), DukascopySource(market), Mt5Source(market),
             SinaSource(market), TencentSource(market), EastmoneySource(market), TardisSource(market),
             NasdaqListings(market), Sp500History(market), SecFilings(market), CoinGecko(market),
-            BaostockSource(market), TushareSource(market), HkexListings(market), AlpacaSource(market),
+            BaostockSource(market), TushareSource(market), FugleSource(market), HkexListings(market),
+            AlpacaSource(market),
             SharadarSource(market), DatabentoSource(market), IbSource(market), FutuSource(market)]

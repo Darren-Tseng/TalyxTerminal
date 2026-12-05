@@ -1,0 +1,15 @@
+{
+ "recorded": "2026-12-01T00:00:00Z",
+ "responses": [
+  {
+   "source": "fugle",
+   "url": "https://api.fugle.tw/marketdata/v1.0/stock/intraday/candles/2412",
+   "params": {
+    "timeframe": "1",
+    "sort": "asc"
+   },
+   "status": 200,
+   "body": "{\"date\":\"2024-07-01\",\"type\":\"EQUITY\",\"exchange\":\"TWSE\",\"market\":\"TSE\",\"symbol\":\"2412\",\"timeframe\":\"1\",\"data\":[{\"date\":\"2024-07-01T09:00:00.000+08:00\",\"open\":126.0,\"high\":126.5,\"low\":125.5,\"close\":126.0,\"volume\":820,\"average\":126.8},{\"date\":\"2024-07-01T09:01:00.000+08:00\",\"open\":126.5,\"high\":127.0,\"low\":126.0,\"close\":126.5,\"volume\":431,\"average\":126.8},{\"date\":\"2024-07-01T09:02:00.000+08:00\",\"open\":127.0,\"high\":127.5,\"low\":126.5,\"close\":127.0,\"volume\":265,\"average\":126.8},{\"date\":\"2024-07-01T09:59:00.000+08:00\",\"open\":127.5,\"high\":128.0,\"low\":127.0,\"close\":127.5,\"volume\":610,\"average\":126.8},{\"date\":\"2024-07-01T10:00:00.000+08:00\",\"open\":127.5,\"high\":128.0,\"low\":127.0,\"close\":127.5,\"volume\":98,\"average\":126.8}]}"
+  }
+ ]
+}

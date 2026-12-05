@@ -12,7 +12,7 @@ from talyx_sdk.i18n import t
 
 from vocabulary.instruments import MarketInstrument
 
-from .codes import MARKET_CALENDARS, fx_canonical, parse_typed
+from .codes import MARKET_CALENDARS, fx_canonical, market_codes, parse_typed
 from .common import MarketError, now_ns
 from .display import place_name, presented
 from .network import localize_problem
@@ -326,9 +326,11 @@ class Instruments:
         candidates = []
         markets = [market] if market else list(MARKET_CALENDARS)
         for name in markets:
-            found = self.identity.find_code(name, code, at)
-            if found:
-                candidates.append(found)
+            for variant in market_codes(name, code):
+                found = self.identity.find_code(name, variant, at)
+                if found:
+                    candidates.append(found)
+                    break
         if not candidates and market:
             await self._ensure_catalog(market)
             found = self.identity.find_code(market, code, at)
@@ -337,9 +339,10 @@ class Instruments:
         if not candidates and at is None:
             result = await self.search({"query": code, "markets": [market] if market else None, "limit": 10},
                                        exact_code=True)
-            exact = [r for r in result["results"] if r["instrument"]["symbol"].upper() == code.upper()
-                     or (r["instrument"].get("displaySymbol") or "").upper() == code.upper()
-                     or (r["formerCode"] or {}).get("code", "").upper() == code.upper()]
+            wanted = {variant.upper() for name in markets for variant in market_codes(name, code)}
+            exact = [r for r in result["results"] if r["instrument"]["symbol"].upper() in wanted
+                     or (r["instrument"].get("displaySymbol") or "").upper() in wanted
+                     or (r["formerCode"] or {}).get("code", "").upper() in wanted]
             candidates = [r["instrument"]["instrumentId"] for r in exact]
         candidates = list(dict.fromkeys(candidates))
         if not candidates:
@@ -348,7 +351,11 @@ class Instruments:
             raise MarketError("ambiguous", t("{text} matches several instruments", text=text),
                               details={"candidates": [self.identity.record(c) for c in candidates[:10]]})
         record = self.identity.record(candidates[0])
-        matched = "code" if (record["symbol"].upper() == code.upper() or (record.get("displaySymbol") or "").upper() == code.upper()) else "former_code"
+        # The symbol resolves as a current code when it is one of the market's spellings (2330.TW for 2330), and as a
+        # former code only when the instrument now carries another one.
+        wanted = {variant.upper() for name in markets for variant in market_codes(name, code)}
+        matched = "code" if (record["symbol"].upper() in wanted
+                             or (record.get("displaySymbol") or "").upper() in wanted) else "former_code"
         return {"instrument": record, "matched": matched}
 
     async def _resolve_contract(self, venue: str, symbol: str, environment: str) -> dict:

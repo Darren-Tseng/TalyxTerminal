@@ -314,6 +314,68 @@ def handshake_status(error) -> int | None:
     return error.status if isinstance(error, aiohttp.WSServerHandshakeError) else None
 
 
+# ── the data channel ────────────────────────────────────────────────────────
+# Which regional endpoints the crypto exchanges are dialled at. "china" (the declared default, this project being
+# mainland-China based) uses the market-data mirrors that answer from mainland China, where api.binance.com and
+# stream.binance.com are region-blocked; "international" dials the exchange's own API and streams. The market setting
+# that picks it lives in entry.py; the active value is read here, so every endpoint Market builds resolves the same way.
+CHANNEL_INTERNATIONAL = "international"
+CHANNEL_CHINA = "china"
+CHANNELS = (CHANNEL_INTERNATIONAL, CHANNEL_CHINA)
+_channel = CHANNEL_CHINA
+
+
+def set_channel(value: str | None) -> str:
+    """Put a data channel in effect (the declared default when the value is unknown) and return it."""
+    global _channel
+    _channel = value if value in CHANNELS else CHANNEL_CHINA
+    return _channel
+
+
+def channel() -> str:
+    """The data channel in effect: international (direct) or china (mainland-accessible mirrors)."""
+    return _channel
+
+
+# Binance's spot REST API and CCXT Pro's spot WebSocket, by channel.
+BINANCE_SPOT_REST = {CHANNEL_INTERNATIONAL: "https://api.binance.com/api/v3",
+                     CHANNEL_CHINA: "https://data-api.binance.vision/api/v3"}
+BINANCE_SPOT_WS = {CHANNEL_INTERNATIONAL: "wss://stream.binance.com:9443/ws",
+                   CHANNEL_CHINA: "wss://data-stream.binance.vision/ws"}
+# Market's own Binance spot stream pool (one connection multiplexing many streams), by channel.
+BINANCE_SPOT_STREAM = {CHANNEL_INTERNATIONAL: "wss://stream.binance.com:9443/stream",
+                       CHANNEL_CHINA: "wss://data-stream.binance.vision/stream"}
+# Futures exchangeInfo (with onboardDate) for the market list: the public futures endpoints (fapi/dapi) answer 451 in
+# some regions, so the China channel keeps asking the main site, which carries the same catalog.
+BINANCE_FUTURES_CATALOG = {
+    CHANNEL_INTERNATIONAL: {"fapiPublic": "https://fapi.binance.com/fapi/v1",
+                            "dapiPublic": "https://dapi.binance.com/dapi/v1"},
+    CHANNEL_CHINA: {"fapiPublic": "https://www.binance.com/fapi/v1",
+                    "dapiPublic": "https://www.binance.com/dapi/v1"},
+}
+
+
+def _channel_of(value: str | None) -> str:
+    return value if value in CHANNELS else _channel
+
+
+def binance_spot_rest(value: str | None = None) -> str:
+    return BINANCE_SPOT_REST[_channel_of(value)]
+
+
+def binance_spot_ws(value: str | None = None) -> str:
+    return BINANCE_SPOT_WS[_channel_of(value)]
+
+
+def binance_spot_stream(value: str | None = None) -> str:
+    return BINANCE_SPOT_STREAM[_channel_of(value)]
+
+
+def binance_futures_catalog(value: str | None = None) -> dict:
+    """A copy, so a caller updating a CCXT client's API urls cannot change the table."""
+    return dict(BINANCE_FUTURES_CATALOG[_channel_of(value)])
+
+
 class Reachability:
     """Tells one source being down from the whole network being down.
 
@@ -321,10 +383,12 @@ class Reachability:
     if none does, the failure is the user's network (network_unreachable).
     """
 
-    def __init__(self, probes: Iterable[str] = ("https://www.okx.com/api/v5/public/time",
-                                                "https://data-api.binance.vision/api/v3/ping",
-                                                "https://query1.finance.yahoo.com/")):
-        self.probes = list(probes)
+    def __init__(self, probes: Iterable[str] | None = None):
+        self.probes = list(probes) if probes is not None else [
+            "https://www.okx.com/api/v5/public/time",
+            f"{binance_spot_rest()}/ping",
+            "https://query1.finance.yahoo.com/",
+        ]
         self._recent_ok: dict[str, float] = {}
         self._verdict: tuple[float, bool] | None = None
         self._lock = asyncio.Lock()
@@ -614,11 +678,6 @@ class _CcxtSession(requests.Session):
         return super().send(request, **options)
 
 
-BINANCE_SPOT_DATA_API = "https://data-api.binance.vision/api/v3"
-# Futures exchangeInfo (with onboardDate) from the main site; fapi/dapi answer 451 in some regions.
-BINANCE_FUTURES_CATALOG = {"fapiPublic": "https://www.binance.com/fapi/v1", "dapiPublic": "https://www.binance.com/dapi/v1"}
-
-
 def ccxt_client(
     exchange_id: str,
     *,
@@ -650,12 +709,17 @@ def ccxt_client(
     client = rest_fuse.fused(exchange)(options)
     client._talyx_route_resolver = route_resolver
     if exchange_id == "binance":
-        # The spot market-data domains answer where api.binance.com and stream.binance.com are region-blocked.
-        client.urls["api"]["public"] = BINANCE_SPOT_DATA_API
+        # The China channel's market-data domains answer where api.binance.com and stream.binance.com are
+        # region-blocked; the international channel dials the exchange directly.
+        client.urls["api"]["public"] = binance_spot_rest()
         if pro and isinstance(client.urls["api"].get("ws"), dict) and "spot" in client.urls["api"]["ws"]:
-            client.urls["api"]["ws"]["spot"] = "wss://data-stream.binance.vision/ws"
+            spot_ws = binance_spot_ws()
+            client.urls["api"]["ws"]["spot"] = spot_ws
+            host = urlsplit(spot_ws).hostname
             original_is_spot = client.is_spot_url
-            client.is_spot_url = lambda ws: urlsplit(ws.url).hostname == "data-stream.binance.vision" or original_is_spot(ws)
+            # CCXT tells a spot socket from the others by its host: follow the channel's host too.
+            client.is_spot_url = lambda ws, host=host, original=original_is_spot: \
+                urlsplit(ws.url).hostname == host or original(ws)
     if exchange_id == "okx" and "ws" in client.urls["api"]:
         client.urls["api"]["ws"] = client.urls["api"]["ws"].replace(":8443/", "/")
     if environment != "production":

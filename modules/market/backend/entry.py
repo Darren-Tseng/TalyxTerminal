@@ -7,6 +7,7 @@ import importlib
 import logging
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Literal
 
 from talyx_sdk import ContractError
 from talyx_sdk.declare import Module
@@ -52,6 +53,20 @@ module.setting(
     description="Keep stored market data up to date in the background (skips usage-billed sources and live recordings).",
     global_only=True,
     group="Data",
+)
+
+module.setting(
+    "dataChannel",
+    Literal["international", "china"],
+    "china",
+    title="Data channel",
+    description="Which endpoints Market's exchange data uses. China, the default, uses the mirrors reachable from "
+                "mainland China (Binance's market data); international dials the exchanges directly. Yahoo and OKX "
+                "use the same endpoints either way.",
+    global_only=True,
+    group="Data",
+    options={"china": "China (mainland-accessible mirrors)",
+             "international": "International (direct)"},
 )
 
 
@@ -261,6 +276,8 @@ async def start(ctx: Context) -> None:
 
     profiles = ExchangeProfiles()
     rest_profiles.use(profiles)
+    # Before Market starts: its first catalog requests already go to the chosen channel's endpoints.
+    await apply_data_channel(ctx)
     # Opening the stores reads the identity database, the sources' settings and every fetch job's record (hundreds
     # of kilobytes each): in a worker too.
     market = await asyncio.to_thread(Market, ctx, Path(directories["dataDir"]))
@@ -284,7 +301,48 @@ async def start(ctx: Context) -> None:
     watcher = asyncio.create_task(follow_workspaces(market.jobs, changes))
     market.workspace_watch = changes, watcher
     watcher.add_done_callback(_workspace_watch_done)
+    # A data channel change is applied live: connections move to the new endpoints without a restart.
+    settings = await ctx.subscribe("platform.settings.changes")
+    settings_watcher = asyncio.create_task(follow_settings(market, settings))
+    market.settings_watch = settings, settings_watcher
+    settings_watcher.add_done_callback(_settings_watch_done)
     market.extensions_changed(await ctx.extensions("data_source"))
+
+
+async def apply_data_channel(ctx: Context) -> str:
+    """Read Market's data channel from the platform settings and put it in effect (the endpoints resolve from it).
+    An unreadable setting leaves the declared default, so Market still starts."""
+    from . import network
+
+    try:
+        value = await ctx.platform.setting("dataChannel", workspace="global")
+    except ContractError as exc:
+        log.warning("Market's data channel setting could not be read (%s); using the default", exc.code)
+        value = None
+    except (AttributeError, KeyError, RuntimeError, OSError, TypeError) as exc:
+        log.debug("The platform has no data channel setting (%s); using the default", exc)
+        value = None
+    return network.set_channel(value)
+
+
+async def follow_settings(market, changes) -> None:
+    """Market's settings as they change. A new data channel moves every exchange connection to the new endpoints;
+    anything else Market declares is read where it is used."""
+    try:
+        async for change in changes:
+            if change["module"] != "market" or "dataChannel" not in change["keys"]:
+                continue
+            await apply_data_channel(market.ctx)
+            await market.channel_changed()
+    except ContractError as exc:
+        # The Host ends platform streams before it stops the module processes.
+        if (exc.code, exc.message) != ("unavailable", "TALYX is closing"):
+            raise
+
+
+def _settings_watch_done(task: asyncio.Task) -> None:
+    if not task.cancelled() and (error := task.exception()) is not None:
+        log.error("Settings subscription failed", exc_info=error)
 
 
 async def open_workspaces(ctx: Context, jobs):

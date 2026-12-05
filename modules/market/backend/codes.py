@@ -8,8 +8,8 @@ from talyx_sdk.i18n import t
 
 from .common import MarketError
 
-MARKET_CALENDARS = {"US": "XNYS", "CN": "XSHG", "HK": "XHKG", "FX": "24_7", "COIN": "24_7"}
-MARKET_CURRENCIES = {"US": "USD", "CN": "CNY", "HK": "HKD"}
+MARKET_CALENDARS = {"US": "XNYS", "CN": "XSHG", "HK": "XHKG", "TW": "XTAI", "FX": "24_7", "COIN": "24_7"}
+MARKET_CURRENCIES = {"US": "USD", "CN": "CNY", "HK": "HKD", "TW": "TWD"}
 
 
 _USD_FX = re.compile(r"^USD([A-Z]{3})=X$")
@@ -105,6 +105,13 @@ def alpaca_symbol(code: str) -> str:
     return code
 
 
+def market_codes(market: str, code: str) -> list[str]:
+    """The codes `market` may hold for a user's spelling of one: Taiwan listings carry their exchange suffix."""
+    if market == "TW" and "." not in code:
+        return [f"{code}.TW", f"{code}.TWO"]
+    return [code]
+
+
 def parse_typed(text: str) -> tuple[str | None, str]:
     """User text -> (market or None, code). Handles MARKET:CODE, mt5:<server>:<symbol> and exchange suffixes."""
     raw = text.strip()
@@ -132,6 +139,9 @@ def parse_typed(text: str) -> tuple[str | None, str]:
     match = re.fullmatch(r"(\d{1,5})\.HK", value)
     if match:
         return "HK", match.group(1).zfill(5) + ".HK"
+    match = re.fullmatch(r"([A-Z0-9]{4,8})\.(TW|TWO)", value)
+    if match:
+        return "TW", value
     if re.fullmatch(r"\d{6}", value):
         return "CN", cn_code(value)
     return None, value

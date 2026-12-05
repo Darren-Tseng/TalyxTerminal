@@ -253,10 +253,9 @@ class CryptoSource(Source):
         "credentials": "none", "paid": False, "supports": ["catalog", "history", "live"],
     }
 
-    # Live endpoints (tests point these at local fake services).
+    # Live endpoints (tests point these at local fake services; Binance's spot pool follows the data channel).
     urls = {"okx:business": crypto_live.OKX_BUSINESS, "okx:public": crypto_live.OKX_PUBLIC,
-            "binance:spot": crypto_live.BINANCE_SPOT, "binance:usdm": crypto_live.BINANCE_USDM,
-            "binance:coinm": crypto_live.BINANCE_COINM}
+            "binance:usdm": crypto_live.BINANCE_USDM, "binance:coinm": crypto_live.BINANCE_COINM}
     binance_rotate = crypto_live.BINANCE_ROTATE
     heartbeat: float | None = None
     poll_seconds = {"funding_rate": 10.0, "open_interest": 30.0}
@@ -357,7 +356,7 @@ class CryptoSource(Source):
                 **self._route_kwargs(venue),
             )
             if venue == "binance" and environment == "production":
-                loader.urls["api"].update(network.BINANCE_FUTURES_CATALOG)
+                loader.urls["api"].update(network.binance_futures_catalog())
             loader.load_markets()
             return loader
 
@@ -1071,10 +1070,19 @@ class CryptoSource(Source):
 
     # ── live ────────────────────────────────────────────────────────────────
 
+    def live_url(self, name: str) -> str:
+        """A pool's WebSocket URL: an override a test set, the channel's Binance stream, or the venue's own endpoint."""
+        override = self.__dict__.get("urls")
+        if override and name in override:
+            return override[name]
+        if name == "binance:spot":
+            return network.binance_spot_stream()
+        return self.urls[name]
+
     def _pool(self, name: str):
         pool = self._pools.get(name)
         if pool is None:
-            url = self.urls[name]
+            url = self.live_url(name)
             if name.startswith("okx"):
                 pool = crypto_live.okx_pool(self.egress, url, {})
             else:
