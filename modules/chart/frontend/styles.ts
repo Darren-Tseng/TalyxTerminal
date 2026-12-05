@@ -22,7 +22,8 @@ export const chartStyles = `
 .chart-bottombar-wrap { height: 32px; border-top: var(--tx-hairline) solid var(--tx-line); }
 .chart-topbar, .chart-bottombar { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: var(--tx-space-half); height: 100%; padding: 0 var(--tx-space-1-half); overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scroll-behavior: smooth; }
 /* The bars around the chart read at body size: 12px labels with tight tracking look cramped among 13px ones. */
-.chart-topbar :is(.tx-btn, .tx-seg button, .tx-select), .chart-bottombar :is(.tx-btn, .tx-seg button, .tx-select) { font-size: 13px; letter-spacing: 0; }
+.chart-topbar :is(.tx-btn, .tx-seg button, .tx-select), .chart-bottombar :is(.tx-btn, .tx-seg button, .tx-select),
+.chart-bottom-toolbar :is(.tx-btn, .tx-seg button, .tx-select) { font-size: 13px; letter-spacing: 0; }
 .chart-topbar > :not(.chart-tb-spacer), .chart-bottombar > :not(.chart-tb-spacer) { flex: none; }
 .chart-bar-scroll { position: absolute; top: 0; bottom: 0; z-index: 2; display: flex; align-items: center; background: var(--tx-panel); }
 .chart-bar-scroll-left { left: 0; padding: 0 var(--tx-space-half); border-right: var(--tx-hairline) solid var(--tx-line); }

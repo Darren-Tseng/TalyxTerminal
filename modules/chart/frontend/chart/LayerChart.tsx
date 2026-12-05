@@ -8,6 +8,7 @@ import { chartColors, watchUpColor } from "../engine/theme";
 import { upperBound } from "../engine/timeMap";
 import { post } from "../api";
 import { message } from "../store";
+import { watchWheelZoom, wheelZoomSensitivity } from "./wheelZoomSetting";
 import { isDailyOrLonger } from "./timeframes";
 
 export type LayerProps = ContractTypes["view:layer_chart"];
@@ -33,6 +34,8 @@ export function LayerChart({ ctx, layer, focusTime }: LayerProps & { ctx: Module
   focused.current = focusTime;
   useEffect(() => {
     let disposed = false, release: (() => void) | undefined;
+    // The preview chart zooms at the user's wheel speed like the main charts, and follows the setting while open.
+    const stopWheel = watchWheelZoom(ctx, value => active.current?.view.setWheelZoom(value));
     setReady(false); setError(""); setEmpty(false);
     async function render() {
       const data: ResearchLayer = "path" in layer ? await post(ctx, "/layers/file", layer) : layer;
@@ -44,6 +47,7 @@ export function LayerChart({ ctx, layer, focusTime }: LayerProps & { ctx: Module
       if (!bars.time.length) { setEmpty(true); return; }
       const view = new ChartView(canvas.current!, { zone: { zone, dateOnly: isDailyOrLonger(timeframe) }, type: "candles",
         format: priceFormat, colors: chartColors(), magnet: false, box: null, snapshot: true }, bars);
+      view.setWheelZoom(wheelZoomSensitivity());
       const panes = layerPanes([{ id: "price", height: 3, collapsed: false }], [data]);
       view.layoutPanes(panes);
       view.fitSnapshot();
@@ -57,7 +61,7 @@ export function LayerChart({ ctx, layer, focusTime }: LayerProps & { ctx: Module
       setReady(true);
     }
     void render().catch(cause => { if (!disposed) setError(message(cause)); });
-    return () => { disposed = true; release?.(); };
+    return () => { disposed = true; stopWheel(); release?.(); };
   }, [ctx, "path" in layer ? layer.sha256 : layer]);
   useEffect(() => { if (active.current) focus(active.current.view, active.current.times, focusTime); }, [focusTime]);
   async function open() {
