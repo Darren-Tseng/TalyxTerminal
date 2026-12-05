@@ -724,6 +724,7 @@ export class ChartView implements DrawingSurface {
     const time = this.chart.timeScale(), range = time.getVisibleLogicalRange();
     if (!range) return;
     const spacing = time.options().barSpacing, width = time.width();
+    if (width <= 0) return;
     if (Math.abs(event.deltaX) > Math.abs(event.deltaY)) {
       const bars = event.deltaX / spacing;
       time.setVisibleLogicalRange({ from: range.from + bars, to: range.to + bars });
@@ -734,12 +735,13 @@ export class ChartView implements DrawingSurface {
     // Zooming out stops once every bar and the right margin fit (TradingView); then the left edge is the first bar.
     const fit = (width - 1) / Math.max(1, this.applied + RIGHT_MARGIN);
     const span = (width - 1) / Math.max(Math.min(spacing, fit), 0.05, Math.min(60, spacing * factor));
-    // The pointer's place in the plot: past the left price scale, inside the time scale; null when there is no plot to
-    // zoom around, which falls back to the right edge.
+    // The pointer's place in the plot, past the left price scale; null when it is outside the plot (a wheel over a price
+    // scale), which leaves the right edge where it was.
     const left = this.chart.priceScale("left").width();
-    const x = width > 0 ? Math.min(width, Math.max(0, event.clientX - this.element.getBoundingClientRect().left - left)) : null;
+    const local = event.clientX - this.element.getBoundingClientRect().left - left;
+    const x = local < 0 || local > width ? null : local;
     const anchor = x === null ? null : time.coordinateToLogical(x);
-    time.setVisibleLogicalRange(anchoredRange(range, anchor, x === null || width === 0 ? 1 : x / width, span));
+    time.setVisibleLogicalRange(anchoredRange(range, anchor, x === null ? 1 : x / width, span));
   };
 
   private readonly crosshair = (param: MouseEventParams<number>) => {

@@ -46,6 +46,28 @@ export function deleteSection(sections: Section[], sectionId: string): { ok: tru
   return { ok: true, sections: kept.map((section, index) => index === 0 ? { ...section, members: [...section.members, ...removed.members] } : section) };
 }
 
+/** The inline naming bar: a new list, a renamed list, or a section of the chosen list. */
+export type WatchlistNaming = { mode: "create" | "rename" | "addSection" | "renameSection"; name: string; sectionId?: string };
+
+/** What a typed name does, as a request the panel sends. Creating a list needs no existing list to edit; the other
+    modes do, and a blank name or a section edit without a section sends nothing. */
+export type NamingRequest =
+  | { kind: "create"; name: string }
+  | { kind: "rename"; listId: string; name: string }
+  | { kind: "addSection"; listId: string; name: string }
+  | { kind: "renameSection"; listId: string; sectionId: string; name: string };
+
+export function namingRequest(naming: WatchlistNaming | null, list: Watchlist | undefined): NamingRequest | null {
+  if (!naming) return null;
+  const name = naming.name.trim();
+  if (!name) return null;
+  if (naming.mode === "create") return { kind: "create", name };
+  if (!list) return null;
+  if (naming.mode === "rename") return { kind: "rename", listId: list.id, name };
+  if (naming.mode === "addSection") return { kind: "addSection", listId: list.id, name };
+  return naming.sectionId ? { kind: "renameSection", listId: list.id, sectionId: naming.sectionId, name } : null;
+}
+
 /** The sections with the instrument appended to the chosen section (the first when none is chosen; a list without
     sections gets one). Null when the list already holds the instrument: a symbol lives in one section of the list. */
 export function addMember(sections: Section[], instrument: Instrument, sectionId?: string): Section[] | null {

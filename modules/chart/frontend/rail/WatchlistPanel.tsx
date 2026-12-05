@@ -10,7 +10,7 @@ import { post } from "../api";
 import { compactZeros } from "../engine/precision";
 import { message, openOverlay, switchSymbol, useStore } from "../store";
 import type { Section } from "../wire";
-import { addSection, deleteSection, editWatchlist, removeFromWatchlist, renameSection, useQuotes, type QuoteRow } from "./watchlists";
+import { addSection, deleteSection, editWatchlist, namingRequest, removeFromWatchlist, renameSection, useQuotes, type QuoteRow, type WatchlistNaming } from "./watchlists";
 
 type Column = "last" | "change" | "changePercent";
 const COLUMNS: { id: Column; label: string }[] = [{ id: "last", label: t("Last") }, { id: "change", label: t("Chg") }, { id: "changePercent", label: t("Chg%") }];
@@ -51,9 +51,6 @@ const cellsOf = (row: QuoteRow | undefined): Record<Column, string> => {
   return { last: trim(quote?.last ?? quote?.price) ?? "—", change: signed(quote?.change), changePercent: percent(quote?.changePercent) };
 };
 
-/** The inline naming state: a new list, a renamed list, or a section of the chosen list. */
-type Naming = { mode: "create" | "rename" | "addSection" | "renameSection"; name: string; sectionId?: string };
-
 export function WatchlistPanel({ ctx, panelId }: { ctx: ModuleContext; panelId: string }) {
   const watchlists = useStore(state => state.watchlists);
   const current = useStore(state => state.charts[state.layouts[panelId]?.active ?? ""]?.chart?.document.instrument);
@@ -64,7 +61,7 @@ export function WatchlistPanel({ ctx, panelId }: { ctx: ModuleContext; panelId: 
   const [picked, setPicked] = useState<string | null>(null);
   const [columns, setColumns] = useState<Column[]>(["last", "change", "changePercent"]);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
-  const [naming, setNaming] = useState<Naming | null>(null);
+  const [naming, setNaming] = useState<WatchlistNaming | null>(null);
   const [error, setError] = useState<string | null>(null);
   const lists = Object.values(watchlists).sort((a, b) => a.name.localeCompare(b.name));
   const list = lists.find(item => item.id === chosen) ?? lists[0];
@@ -73,14 +70,12 @@ export function WatchlistPanel({ ctx, panelId }: { ctx: ModuleContext; panelId: 
   const fail = (failed: unknown) => setError(message(failed));
 
   const saveName = () => {
-    const change = naming;
-    if (!change || !list) return;
-    const name = change.name.trim();
-    if (!name) return;
-    if (change.mode === "create") post(ctx, "/watchlists/create", { name }).then(value => { setChosen(value.id); setNaming(null); }, fail);
-    else if (change.mode === "rename") editWatchlist(ctx, list!.id, () => ({ name })).then(() => setNaming(null), fail);
-    else if (change.mode === "addSection") void editWatchlist(ctx, list!.id, current => ({ sections: addSection(current.sections, name) })).then(() => setNaming(null), fail);
-    else void editWatchlist(ctx, list!.id, current => ({ sections: renameSection(current.sections, change.sectionId!, name) })).then(() => setNaming(null), fail);
+    const request = namingRequest(naming, list);
+    if (!request) return;
+    if (request.kind === "create") { post(ctx, "/watchlists/create", { name: request.name }).then(value => { setChosen(value.id); setNaming(null); }, fail); return; }
+    if (request.kind === "rename") { void editWatchlist(ctx, request.listId, () => ({ name: request.name })).then(() => setNaming(null), fail); return; }
+    if (request.kind === "addSection") { void editWatchlist(ctx, request.listId, current => ({ sections: addSection(current.sections, request.name) })).then(() => setNaming(null), fail); return; }
+    void editWatchlist(ctx, request.listId, current => ({ sections: renameSection(current.sections, request.sectionId, request.name) })).then(() => setNaming(null), fail);
   };
   if (naming) {
     const section = naming.mode === "addSection" || naming.mode === "renameSection";
@@ -146,12 +141,13 @@ export function WatchlistPanel({ ctx, panelId }: { ctx: ModuleContext; panelId: 
       </div>
       {members.length === 0 && <TxEmpty title={t("Empty list")} />}
       {list.sections.map(section => <div key={section.id} role="group" aria-label={section.name || list.name}>
-        <div className="chart-watch-section-head">
+        {/* A list's one unnamed section is the list itself: its heading would repeat the list's own title. */}
+        {(section.name || list.sections.length > 1) && <div className="chart-watch-section-head">
           <TxButton variant="row" size="sm" className="chart-watch-section" aria-expanded={!collapsed[section.id]} onClick={() => setCollapsed(value => ({ ...value, [section.id]: !value[section.id] }))}>
             <TxIcon name={collapsed[section.id] ? "chevron" : "chevron-down"} />{section.name || list.name}
           </TxButton>
           <TxMenu label={t("Section")} align="end" items={sectionMenu(section)} trigger={<TxIconButton size="sm" icon="more" label={t("Section")} />} />
-        </div>
+        </div>}
         {!collapsed[section.id] && section.members.map(({ instrument }) => <Row key={instrument.instrumentId} instrument={instrument} row={quotes[instrument.instrumentId]} columns={columns}
           current={instrument.instrumentId === current?.instrumentId}
           onPick={() => { setPicked(instrument.instrumentId); switchSymbol(ctx, panelId, instrument.instrumentId); }}

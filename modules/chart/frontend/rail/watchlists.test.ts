@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Instrument } from "@talyx/vocab";
-import type { Section } from "../wire";
-import { addMember, addSection, deleteSection, nextSectionId, renameSection } from "./watchlists";
+import type { Section, Watchlist } from "../wire";
+import { addMember, addSection, deleteSection, namingRequest, nextSectionId, renameSection } from "./watchlists";
 
 /** A list section as the backend stores it: an id, a name and its instruments. */
 const section = (id: string, name: string, instruments: string[] = []): Section => ({
@@ -65,5 +65,27 @@ describe("watchlist sections", () => {
     const before = [section("s1", "Crypto", ["BTC"]), section("s2", "Stocks", ["AAPL"])];
     expect(addMember(before, { instrumentId: "AAPL", displaySymbol: "AAPL" } as Instrument, "s1")).toBeNull();
     expect(addMember(before, { instrumentId: "BTC", displaySymbol: "BTC" } as Instrument, "s2")).toBeNull();
+  });
+});
+
+describe("the inline naming bar", () => {
+  const list = { id: "w1", revision: 3, name: "Mine", sections: [section("s1", "Crypto")] } as Watchlist;
+
+  it("creates the first list of a workspace that has none", () => {
+    expect(namingRequest({ mode: "create", name: " Mine " }, undefined)).toEqual({ kind: "create", name: "Mine" });
+  });
+
+  it("needs a list for the modes that change one", () => {
+    expect(namingRequest({ mode: "rename", name: "Other" }, undefined)).toBeNull();
+    expect(namingRequest({ mode: "rename", name: "Other" }, list)).toEqual({ kind: "rename", listId: "w1", name: "Other" });
+    expect(namingRequest({ mode: "addSection", name: "Funds" }, list)).toEqual({ kind: "addSection", listId: "w1", name: "Funds" });
+  });
+
+  it("renames a section only when it names one, and sends nothing for a blank name", () => {
+    expect(namingRequest({ mode: "renameSection", name: "Equities" }, list)).toBeNull();
+    expect(namingRequest({ mode: "renameSection", name: "Equities", sectionId: "s1" }, list))
+      .toEqual({ kind: "renameSection", listId: "w1", sectionId: "s1", name: "Equities" });
+    expect(namingRequest({ mode: "create", name: "   " }, undefined)).toBeNull();
+    expect(namingRequest(null, list)).toBeNull();
   });
 });
