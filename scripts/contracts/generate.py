@@ -159,7 +159,10 @@ def main() -> int:
             stale.append(str(path))
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content, encoding="utf-8", newline="\n")
+            # Keep the line ending the file is checked out with (this repository's generated files are CRLF): writing
+            # every file as LF turned one changed setting into a whole-file diff.
+            newline = "\r\n" if path.exists() and b"\r\n" in path.read_bytes() else "\n"
+            path.write_text(content, encoding="utf-8", newline=newline)
             print("wrote", path)
     if stale:
         print("Generated files differ from the declarations (run scripts/contracts/generate.py):\n  "
