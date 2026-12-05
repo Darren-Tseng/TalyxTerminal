@@ -67,10 +67,58 @@ export type Focus = ({ at: number } | { from: number; to: number | null }) & { s
 export interface SyncOptions { symbol: boolean; interval: boolean; crosshair: boolean; time: boolean; dateRange: boolean }
 /** Starred timeframes sit on the top bar; starred chart types head the chart type menu (TradingView). */
 export interface Favorites { timeframes: string[]; chartTypes: string[]; indicators: string[]; drawingTools: string[] }
-export interface Layout { arrangement: string; charts: string[]; active: string; sync: SyncOptions; favorites: Favorites; lockedCharts?: Record<string, boolean> }
+/** The floating favorite-tools toolbar's place in its chart area (top-left, pixels) and whether it is shown. */
+export interface FavoriteToolsUi { x: number; y: number; hidden: boolean }
+export const DEFAULT_FAVORITE_TOOLS: FavoriteToolsUi = { x: 8, y: 64, hidden: false };
+/** How near a bar's open, high, low or close the pointer must be for a drawing point to snap: the weak and the strong
+    magnet each have their own distance in pixels (Chart settings › Magnet). */
+export const DEFAULT_WEAK_RANGE = 30;
+export const DEFAULT_STRONG_RANGE = 120;
+
+/** A panel's saved layout: the charts it shows and how. The per-panel UI a reload must keep (the magnet and its snap
+    distances, the floating toolbar's place) is kept here beside lockedCharts, so a workspace Save stores it. */
+export interface Layout {
+  arrangement: string;
+  charts: string[];
+  active: string;
+  sync: SyncOptions;
+  favorites: Favorites;
+  lockedCharts?: Record<string, boolean>;
+  /** The magnet (off, weak, strong) and each magnet's snap distance in pixels (Chart settings › Magnet). */
+  magnet?: Magnet;
+  weakRange?: number;
+  strongRange?: number;
+  /** The floating favorite-tools toolbar's place and whether it is shown. */
+  favoriteTools?: FavoriteToolsUi;
+}
 
 export const DEFAULT_FAVORITES: Favorites = { timeframes: ["1m", "5m", "15m", "1h", "4h", "1d", "1w"], chartTypes: ["candles", "line", "area"], indicators: [], drawingTools: ["trendline", "hline", "rect", "brush"] };
 export const MAX_WORKSPACE_CHARTS = 8;
+
+/** The magnet a saved layout names, or off: a layout saved before the magnet was kept, or a value this build doesn't know. */
+export function magnetOf(value: unknown): Magnet {
+  return value === "weak" || value === "strong" ? value : "off";
+}
+
+/** A snap distance in pixels a saved layout names (zero or more, finite), or the default when it names none. */
+export function magnetRangeOf(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
+/** A layout as the panel runs it: every value a reopened panel must have is set; a workspace saved before one was kept
+    (or one naming a value this build can't use) takes its default. */
+export function withLayoutDefaults(layout: Layout): Layout {
+  const place = layout.favoriteTools;
+  return {
+    ...layout,
+    magnet: magnetOf(layout.magnet),
+    weakRange: magnetRangeOf(layout.weakRange, DEFAULT_WEAK_RANGE),
+    strongRange: magnetRangeOf(layout.strongRange, DEFAULT_STRONG_RANGE),
+    favoriteTools: place && Number.isFinite(place.x) && Number.isFinite(place.y) && place.x >= 0 && place.y >= 0
+      ? { x: place.x, y: place.y, hidden: place.hidden === true }
+      : { ...DEFAULT_FAVORITE_TOOLS },
+  };
+}
 
 /** Total charts open across all mounted Chart panels in this workspace (optionally excluding one panel). */
 export function workspaceChartCount(excludePanelId?: string): number {
@@ -80,10 +128,6 @@ export function workspaceChartCount(excludePanelId?: string): number {
   }
   return total;
 }
-
-/** The floating favorite-tools toolbar's place in its chart area (top-left, pixels) and whether it is shown. */
-export interface FavoriteToolsUi { x: number; y: number; hidden: boolean }
-export const DEFAULT_FAVORITE_TOOLS: FavoriteToolsUi = { x: 8, y: 64, hidden: false };
 
 export interface PanelUi {
   tool: OverlayType | null;
@@ -147,8 +191,19 @@ export interface State {
 export const store = createStore<State>(() => ({ charts: {}, overlays: {}, layouts: {}, ui: {}, alerts: {}, watchlists: {}, templates: {}, fired: [], alertDefaults: null, catalog: null, indicatorsFolder: null, health: null, workspaceError: null, unsaved: {}, capabilities: {} }));
 export const useStore = <T,>(select: (state: State) => T): T => useZustand(store, select);
 
-export function newPanelUi(): PanelUi {
-  return { tool: null, magnet: "off", weakRange: 30, strongRange: 120, keepDrawing: false, drawingsLocked: false, drawingsHidden: false, rightPanel: null, rightWidth: 300, bottomPanel: null, bottomHeight: 300, script: null, replayPick: null, dom: false, favoriteTools: { ...DEFAULT_FAVORITE_TOOLS } };
+/** A panel's live UI. What the layout of a reopened panel already keeps (the magnet, its ranges, the floating
+    toolbar's place) starts at what was saved; everything else is this activation's. */
+export function newPanelUi(layout?: Layout): PanelUi {
+  const kept = layout ? withLayoutDefaults(layout) : null;
+  return {
+    tool: null,
+    magnet: kept?.magnet ?? "off",
+    weakRange: kept?.weakRange ?? DEFAULT_WEAK_RANGE,
+    strongRange: kept?.strongRange ?? DEFAULT_STRONG_RANGE,
+    keepDrawing: false, drawingsLocked: false, drawingsHidden: false, rightPanel: null, rightWidth: 300,
+    bottomPanel: null, bottomHeight: 300, script: null, replayPick: null, dom: false,
+    favoriteTools: { ...(kept?.favoriteTools ?? DEFAULT_FAVORITE_TOOLS) },
+  };
 }
 
 const setChart = (chartId: string, change: (entry: ChartEntry) => Partial<ChartEntry>) =>
@@ -413,6 +468,20 @@ export function setLayout(panelId: string, change: (layout: Layout) => Layout): 
   store.setState(state => ({ layouts: { ...state.layouts, [panelId]: change(state.layouts[panelId]) } }));
 }
 
+/** Whether two layouts differ only in which chart is active: a derived change, which leaves the workspace saved. Any
+    arrangement, chart, sync, favorite, lock or kept-UI change is the user's and must be saved. */
+export function onlyActiveChanged(before: Layout, next: Layout): boolean {
+  return before.arrangement === next.arrangement
+    && before.charts === next.charts
+    && before.sync === next.sync
+    && before.favorites === next.favorites
+    && before.lockedCharts === next.lockedCharts
+    && before.magnet === next.magnet
+    && before.weakRange === next.weakRange
+    && before.strongRange === next.strongRange
+    && before.favoriteTools === next.favoriteTools;
+}
+
 export function toggleFavorite(panelId: string, key: keyof Favorites, id: string): void {
   setLayout(panelId, layout => {
     const list = layout.favorites[key];
@@ -424,8 +493,31 @@ export function openOverlay(panelId: string, overlay: Overlay | null): void {
   store.setState(state => ({ overlays: { ...state.overlays, [panelId]: overlay } }));
 }
 
+/** The panel UI a reopened panel and a restarted program must have: it is kept in the panel's layout (DEC-8). */
+const KEPT_IN_LAYOUT = ["magnet", "weakRange", "strongRange", "favoriteTools"] as const;
+
+/** A change of the panel's live UI. The few values the layout keeps are written there too, so the workspace Save stores
+    them; the rest stay this activation's. */
 export function setUi(panelId: string, change: Partial<PanelUi>): void {
-  store.setState(state => ({ ui: { ...state.ui, [panelId]: { ...state.ui[panelId], ...change } } }));
+  store.setState(state => {
+    const next = { ...state.ui[panelId], ...change };
+    const ui = { ui: { ...state.ui, [panelId]: next } };
+    const layout = state.layouts[panelId];
+    if (!layout || !KEPT_IN_LAYOUT.some(key => key in change)) return ui;
+    return {
+      ...ui,
+      layouts: {
+        ...state.layouts,
+        [panelId]: {
+          ...layout,
+          magnet: magnetOf(next.magnet),
+          weakRange: magnetRangeOf(next.weakRange, DEFAULT_WEAK_RANGE),
+          strongRange: magnetRangeOf(next.strongRange, DEFAULT_STRONG_RANGE),
+          favoriteTools: next.favoriteTools ?? { ...DEFAULT_FAVORITE_TOOLS },
+        },
+      },
+    };
+  });
 }
 
 /** TradingView's Source code: the indicator's code in the editor tab of the bottom panel. */

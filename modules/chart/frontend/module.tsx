@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { ModuleContextProvider, TxRoot, TxToastProvider, failure, type Json, type ModuleContext } from "@talyx/sdk";
 import { post } from "./api";
-import { DEFAULT_FAVORITES, MAX_WORKSPACE_CHARTS, commit, createChart, closeChart, focusChart, newPanelUi, openChart, opensChart, openOverlay, setLayout, setUi, store, watchWorkspace, workspaceChartCount, type Layout } from "./store";
+import { DEFAULT_FAVORITES, MAX_WORKSPACE_CHARTS, commit, createChart, closeChart, focusChart, newPanelUi, onlyActiveChanged, openChart, opensChart, openOverlay, setLayout, setUi, store, watchWorkspace, withLayoutDefaults, workspaceChartCount, type Layout } from "./store";
 import { ChartPanel } from "./panel/ChartPanel";
 import { chartStyles } from "./styles";
 import { reportHealth } from "./health";
@@ -75,14 +75,15 @@ export async function initialLayout(ctx: ModuleContext): Promise<Layout> {
             .map(([id, locked]) => [charts[id] ?? id, locked]),
         )
       : undefined;
-    // Favorites saved before a favorite kind existed (drawing tools) take the defaults for the kinds they lack.
-    const layout = {
+    // Favorites saved before a favorite kind existed (drawing tools) take the defaults for the kinds they lack, and a
+    // layout saved before the panel's magnet or floating toolbar was kept takes theirs.
+    const layout = withLayoutDefaults({
       ...input.layout,
       charts: input.layout.charts.map(chartId => charts[chartId]),
       active: charts[input.layout.active] ?? input.layout.active,
       favorites: { ...DEFAULT_FAVORITES, ...input.layout.favorites },
       ...(lockedCharts ? { lockedCharts } : {}),
-    };
+    });
     for (const chartId of layout.charts) openChart(ctx, chartId);
     return layout;
   }
@@ -93,7 +94,7 @@ export async function initialLayout(ctx: ModuleContext): Promise<Layout> {
       throw failure("invalid_input", t("Workspace limit is 8 charts. Close a chart in another panel first."));
     }
     openChart(ctx, chartId);
-    return { arrangement: "1", charts: [chartId], active: chartId, sync: NO_SYNC, favorites: DEFAULT_FAVORITES };
+    return withLayoutDefaults({ arrangement: "1", charts: [chartId], active: chartId, sync: NO_SYNC, favorites: DEFAULT_FAVORITES });
   }
   if (workspaceChartCount() >= MAX_WORKSPACE_CHARTS) {
     throw failure("invalid_input", t("Workspace limit is 8 charts. Close a chart in another panel first."));
@@ -102,7 +103,21 @@ export async function initialLayout(ctx: ModuleContext): Promise<Layout> {
   const chartId = await createChart(ctx, target ? { instrumentId: target.instrumentId, timeframe: target.timeframe, priceBasis: target.priceBasis, importId: target.importId } : {});
   // Noon UTC falls inside that day's bar on every exchange calendar.
   if (target?.date) focusChart(chartId, { at: Date.parse(`${target.date}T12:00:00Z`), instrumentId: target.instrumentId });
-  return { arrangement: "1", charts: [chartId], active: chartId, sync: NO_SYNC, favorites: DEFAULT_FAVORITES };
+  return withLayoutDefaults({ arrangement: "1", charts: [chartId], active: chartId, sync: NO_SYNC, favorites: DEFAULT_FAVORITES });
+}
+
+/** A panel's saved state: its layout (which keeps the panel's magnet and floating-toolbar place) and each chart's
+    revision. A panel that never showed keeps what it was handed. */
+export function panelStateOf(panelId: string, initialState: Json): Json {
+  const state = store.getState(), layout = state.layouts[panelId];
+  if (!layout) return initialState;
+  // A chart still opening keeps the revision it was saved with (resolving copied-workspace adopted ids).
+  const saved = isPanelState(initialState) ? initialState.revisions : {};
+  const revisions = Object.fromEntries(layout.charts.map(chartId => {
+    const originalId = adoptedOriginals.get(chartId) ?? chartId;
+    return [chartId, state.charts[chartId]?.chart?.revision ?? saved[chartId] ?? saved[originalId]];
+  }));
+  return { version: 1, layout, revisions } as unknown as Json;
 }
 
 function mountPanel(element: HTMLElement, ctx: ModuleContext) {
@@ -138,9 +153,12 @@ function mountPanel(element: HTMLElement, ctx: ModuleContext) {
   stops.push(watchWorkspace(ctx, (chartId, saved) => {
     if (!saved && store.getState().layouts[panelId]?.charts.includes(chartId)) ctx.panel?.stateChanged();
   }));
-  const show = (layout: Layout) => {
+  const show = (saved: Layout) => {
     if (disposed) return;
-    const ui = newPanelUi();
+    // The layout keeps the panel UI a reload must have (magnet, its ranges, the floating toolbar's place): the live UI
+    // starts there.
+    const layout = withLayoutDefaults(saved);
+    const ui = newPanelUi(layout);
     const object = objectTarget(ctx.initialState);
     if (object?.[1] === "alert") {
       ui.rightPanel = "alerts";
@@ -151,8 +169,9 @@ function mountPanel(element: HTMLElement, ctx: ModuleContext) {
     stops.push(store.subscribe((state, previous) => {
       const next = state.layouts[panelId], before = previous.layouts[panelId];
       if (!next || next === before) return;
-      const onlyActive = before && next.arrangement === before.arrangement && next.charts === before.charts && next.sync === before.sync && next.favorites === before.favorites && next.lockedCharts === before.lockedCharts;
-      ctx.panel?.stateChanged(onlyActive ? { derived: true } : undefined);
+      // Every change of the layout the workspace saves (the kept panel UI included) is the user's; only which chart is
+      // active is derived and leaves the workspace saved.
+      ctx.panel?.stateChanged(before !== undefined && onlyActiveChanged(before, next) ? { derived: true } : undefined);
     }));
     render(<ChartPanel ctx={ctx} panelId={panelId} />);
   };
@@ -169,7 +188,7 @@ function mountPanel(element: HTMLElement, ctx: ModuleContext) {
           throw failure("invalid_input", t("Workspace limit is 8 charts. Close a chart in another panel first."));
         }
         const chartId = await createChart(ctx, { instrumentId: instrument.instrumentId });
-        show({ arrangement: "1", charts: [chartId], active: chartId, sync: NO_SYNC, favorites: DEFAULT_FAVORITES });
+        show(withLayoutDefaults({ arrangement: "1", charts: [chartId], active: chartId, sync: NO_SYNC, favorites: DEFAULT_FAVORITES }));
       }} />);
   });
 
@@ -205,17 +224,7 @@ function mountPanel(element: HTMLElement, ctx: ModuleContext) {
       if (target.date) focusChart(targetChartId, { at: Date.parse(`${target.date}T12:00:00Z`), instrumentId: target.instrumentId });
       return true;
     },
-    captureState: (): Json => {
-      const state = store.getState(), layout = state.layouts[panelId];
-      if (!layout) return ctx.initialState;
-      // A chart still opening keeps the revision it was saved with (resolving copied-workspace adopted ids).
-      const saved = isPanelState(ctx.initialState) ? ctx.initialState.revisions : {};
-      const revisions = Object.fromEntries(layout.charts.map(chartId => {
-        const originalId = adoptedOriginals.get(chartId) ?? chartId;
-        return [chartId, state.charts[chartId]?.chart?.revision ?? saved[chartId] ?? saved[originalId]];
-      }));
-      return { version: 1, layout, revisions } as unknown as Json;
-    },
+    captureState: (): Json => panelStateOf(panelId, ctx.initialState),
     dispose: () => {
       disposed = true;
       for (const stop of stops) stop();

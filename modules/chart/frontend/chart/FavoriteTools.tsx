@@ -1,7 +1,9 @@
 import { t } from "../i18n";
 /* The floating favorite-tools toolbar: the drawing tools starred in the drawing toolbar, in the user's own order. Its
-   handle moves it (the place lives in the panel's UI state); pressing a tool and dragging it sideways reorders the
-   favorites in the layout, which the workspace saves; a press without movement arms the tool. */
+   handle moves it: the place and whether it is shown are kept in the panel's layout (DEC-8, beside lockedCharts), so a
+   reopened panel and a restarted program keep them; the live value is the panel UI, which setUi keeps in step with the
+   layout. Pressing a tool and dragging it sideways reorders the favorites in the layout, which the workspace saves; a
+   press without movement arms the tool. */
 import { useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { TxButton, TxIconButton, TxTooltip } from "@talyx/sdk";
 import { OVERLAY_TOOL_REGISTRY, overlayTool, type OverlayType } from "../drawings/registry";
@@ -88,6 +90,7 @@ export function FavoriteTools({ panelId }: { panelId: string }) {
       window.removeEventListener("pointerup", finish);
       window.removeEventListener("pointercancel", finish);
       setMoving(null);
+      // setUi keeps the panel's layout (what the workspace saves) in step with this place.
       if (last.x !== start.x || last.y !== start.y) setUi(panelId, { favoriteTools: { hidden: ui.hidden, x: last.x, y: last.y } });
     };
     window.addEventListener("pointermove", move);

@@ -78,6 +78,8 @@ export function DrawingToolbar({ ctx, panelId }: { ctx: ModuleContext; panelId: 
       <TxIconButton variant="tool" size="sm" icon={floatingHidden ? "eye-off" : "eye"} label={floatingHidden ? t("Show favorite tools") : t("Hide favorite tools")}
         tone={floatingHidden ? "active" : "default"} onClick={() => setUi(panelId, { favoriteTools: { ...ui.favoriteTools, hidden: !floatingHidden } })} />
     </TxTooltip>
+    {/* The magnet and the hide switch are kept in the panel's layout (DEC-8): setUi writes them there too, so a reopened
+        panel and a restarted program keep them. */}
     <TxMenu label={t("Magnet")} items={[
       { id: "off", label: t("Magnet off"), checked: ui.magnet === "off", onSelect: () => setUi(panelId, { magnet: "off" }) },
       { id: "weak", label: t("Weak magnet"), checked: ui.magnet === "weak", onSelect: () => setUi(panelId, { magnet: "weak" }) },
