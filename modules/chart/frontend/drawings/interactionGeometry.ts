@@ -194,6 +194,8 @@ const HANDLE_ROLES: Partial<Record<OverlayType, readonly string[]>> = {
   cross_line: ["time and value"],
   arrow: ["arrow tail", "arrow head"],
   path: ["path start", "path vertex"],
+  line_brush: ["line start", "line end"],
+  volume_profile: ["range start", "range end"],
   parallel_channel: ["baseline start", "baseline end", "channel width"],
   price_channel: ["midline start", "midline end", "channel width"],
   regression_trend: ["regression range start", "regression range end"],

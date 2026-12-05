@@ -4,8 +4,17 @@ import { getStroke } from "perfect-freehand";
 import simplify from "simplify-js";
 import { tokenValue } from "@talyx/sdk";
 import { overlayLevels, overlayTool, type OverlayType } from "./registry";
-import type { OverlayPoint, OverlaySettings } from "./types";
+import type { DrawingStyle, OverlayPoint, OverlaySettings } from "./types";
 import { positionMetrics } from "./positionMetrics";
+import {
+  buildVolumeProfile,
+  DEFAULT_VOLUME_PROFILE_DOWN_COLOR,
+  DEFAULT_VOLUME_PROFILE_OPACITY,
+  DEFAULT_VOLUME_PROFILE_POC_COLOR,
+  DEFAULT_VOLUME_PROFILE_UP_COLOR,
+  VALUE_AREA_DIM_FACTOR,
+  type VolumeProfile,
+} from "./volumeProfile";
 import {
   anchoredVwapAvailable,
   buildRegressionResult,
@@ -26,14 +35,32 @@ export interface OverlayBounds {
 }
 
 export interface OverlayReadout {
-  kind: "regression" | "fib" | "gann" | "range" | "anchored_vwap" | "position";
+  kind: "regression" | "fib" | "gann" | "range" | "anchored_vwap" | "position" | "volume_profile";
   label: string;
   values: Record<string, number | string | null>;
+}
+
+/** One profile bin placed through the pane's price axis: the prices and the pixel rows they land on. */
+export interface OverlayVolumeProfileBinProjection {
+  low: number;
+  high: number;
+  top: number;
+  bottom: number;
+}
+
+/** The volume profile's prices placed on the pane's axis by the drawing layer; the geometry never guesses a scale. */
+export interface OverlayVolumeProfileProjection {
+  bins: readonly OverlayVolumeProfileBinProjection[];
+  poc: number;
+  valueAreaTop: number;
+  valueAreaBottom: number;
 }
 
 export interface OverlayRuntimeData {
   selected?: boolean;
   toolType: OverlayType;
+  /** The drawing's style, for the figures whose settings fall back to it (the volume profile's histogram). */
+  style?: DrawingStyle;
   text: string | null;
   readout: OverlayReadout | null;
   levels?: readonly number[];
@@ -44,6 +71,8 @@ export interface OverlayRuntimeData {
   projectedLevels?: readonly OverlayPixelPoint[];
   anchoredVwap?: readonly Pick<AnchoredVwapPoint, "dataIndex" | "timestamp" | "value">[];
   regression?: RegressionResult;
+  volumeProfile?: VolumeProfile;
+  projectedVolumeProfile?: OverlayVolumeProfileProjection;
   /** Runtime-only pixel projections supplied by the vendor axes; never persisted. */
   projectedCurve?: readonly OverlayPixelPoint[];
   projectedRegression?: {
@@ -149,6 +178,24 @@ function anchoredVwapReadout(accumulator: AnchoredVwapAccumulator): OverlayReado
   };
 }
 
+function volumeProfileReadout(profile: VolumeProfile): OverlayReadout {
+  const share = profile.totalVolume > 0 ? profile.valueAreaVolume / profile.totalVolume * 100 : 0;
+  return {
+    kind: "volume_profile",
+    label: t("POC {price} · Value area {low} to {high}", {
+      price: compact(profile.pocPrice), low: compact(profile.valueAreaLow), high: compact(profile.valueAreaHigh),
+    }),
+    values: {
+      poc: profile.pocPrice,
+      valueAreaLow: profile.valueAreaLow,
+      valueAreaHigh: profile.valueAreaHigh,
+      valueAreaPercent: share,
+      totalVolume: profile.totalVolume,
+      bins: profile.bins.length,
+    },
+  };
+}
+
 export function buildRegressionRuntimeData(result: RegressionResult | null): OverlayRuntimeData {
   const readout: OverlayReadout | null = result
     ? {
@@ -216,6 +263,9 @@ export function buildOverlayRuntimeData(
   const regression = contract?.kind === "regression"
     ? buildRegressionResult(points, bars, settings)
     : null;
+  const volumeProfile = contract?.kind === "volume_profile"
+    ? buildVolumeProfile(points, bars, settings)
+    : null;
   if (regression) readout = buildRegressionRuntimeData(regression).readout;
   else if (contract?.kind === "fib") readout = fibReadout(type, points, levels);
   else if (contract?.kind === "gann") readout = gannReadout(type, points, levels);
@@ -225,6 +275,7 @@ export function buildOverlayRuntimeData(
     readout = anchoredVwapReadout(createAnchoredVwapAccumulator(points, bars));
   }
   else if (contract?.kind === "position") readout = positionReadout(type as "long_position" | "short_position", points, settings, positionUnitValue);
+  else if (contract?.kind === "volume_profile") readout = volumeProfile ? volumeProfileReadout(volumeProfile) : null;
   else if (type === "price_label") {
     const value = points[0]?.value ?? null;
     readout = { kind: "range", label: value == null ? t("Price unavailable") : compact(value), values: { value } };
@@ -234,6 +285,7 @@ export function buildOverlayRuntimeData(
     text: text ?? null,
     readout,
     ...(regression ? { regression } : {}),
+    ...(volumeProfile ? { volumeProfile } : {}),
     ...(levels.length === 0 ? {} : { levels: [...levels] }),
     ...(settings === undefined ? {} : { settings: structuredClone(settings) }),
     ...(settings?.showPriceLabels ? {anchorValues:points.map(point=>point.value)} : {}),
@@ -545,6 +597,8 @@ export function buildOverlayGeometry(
     case "path":
     case "polyline": return segmentedLines(stream);
     case "brush": return freehand(stream, "brush").map((figure) => ({ ...figure, key: "path" }));
+    // The old brush gesture, kept as its own tool: a straight line from the press to the cursor, two points.
+    case "line_brush": return [line([a, b])];
     case "highlighter": return freehand(stream, "highlighter").map((figure) => ({ ...figure, key: "path" }));
     case "regression_trend": {
       const projected = runtime.projectedRegression;
@@ -672,6 +726,64 @@ export function buildOverlayGeometry(
         ...(runtime.settings?.showStatistics!==false?positionReadoutFigure(runtime, text.readoutX, a.y-(runtime.settings?.showPriceLabels?20:0), text.align):[]),
         ...(runtime.settings?.showPriceLabels?[[t("Entry"),a],[t("Target"),b],[t("Stop"),c]].map(([name,point],index)=>({ type: "text" as const, attrs: { x: text.x, y: (point as OverlayPixelPoint).y, text: `${name} ${compact(Number(runtime.readout?.values[["entry","target","stop"][index]]??0))}`, align: text.align, baseline: "bottom" } })):[]),
       ];
+    }
+    case "volume_profile": {
+      // The range's volume by price as rows from the range's left edge, up volume first and down volume after it, as
+      // upstream's Fixed Range Volume Profile draws them: each row's segments are its share of the peak row, 70% of the
+      // drawing's time width, the value area at the configured opacity and the rest faded. Prices reach the pane through
+      // projectedVolumeProfile (the drawing layer places them); the anchor values are the fallback the pure geometry
+      // contract tests use, and never a guessed axis in the running chart.
+      const profile = runtime.volumeProfile;
+      if (!profile) return [];
+      const left = Math.min(a.x, b.x), right = Math.max(a.x, b.x);
+      const interval = Math.max(0, right - left), projected = runtime.projectedVolumeProfile;
+      const histogramWidth = interval * 0.7;
+      const fallbackValueY = (value: number): number => {
+        const first = runtime.anchorValues?.[0], second = runtime.anchorValues?.[1];
+        if (first !== undefined && second !== undefined && second !== first) {
+          return a.y + (value - first) / (second - first) * (b.y - a.y);
+        }
+        const span = profile.bins.length * profile.step;
+        return span > 0 ? bounds.height * (1 - (value - profile.bottom) / span) : bounds.height / 2;
+      };
+      const binRows = (index: number): { top: number; bottom: number } => {
+        const placed = projected?.bins[index];
+        if (placed) return { top: placed.top, bottom: placed.bottom };
+        const bin = profile.bins[index];
+        return { top: fallbackValueY(bin.high), bottom: fallbackValueY(bin.low) };
+      };
+      const settings = runtime.settings;
+      const upColor = settings?.volumeProfileUpColor ?? DEFAULT_VOLUME_PROFILE_UP_COLOR;
+      const downColor = settings?.volumeProfileDownColor ?? DEFAULT_VOLUME_PROFILE_DOWN_COLOR;
+      const pocColor = settings?.volumeProfilePocColor ?? DEFAULT_VOLUME_PROFILE_POC_COLOR;
+      // The same chain the drawing settings panel shows: its own setting, then the drawing style, then the default.
+      const configured = settings?.volumeProfileOpacity ?? runtime.style?.fillOpacity ?? DEFAULT_VOLUME_PROFILE_OPACITY;
+      const opacity = Number.isFinite(configured) ? Math.min(1, Math.max(0, configured)) : DEFAULT_VOLUME_PROFILE_OPACITY;
+      const figures: OverlayGeometryFigure[] = [];
+      profile.bins.forEach((bin, index) => {
+        if (!(bin.volume > 0)) return;
+        const rows = binRows(index);
+        const y = Math.min(rows.top, rows.bottom), height = Math.abs(rows.bottom - rows.top);
+        const inside = index >= profile.valueAreaFrom && index <= profile.valueAreaTo;
+        const rowOpacity = inside ? opacity : opacity * VALUE_AREA_DIM_FACTOR;
+        const upWidth = profile.peakVolume > 0 ? histogramWidth * bin.upVolume / profile.peakVolume : 0;
+        const downWidth = profile.peakVolume > 0 ? histogramWidth * bin.downVolume / profile.peakVolume : 0;
+        if (bin.upVolume > 0) figures.push({
+          type: "rect", key: `bin:${index}`,
+          attrs: { x: left, y, width: upWidth, height },
+          styles: { color: upColor, opacity: rowOpacity, stroke: false },
+        });
+        if (bin.downVolume > 0) figures.push({
+          type: "rect", key: `bin:${index}:down`,
+          attrs: { x: left + upWidth, y, width: downWidth, height },
+          styles: { color: downColor, opacity: rowOpacity, stroke: false },
+        });
+      });
+      const pocY = projected?.poc ?? fallbackValueY(profile.pocPrice);
+      figures.push({ ...line([{ x: left, y: pocY }, { x: right, y: pocY }], { color: pocColor, size: 2 }), key: "poc" });
+      const valueAreaTop = projected?.valueAreaTop ?? fallbackValueY(profile.valueAreaHigh);
+      const valueAreaBottom = projected?.valueAreaBottom ?? fallbackValueY(profile.valueAreaLow);
+      return figures.concat(readoutFigure(runtime, { x: left, y: Math.min(valueAreaTop, valueAreaBottom) - 4 }));
     }
     default: return [];
   }

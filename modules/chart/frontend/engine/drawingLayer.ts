@@ -9,6 +9,7 @@ import type {
 import type { CanvasRenderingTarget2D } from "fancy-canvas";
 import { buildOverlayGeometry, buildOverlayRuntimeData, type OverlayGeometryFigure, type OverlayPixelPoint, type OverlayRuntimeData } from "../drawings/geometry";
 import { overlayControlHandles, hitTestOverlayInteractionSurface, type OverlayControlHandle, type OverlayInteractionHit } from "../drawings/interactionGeometry";
+import { overlayInteraction } from "../drawings/registry";
 import { createAnchoredVwapAccumulator, regressionValueAt } from "../drawings/statisticalOverlays";
 import type { Drawing, GeometryBar, Point } from "../drawings/types";
 import { logicalToX, type TimeMap } from "./timeMap";
@@ -30,7 +31,7 @@ export interface DrawingLayerContext {
 
 interface Surface { drawing: Drawing; pixels: OverlayPixelPoint[]; figures: OverlayGeometryFigure[]; handles: OverlayControlHandle[] }
 
-const READS_BARS = new Set(["regression_trend", "anchored_vwap", "info_line", "measure", "date_range", "date_price_range", "trendline", "ray", "extended_line", "arrow"]);
+const READS_BARS = new Set(["regression_trend", "anchored_vwap", "volume_profile", "info_line", "measure", "date_range", "date_price_range", "trendline", "ray", "extended_line", "arrow"]);
 /** TradingView's default Fibonacci level colours, as the nearest colours of the user palette. */
 const LEVEL_COLORS: Record<string, string> = {
   "0": "--tx-user-palette-3", "0.236": "--tx-user-palette-5", "0.382": "--tx-user-palette-6", "0.5": "--tx-user-palette-8", "0.618": "--tx-user-palette-9",
@@ -157,7 +158,7 @@ export class DrawingLayer implements ISeriesPrimitive<number> {
     const points = drawing.points.map(point => ({ timestamp: point.time, value: point.price }));
     const bars = READS_BARS.has(drawing.tool) ? this.context.geometryBars() : [];
     let runtime = buildOverlayRuntimeData(drawing.tool, points, bars, drawing.text ?? undefined, drawing.settings, this.context.pointValue);
-    runtime = { ...runtime, selected: drawing.id === this.focus.selected };
+    runtime = { ...runtime, selected: drawing.id === this.focus.selected, style: drawing.style };
     const scale = this.chart.timeScale();
     if (runtime.levelValues) runtime.projectedLevels = runtime.levelValues.map(value => ({ x: 0, y: this.series.priceToCoordinate(value) ?? 0 }));
     if (drawing.tool === "anchored_vwap") {
@@ -167,6 +168,15 @@ export class DrawingLayer implements ISeriesPrimitive<number> {
         return x === null || y === null ? [] : [{ x, y }];
       });
       runtime.projectedCurve = curve;
+    }
+    if (runtime.volumeProfile) {
+      const profile = runtime.volumeProfile, y = (price: number) => this.series.priceToCoordinate(price) ?? 0;
+      runtime.projectedVolumeProfile = {
+        bins: profile.bins.map(bin => ({ low: bin.low, high: bin.high, top: y(bin.high), bottom: y(bin.low) })),
+        poc: y(profile.pocPrice),
+        valueAreaTop: y(profile.valueAreaHigh),
+        valueAreaBottom: y(profile.valueAreaLow),
+      };
     }
     const result = runtime.regression;
     if (result) {
@@ -194,13 +204,18 @@ export class DrawingLayer implements ISeriesPrimitive<number> {
       const horizontal = drawing.tool === "hline" || drawing.tool === "horizontal_ray";
       if (!focused && !(horizontal && drawing.settings.showPriceLabels !== false)) continue;
       const back = focused ? this.context.colors.accent : drawing.style.color ?? this.context.colors.series[0];
-      for (const point of drawing.points) {
+      // A continuous stroke holds hundreds of samples: like its two anchors, only its ends are labelled, so the scales
+      // stay readable; every other tool labels each point as before.
+      const labelled = overlayInteraction(drawing.tool) === "continuous" && drawing.points.length > 2
+        ? [0, drawing.points.length - 1] : drawing.points.map((_, index) => index);
+      for (const index of labelled) {
+        const point = drawing.points[index];
         const y = this.series.priceToCoordinate(point.price);
         if (y === null || placedY.some(prev => Math.abs(prev - y) < 18)) continue;
         placedY.push(y);
         this.priceViews.push(new AxisLabel(y, this.context.formatPrice(point.price), back));
       }
-      if (focused && !horizontal) for (let index = 0; index < drawing.points.length; index++) {
+      if (focused && !horizontal) for (const index of labelled) {
         this.timeViews.push(new AxisLabel(surface.pixels[index].x, this.context.formatTime(drawing.points[index].time), back));
       }
     }
@@ -266,6 +281,8 @@ class DrawingRenderer implements IPrimitivePaneRenderer {
       const styles = figure.styles ?? {};
       const level = levelled && figure.key ? /^(?:level|background):(.+)$/.exec(figure.key)?.[1] : undefined;
       const stroke = (styles.color as string | undefined) ?? (level !== undefined && LEVEL_COLORS[level] ? tokenValue(LEVEL_COLORS[level]) : color);
+      // A figure may carry its own fill opacity (the volume profile's rows), else its drawing's.
+      const figureOpacity = typeof styles.opacity === "number" ? styles.opacity : undefined;
       context.strokeStyle = stroke;
       context.lineWidth = (styles.size as number | undefined) ?? width;
       const dashed = styles.style === "dashed" ? (styles.dashedValue as number[] | undefined) ?? DASHES.dashed : style.lineStyle && style.lineStyle !== "solid" ? DASHES[style.lineStyle] : [];
@@ -283,7 +300,7 @@ class DrawingRenderer implements IPrimitivePaneRenderer {
           context.beginPath();
           points.forEach((point, index) => index ? context.lineTo(point.x, point.y) : context.moveTo(point.x, point.y));
           context.closePath();
-          context.fillStyle = (styles.color as string | undefined) ?? withAlpha(fill, drawing.tool === "highlighter" ? 0.35 : opacity);
+          context.fillStyle = (styles.color as string | undefined) ?? withAlpha(fill, figureOpacity ?? (drawing.tool === "highlighter" ? 0.35 : opacity));
           context.fill();
           if (drawing.tool !== "brush" && drawing.tool !== "highlighter") context.stroke();
           else if (drawing.tool === "brush") { context.fillStyle = color; context.fill(); }
@@ -292,7 +309,7 @@ class DrawingRenderer implements IPrimitivePaneRenderer {
         case "rect": {
           const { x, y, width: w, height: h } = figure.attrs as { x: number; y: number; width: number; height: number };
           const backColor = level !== undefined ? (LEVEL_COLORS[level] ? tokenValue(LEVEL_COLORS[level]) : fill) : (styles.color as string | undefined) ?? fill;
-          if (styles.style !== "stroke") { context.fillStyle = withAlpha(backColor, level !== undefined ? 0.12 : opacity); context.fillRect(x, y, w, h); }
+          if (styles.style !== "stroke") { context.fillStyle = withAlpha(backColor, figureOpacity ?? (level !== undefined ? 0.12 : opacity)); context.fillRect(x, y, w, h); }
           // A position tool hides its boxes' outlines with {stroke:false}; levels draw no outline of their own.
           if (level === undefined && styles.stroke !== false) context.strokeRect(x, y, w, h);
           break;

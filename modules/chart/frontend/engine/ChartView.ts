@@ -20,6 +20,7 @@ import type { DrawingLayer } from "./drawingLayer";
 import type { PriceLabels } from "./priceLabels";
 import { PaneLayout } from "./paneLayout";
 import type { DrawingSurface, PaneHit } from "../drawings/controller";
+import type { Point } from "../drawings/types";
 import {
   ChartScaleController,
   FOOTPRINT_SCALE_MARGINS,
@@ -472,6 +473,25 @@ export class ChartView implements DrawingSurface {
   /** A logical position's time: the bar's own inside the window, the time map's past it (null past the calendar). */
   timeAtLogical(logical: number): number | null {
     return logical >= 0 && logical < this.bars.time.length ? this.bars.time[logical] : this.timeMap.toTime(logical);
+  }
+
+  /** A freehand stroke's sample as a document point. The engine places fractional logical positions, so the time keeps
+      the pointer's place inside the bar and the stroke stays under the pointer (a drawing anchor lands on a whole bar).
+      Brick charts address their points by display key instead of a bar interval, so a stroke there lands on whole bricks. */
+  freehandPoint(pane: number, x: number, y: number): Point | null {
+    const layer = this.layer(pane);
+    if (!layer) return null;
+    if (BRICK_CHART_TYPES.has(this.type)) return layer.fromPixel(x, y);
+    // The engine's coordinateToLogical rounds up to the next bar, which would quantise a stroke to bar opens; the
+    // visible range's own interpolation keeps the sample where the pointer is, inside the bar (the time map turns the
+    // fractional position into that instant).
+    const time = this.chart.timeScale(), range = time.getVisibleLogicalRange(), width = time.width();
+    const price = layer.series.coordinateToPrice(y);
+    if (!range || width <= 0 || price === null) return null;
+    const logical = range.from + (x / width) * (range.to - range.from);
+    const instant = this.timeMap.toTime(logical);
+    // The document stores whole milliseconds; rounding keeps the point inside the same pixel.
+    return instant === null ? null : { time: Math.round(instant), price };
   }
 
   get font(): string { return this.options.colors.font; }

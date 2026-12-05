@@ -50,6 +50,9 @@ export interface OverlaySettings {
   showBorder?: boolean; showCost?: boolean;
   source?: "open" | "high" | "low" | "close" | "hl2" | "hlc3" | "ohlc4"; upperDeviation?: number; lowerDeviation?: number;
   upperEnabled?: boolean; lowerEnabled?: boolean; showPearson?: boolean;
+  // Volume Profile: price bins, the value area's share of the volume, the histogram opacity and the up/down/POC colours.
+  volumeProfileBins?: number; volumeProfileValueArea?: number; volumeProfileOpacity?: number;
+  volumeProfileUpColor?: string; volumeProfileDownColor?: string; volumeProfilePocColor?: string;
 }
 
 /** One bar as the geometry reads it (regression, anchored VWAP, measure). */

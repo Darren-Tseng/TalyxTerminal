@@ -5,6 +5,14 @@
    undo and with chart templates, and needs no contract change). */
 import { OVERLAY_TOOL_REGISTRY, type OverlayType } from "./registry";
 import type { DrawingStyle, OverlaySettings } from "./types";
+import {
+  DEFAULT_VOLUME_PROFILE_BINS,
+  DEFAULT_VOLUME_PROFILE_DOWN_COLOR,
+  DEFAULT_VOLUME_PROFILE_OPACITY,
+  DEFAULT_VOLUME_PROFILE_POC_COLOR,
+  DEFAULT_VOLUME_PROFILE_UP_COLOR,
+  DEFAULT_VOLUME_PROFILE_VALUE_AREA,
+} from "./volumeProfile";
 
 /** One tool's look: what its new drawings are created with. */
 export interface ToolDrawingDefaults {
@@ -28,12 +36,26 @@ export const DEFAULT_POSITION_SETTINGS: OverlaySettings = {
 };
 export const DEFAULT_POSITION_STYLE: DrawingStyle = {};
 
+/** The line brush's factory look: the straight two-point line's own width (the theme decides the colour). */
+export const DEFAULT_LINE_BRUSH_STYLE: DrawingStyle = { lineWidth: 2 };
+
+/** The volume profile's factory look, matching upstream's Fixed Range Volume Profile. */
+export const DEFAULT_VOLUME_PROFILE_SETTINGS: OverlaySettings = {
+  volumeProfileBins: DEFAULT_VOLUME_PROFILE_BINS,
+  volumeProfileValueArea: DEFAULT_VOLUME_PROFILE_VALUE_AREA,
+  volumeProfileOpacity: DEFAULT_VOLUME_PROFILE_OPACITY,
+  volumeProfileUpColor: DEFAULT_VOLUME_PROFILE_UP_COLOR,
+  volumeProfileDownColor: DEFAULT_VOLUME_PROFILE_DOWN_COLOR,
+  volumeProfilePocColor: DEFAULT_VOLUME_PROFILE_POC_COLOR,
+};
+
 /** The factory look of one tool: empty (the theme and the geometry defaults decide) unless it has
     constants of its own. Front-end constant, not a template: it never appears in the template list. */
 export function factoryDrawingDefaults(tool: OverlayType): ToolDrawingDefaults {
-  return POSITION_TOOLS.has(tool)
-    ? { style: { ...DEFAULT_POSITION_STYLE }, settings: { ...DEFAULT_POSITION_SETTINGS } }
-    : { style: {}, settings: {} };
+  if (POSITION_TOOLS.has(tool)) return { style: { ...DEFAULT_POSITION_STYLE }, settings: { ...DEFAULT_POSITION_SETTINGS } };
+  if (tool === "volume_profile") return { style: {}, settings: { ...DEFAULT_VOLUME_PROFILE_SETTINGS } };
+  if (tool === "line_brush") return { style: { ...DEFAULT_LINE_BRUSH_STYLE }, settings: {} };
+  return { style: {}, settings: {} };
 }
 
 function object(value: unknown): Record<string, unknown> | null {

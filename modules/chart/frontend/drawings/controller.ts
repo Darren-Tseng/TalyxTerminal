@@ -2,10 +2,12 @@ import { t } from "../i18n";
 /* The pointer on one chart's drawings: hover, select, make, drag.
    It listens on the chart element in the capture phase: a press on a drawing (or with a tool armed) is stopped so the engine
    does not pan; moves are never stopped, so the crosshair keeps following. A drag is a local preview; only the release
-   commits one command, which goes through the chart document like every other change. Magnet and Shift work in pixels. */
+   commits one command, which goes through the chart document like every other change. Magnet and Shift work in pixels.
+   A continuous tool (the brush) commits the whole path the pointer took, not a line between its two ends. */
 import type { DrawingLayer } from "../engine/drawingLayer";
 import { constrainDrawingPointer, positionPixels } from "./interactionGeometry";
 import { magnetRange, magnetTarget, type Magnet } from "./magnet";
+import { extendStroke, type StrokeSample } from "./stroke";
 import type { DrawingDefaults } from "./defaults";
 
 /** Either the looked-up map or a getter that reads the chart document when the drawing is made: the getter keeps the
@@ -30,6 +32,9 @@ export interface DrawingSurface {
   local(pane: number, clientX: number, clientY: number): PaneHit;
   layer(pane: number): DrawingLayer | null;
   layers(): DrawingLayer[];
+  /** A freehand stroke's sample without snapping its time to a whole bar, when the surface can do that; the stroke then
+      stays under the pointer. Absent or null, the layer's own whole-bar anchor is used. */
+  freehandPoint?(pane: number, x: number, y: number): Point | null;
 }
 
 export interface DrawingControllerEvents {
@@ -50,7 +55,9 @@ export interface DrawingControllerEvents {
 export interface DrawingOptions { magnet: Magnet; weakRange: number; strongRange: number; keepDrawing: boolean; defaults?: DrawingDefaultsSource }
 
 type Drag = { layer: DrawingLayer; pane: number; id: string; handle: number | null; x0: number; y0: number; original: Drawing; pixels: { x: number; y: number }[]; moved: boolean };
-type Making = { layer: DrawingLayer; pane: PaneHit; drawing: Drawing; placed: number; pressed: boolean };
+/** A freehand stroke being made: the pointer samples and the document points they became. */
+type Stroke = { samples: readonly StrokeSample[]; points: Point[] };
+type Making = { layer: DrawingLayer; pane: PaneHit; drawing: Drawing; placed: number; pressed: boolean; stroke: Stroke | null };
 
 const DEFAULT_TEXT = t("Text");
 let sequence = 0;
@@ -188,7 +195,12 @@ export class DrawingController {
         text: contract.textMode === "required" ? DEFAULT_TEXT : null, style: { ...(preset?.style ?? {}) }, settings: { ...(preset?.settings ?? {}) },
         visibility: {}, locked: false, visible: true,
       };
-      this.making = { layer, pane: hit, drawing, placed: 1, pressed };
+      // A continuous tool starts its stroke at the press and every later sample extends it; a step tool keeps its
+      // unplaced points following the pointer instead.
+      const stroke = overlayInteraction(tool) === "continuous"
+        ? { samples: [{ x: hit.x, y: hit.y }], points: [this.surface.freehandPoint?.(hit.pane, hit.x, hit.y) ?? point] }
+        : null;
+      this.making = { layer, pane: hit, drawing, placed: 1, pressed, stroke };
       if (count === 1 || position) { this.finish(); return; }
       layer.setPreview(drawing);
       this.select(drawing.id);
@@ -206,19 +218,32 @@ export class DrawingController {
     if (making.placed >= making.drawing.points.length) this.finish();
   }
 
-  /** The unplaced points follow the pointer while making. */
+  /** The unplaced points follow the pointer while making; a continuous tool appends the pointer's path instead. */
   private follow(hit: PaneHit, shift: boolean): void {
     const making = this.making!, layer = making.layer, tool = making.drawing.tool;
+    if (overlayInteraction(tool) === "continuous") { this.extend(hit); return; }
     const anchor = layer.toPixel(making.drawing.points[making.placed - 1]) ?? undefined;
     const pointer = constrainDrawingPointer(tool, anchor, { x: hit.x, y: hit.y }, shift);
     const point = this.snap(layer, pointer.x, pointer.y, shift ? "off" : this.options.magnet);
     if (!point) return;
-    const points = overlayInteraction(tool) === "continuous"
-      ? [...making.drawing.points.slice(0, making.placed), point]
-      : making.drawing.points.map((existing, index) => (index >= making.placed ? { ...point } : existing));
-    if (overlayInteraction(tool) === "continuous") making.placed = points.length - 1;
+    const points = making.drawing.points.map((existing, index) => (index >= making.placed ? { ...point } : existing));
     making.drawing = { ...making.drawing, points };
     layer.setPreview(making.drawing);
+  }
+
+  /** One sample of a freehand stroke: it keeps the pointer's own place (no whole-bar anchor, no magnet), so the stroke
+      follows the hand; a sample that adds nothing visible is dropped by the sampler. */
+  private extend(hit: PaneHit): void {
+    const making = this.making!, stroke = making.stroke;
+    if (!stroke) return;
+    const samples = extendStroke(stroke.samples, { x: hit.x, y: hit.y });
+    if (samples === stroke.samples) return;
+    const point = this.surface.freehandPoint?.(hit.pane, hit.x, hit.y) ?? making.layer.fromPixel(hit.x, hit.y);
+    if (!point) return;
+    const next: Stroke = { samples, points: [...stroke.points, point] };
+    making.stroke = next;
+    making.drawing = { ...making.drawing, points: next.points };
+    making.layer.setPreview(making.drawing);
   }
 
   private finish(): void {

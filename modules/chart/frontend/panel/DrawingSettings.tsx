@@ -8,6 +8,13 @@ import { chartEntry, commit, openOverlay, shownZone, useStore } from "../store";
 import { factoryDrawingDefaults, hasDrawingDefaults, POSITION_TOOLS, withDrawingDefaults, withoutDrawingDefaults } from "../drawings/defaults";
 import { overlayLevels, overlayTool } from "../drawings/registry";
 import type { Drawing, DrawingStyle, OverlaySettings, TimeUnit, TimeframeBand } from "../drawings/types";
+import {
+  DEFAULT_VOLUME_PROFILE_DOWN_COLOR,
+  DEFAULT_VOLUME_PROFILE_OPACITY,
+  DEFAULT_VOLUME_PROFILE_POC_COLOR,
+  DEFAULT_VOLUME_PROFILE_UP_COLOR,
+  MAX_VOLUME_PROFILE_BINS,
+} from "../drawings/volumeProfile";
 import { zoneOffset } from "../engine/timeZone";
 import { BRICK_TYPES, type Command } from "../wire";
 import { chartColors } from "../engine/theme";
@@ -79,6 +86,8 @@ export function DrawingSettings({ ctx, panelId, chartId, drawingId, tab: opened 
   const close = () => openOverlay(panelId, null);
   if (!drawing) return null;
   const tool = overlayTool(drawing.tool);
+  /** The fill opacity a tool shows before one is chosen; the volume profile's histogram is its default fill. */
+  const defaultFillOpacity = drawing.tool === "volume_profile" ? DEFAULT_VOLUME_PROFILE_OPACITY : 0.2;
   /** `field`: a typed field, whose keystrokes waiting to be sent fold into one change. */
   const update = (patch: Partial<Pick<Drawing, "points" | "text" | "style" | "settings" | "visibility">>, field?: string) =>
     void commit(ctx, chartId, [{ type: "drawing.update", id: drawingId, patch }], field === undefined ? undefined : `${drawingId}.${field}`);
@@ -145,8 +154,28 @@ export function DrawingSettings({ ctx, panelId, chartId, drawingId, tab: opened 
           <TxField label={t("Background")} layout="inline">
             <TxColorInput aria-label={t("Background color")} value={drawing.style.fillColor ?? ""} onValueChange={fillColor => style({ fillColor })} />
           </TxField>
-          <SliderField label={t("Background opacity")} suffix="%" value={Math.round((drawing.style.fillOpacity ?? 0.2) * 100)} min={0} max={100}
+          <SliderField label={t("Background opacity")} suffix="%" value={Math.round((drawing.style.fillOpacity ?? defaultFillOpacity) * 100)} min={0} max={100}
             send={percent => styleField({ fillOpacity: percent / 100 }, "fillOpacity")} />
+        </>}
+        {drawing.tool === "volume_profile" && <>
+          {/* No upper bound the user has to fight: the field only keeps the rows at least one, and the profile's own
+              defensive ceiling stops an absurd number from freezing the canvas. */}
+          <TxField label={t("Row size")} layout="inline"><DocumentInput numeric type="number" aria-label={t("Row size")} min={1}
+            max={MAX_VOLUME_PROFILE_BINS} value={String(drawing.settings.volumeProfileBins ?? 24)}
+            onValue={text => { const value = Number(text); if (text !== "" && Number.isFinite(value)) settings({ volumeProfileBins: Math.min(MAX_VOLUME_PROFILE_BINS, Math.max(1, Math.round(value))) }); }} /></TxField>
+          <SliderField label={t("Value area volume %")} suffix="%" value={drawing.settings.volumeProfileValueArea ?? 70} min={1} max={100}
+            send={value => settings({ volumeProfileValueArea: value })} />
+          <SliderField label={t("Histogram opacity")} suffix="%" value={Math.round((drawing.settings.volumeProfileOpacity ?? drawing.style.fillOpacity ?? defaultFillOpacity) * 100)} min={0} max={100}
+            send={percent => settings({ volumeProfileOpacity: percent / 100 })} />
+          <TxField label={t("Up volume")} layout="inline">
+            <TxColorInput aria-label={t("Up volume color")} value={drawing.settings.volumeProfileUpColor ?? DEFAULT_VOLUME_PROFILE_UP_COLOR} onValueChange={color => settings({ volumeProfileUpColor: color })} />
+          </TxField>
+          <TxField label={t("Down volume")} layout="inline">
+            <TxColorInput aria-label={t("Down volume color")} value={drawing.settings.volumeProfileDownColor ?? DEFAULT_VOLUME_PROFILE_DOWN_COLOR} onValueChange={color => settings({ volumeProfileDownColor: color })} />
+          </TxField>
+          <TxField label={t("POC")} layout="inline">
+            <TxColorInput aria-label={t("POC color")} value={drawing.settings.volumeProfilePocColor ?? DEFAULT_VOLUME_PROFILE_POC_COLOR} onValueChange={color => settings({ volumeProfilePocColor: color })} />
+          </TxField>
         </>}
         {EXTENDS.has(drawing.tool) && <div className="chart-style-row">
           <TxCheckbox label={t("Extend left")} checked={drawing.settings.extendLeft === true} onCheckedChange={extendLeft => settings({ extendLeft })} />
