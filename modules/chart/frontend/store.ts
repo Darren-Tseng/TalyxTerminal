@@ -168,7 +168,7 @@ export interface PanelUi {
 /** The one overlay a panel has open (a dialog or a large popover); menus keep their own open state. */
 export type Overlay =
   | { kind: "symbol"; mode: "symbol" | "compare"; query: string }
-  | { kind: "symbol"; mode: "watchlist"; query: string; watchlistId: string }
+  | { kind: "symbol"; mode: "watchlist"; query: string; watchlistId: string; sectionId?: string }
   | { kind: "indicators" }
   | { kind: "indicatorSettings"; chartId: string; indicatorId: string }
   | { kind: "drawingSettings"; chartId: string; drawingId: string; tab?: "text" }

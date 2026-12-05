@@ -1,12 +1,15 @@
 import { t } from "../i18n";
 /* The watchlist panel (TradingView): the list picker and add symbol on top, sections of rows with Last, Chg and Chg%
-   (columns can be turned off), a details card for the row picked below. A click on a row shows it on the chart. */
+   (columns can be turned off), a details card for the row picked below. A click on a row shows it on the chart.
+   Sections are the list's categories: they are added, renamed and deleted from the list menu and each section's menu,
+   and the '+' menu adds a symbol to the section the user picks. */
 import { useState } from "react";
 import { TxButton, TxEmpty, TxIcon, TxIconButton, TxInput, TxMenu, TxTag, type ModuleContext, type TxMenuItem } from "@talyx/sdk";
 import type { Instrument } from "@talyx/vocab";
 import { compactZeros } from "../engine/precision";
 import { message, openOverlay, switchSymbol, useStore } from "../store";
-import { createWatchlist, deleteWatchlist, editWatchlist, isChartWatchlistEligible, removeFromWatchlist, useQuotes, watchlistDisplayName, type QuoteRow } from "./watchlists";
+import type { Section } from "../wire";
+import { addSection, createWatchlist, deleteSection, deleteWatchlist, editWatchlist, isChartWatchlistEligible, namingRequest, removeFromWatchlist, renameSection, useQuotes, watchlistDisplayName, type QuoteRow, type WatchlistNaming } from "./watchlists";
 import { formatInstrumentTitle } from "../chart/Legend";
 
 type Column = "last" | "change" | "changePercent";
@@ -105,7 +108,7 @@ export function WatchlistPanel({ ctx, panelId }: { ctx: ModuleContext; panelId: 
   const [picked, setPicked] = useState<string | null>(null);
   const [columns, setColumns] = useState<Column[]>(["last", "change", "changePercent"]);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
-  const [naming, setNaming] = useState<{ mode: "create" | "rename"; name: string } | null>(null);
+  const [naming, setNaming] = useState<WatchlistNaming | null>(null);
   const [error, setError] = useState<string | null>(null);
   const lists = Object.values(watchlists).filter(isChartWatchlistEligible).sort((a, b) => a.name.localeCompare(b.name));
   const list = lists.find(item => item.id === chosen) ?? lists[0];
@@ -114,20 +117,25 @@ export function WatchlistPanel({ ctx, panelId }: { ctx: ModuleContext; panelId: 
   const fail = (failed: unknown) => setError(message(failed));
 
   const saveName = () => {
-    const name = naming!.name.trim();
-    if (!name) return;
-    if (naming!.mode === "create") createWatchlist(ctx, name).then(id => { if (id) setChosen(id); setNaming(null); }, fail);
-    else editWatchlist(ctx, list!.id, () => ({ name })).then(() => setNaming(null), fail);
+    const request = namingRequest(naming, list);
+    if (!request) return;
+    if (request.kind === "create") { createWatchlist(ctx, request.name).then(id => { if (id) setChosen(id); setNaming(null); }, fail); return; }
+    if (request.kind === "rename") { void editWatchlist(ctx, request.listId, () => ({ name: request.name })).then(() => setNaming(null), fail); return; }
+    if (request.kind === "addSection") { void editWatchlist(ctx, request.listId, current => ({ sections: addSection(current.sections, request.name) })).then(() => setNaming(null), fail); return; }
+    void editWatchlist(ctx, request.listId, current => ({ sections: renameSection(current.sections, request.sectionId, request.name) })).then(() => setNaming(null), fail);
   };
-  if (naming) return <div className="chart-rail-panel">
-    <div className="chart-rail-head">
-      <TxInput aria-label={t("List name")} placeholder={t("List name")} autoFocus value={naming.name} onChange={event => setNaming({ ...naming, name: event.target.value })}
-        onKeyDown={event => { if (event.key === "Enter") saveName(); if (event.key === "Escape") setNaming(null); }} />
-      <TxButton size="sm" variant="primary" disabled={!naming.name.trim()} onClick={saveName}>{naming.mode === "create" ? t("Create") : t("Rename")}</TxButton>
-      <TxButton size="sm" onClick={() => setNaming(null)}>{t("Cancel")}</TxButton>
-    </div>
-    {error && <p className="chart-alert-error" role="alert">{error}</p>}
-  </div>;
+  if (naming) {
+    const section = naming.mode === "addSection" || naming.mode === "renameSection";
+    return <div className="chart-rail-panel">
+      <div className="chart-rail-head">
+        <TxInput aria-label={section ? t("Section name") : t("List name")} placeholder={section ? t("Section name") : t("List name")} autoFocus value={naming.name} onChange={event => setNaming({ ...naming, name: event.target.value })}
+          onKeyDown={event => { if (event.key === "Enter") saveName(); if (event.key === "Escape") setNaming(null); }} />
+        <TxButton size="sm" variant="primary" disabled={!naming.name.trim()} onClick={saveName}>{naming.mode === "create" || naming.mode === "addSection" ? t("Create") : t("Rename")}</TxButton>
+        <TxButton size="sm" onClick={() => setNaming(null)}>{t("Cancel")}</TxButton>
+      </div>
+      {error && <p className="chart-alert-error" role="alert">{error}</p>}
+    </div>;
+  }
 
   if (!list) return <div className="chart-rail-panel">
     <TxEmpty title={t("No watchlist")} />
@@ -135,12 +143,31 @@ export function WatchlistPanel({ ctx, panelId }: { ctx: ModuleContext; panelId: 
   </div>;
 
   const allColumns = getColumns();
+  /** A section's menu: rename it, or delete it (its members move into the first section left). */
+  const sectionMenu = (section: Section): TxMenuItem[] => [
+    { id: "rename-section", label: t("Rename section…"), icon: "edit", onSelect: () => setNaming({ mode: "renameSection", name: section.name, sectionId: section.id }) },
+    { id: "delete-section", label: t("Delete section"), icon: "trash", tone: "danger", onSelect: () => {
+      if (list.sections.length <= 1) { setError(t("A list needs at least one section")); return; }
+      // The sections are recomputed from the list as it is when the change lands, not as it was when the menu opened.
+      void editWatchlist(ctx, list.id, current => {
+        const result = deleteSection(current.sections, section.id);
+        return result.ok ? { sections: result.sections } : null;
+      }).catch(fail);
+    } },
+  ];
   const menu: TxMenuItem[] = [
     ...lists.map(item => ({ id: item.id, label: watchlistDisplayName(item.name), checked: item.id === list.id, onSelect: () => setChosen(item.id) })),
     { id: "create", label: t("Create new list…"), icon: "plus", separated: true, onSelect: () => setNaming({ mode: "create", name: "" }) },
     { id: "rename", label: t("Rename…"), icon: "edit", onSelect: () => setNaming({ mode: "rename", name: list.name }) },
+    { id: "add-section", label: t("Add section…"), icon: "plus", onSelect: () => setNaming({ mode: "addSection", name: "" }) },
     { id: "delete", label: t("Delete list"), icon: "trash", onSelect: () => deleteWatchlist(ctx, list.id).then(() => setChosen(null), fail) },
   ];
+  /** The '+' menu: which section the symbol goes to. A list whose one section is the list itself (its name empty) has
+      nothing to choose: the symbol goes to that section. */
+  const addMenu: TxMenuItem[] = list.sections.length && !(list.sections.length === 1 && !list.sections[0].name)
+    ? list.sections.map(section => ({ id: section.id, label: t("Add to {section}", { section: section.name || list.name }),
+        onSelect: () => openOverlay(panelId, { kind: "symbol", mode: "watchlist", query: "", watchlistId: list.id, sectionId: section.id }) }))
+    : [{ id: "any", label: t("Add symbol"), onSelect: () => openOverlay(panelId, { kind: "symbol", mode: "watchlist", query: "", watchlistId: list.id }) }];
   const columnMenu: TxMenuItem[] = allColumns.map(column => ({ id: column.id, label: column.label, checked: columns.includes(column.id),
     onSelect: () => setColumns(value => value.includes(column.id) ? value.filter(item => item !== column.id) : allColumns.map(item => item.id).filter(id => id === column.id || value.includes(id))) }));
   const shown = allColumns.filter(column => columns.includes(column.id));
@@ -149,7 +176,7 @@ export function WatchlistPanel({ ctx, panelId }: { ctx: ModuleContext; panelId: 
     <div className="chart-rail-head">
       <TxMenu label={t("Watchlists")} items={menu} trigger={<TxButton variant="quiet" size="sm" className="chart-rail-title">{watchlistDisplayName(list.name)}<TxIcon name="chevron-down" /></TxButton>} />
       <span className="chart-tb-spacer" />
-      <TxIconButton size="sm" icon="plus" label={t("Add symbol")} onClick={() => openOverlay(panelId, { kind: "symbol", mode: "watchlist", query: "", watchlistId: list.id })} />
+      <TxMenu label={t("Add symbol")} align="end" items={addMenu} trigger={<TxIconButton size="sm" icon="plus" label={t("Add symbol")} />} />
       <TxMenu label={t("Columns")} align="end" items={columnMenu} trigger={<TxIconButton size="sm" icon="columns" label={t("Columns")} />} />
     </div>
     {(error || quoteError) && <p className="chart-alert-error chart-rail-note" role="alert">{error ?? quoteError}</p>}
@@ -168,9 +195,13 @@ export function WatchlistPanel({ ctx, panelId }: { ctx: ModuleContext; panelId: 
         </TxButton>
       </div>}
       {list.sections.map(section => <div key={section.id} role="group" aria-label={section.name || list.name}>
-        {section.name && <TxButton variant="row" size="sm" className="chart-watch-section" aria-expanded={!collapsed[section.id]} onClick={() => setCollapsed(value => ({ ...value, [section.id]: !value[section.id] }))}>
-          <TxIcon name={collapsed[section.id] ? "chevron" : "chevron-down"} />{section.name}
-        </TxButton>}
+        {/* A list's one unnamed section is the list itself: its heading would repeat the list's own title. */}
+        {(section.name || list.sections.length > 1) && <div className="tx-row">
+          <TxButton variant="row" size="sm" className="chart-watch-section" aria-expanded={!collapsed[section.id]} onClick={() => setCollapsed(value => ({ ...value, [section.id]: !value[section.id] }))}>
+            <TxIcon name={collapsed[section.id] ? "chevron" : "chevron-down"} />{section.name || list.name}
+          </TxButton>
+          <TxMenu label={t("Section")} align="end" items={sectionMenu(section)} trigger={<TxIconButton size="sm" icon="more" label={t("Section")} />} />
+        </div>}
         {!collapsed[section.id] && section.members.map(({ instrument }) => <Row key={instrument.instrumentId} instrument={instrument} row={quotes[instrument.instrumentId]} columns={columns}
           current={instrument.instrumentId === current?.instrumentId}
           onPick={() => { setPicked(instrument.instrumentId); switchSymbol(ctx, panelId, instrument.instrumentId); }}
