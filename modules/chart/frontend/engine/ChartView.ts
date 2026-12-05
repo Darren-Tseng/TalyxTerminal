@@ -544,8 +544,8 @@ export class ChartView implements DrawingSurface {
   visibleBars(): { from: number; to: number; following: boolean; rightMargin: number } | null { return this.nav.visibleBars(); }
   showTimes(from: number, to: number): void { this.nav.showTimes(from, to); }
   syncDateRange(from: number, to: number): void { this.nav.syncDateRange(from, to); }
-  centerOn(time: number): void { this.nav.centerOn(time); }
-  syncCenterOn(time: number): void { this.nav.syncCenterOn(time); }
+  centerOn(time: number): boolean { return this.nav.centerOn(time); }
+  syncCenterOn(time: number): boolean { return this.nav.syncCenterOn(time); }
   /** Chart settings › Wheel zoom sensitivity: how fast the wheel zooms (1 is the standard speed). */
   setWheelZoom(value: number): void { this.nav.setWheelZoom(value); }
   setAlertLines(lines: AlertLine[]): void { this.overlays.setAlertLines(lines); this.alertDrag.linesChanged(); }

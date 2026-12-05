@@ -246,8 +246,10 @@ export function flushFeedBatch(host: FeedFlushHost, pending: PendingFeedBatch, d
     const center = keepCenter ? host.keepCenterAt ?? visibleCenterTime(host.view) : null;
     host.view.setFormat(host.format());
     host.view.setBars(feed.bars, feed.boxSize);
-    if (center !== null) host.view.centerOn(center);
-    else if (seriesChanged || brickChanged) { host.view.resetView(); setAutoScale(host.chartId, true); }
+    // centring clamps to the oldest bar the new window holds (a time it does not reach); only a window with nothing to
+    // show leaves the newest bars for the fallback below.
+    const centered = center !== null && host.view.centerOn(center);
+    if (!centered && (seriesChanged || brickChanged)) { host.view.resetView(); setAutoScale(host.chartId, true); }
     if (hasBars) {
       host.barsSeries = host.document?.series.seriesId ?? "";
       host.barsTimeframe = host.document?.series.timeframe ?? "";

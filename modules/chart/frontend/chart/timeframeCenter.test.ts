@@ -60,7 +60,7 @@ function seedChart(chartId: string): ChartFeed {
 
 function fakeView(range: { from: number; to: number } | null = { from: 2, to: 10 }) {
   const view = {
-    setFormat: vi.fn(), setBars: vi.fn(), resetView: vi.fn(), centerOn: vi.fn(),
+    setFormat: vi.fn(), setBars: vi.fn(), resetView: vi.fn(), centerOn: vi.fn(() => true),
     visibleRange: () => range,
     timeMap: { toTime: (logical: number) => 1_000 * logical },
   };
@@ -188,6 +188,18 @@ describe("flushFeedBatch keeps the visible centre on a timeframe change", () => 
     expect(view.resetView).not.toHaveBeenCalled();
     expect(state.barsTimeframe).toBe("5m");
     expect(state.keepCenterAt).toBeNull();
+  });
+
+  it("resets to the newest bar when the new window has no bar to centre on", () => {
+    const chartId = "chart-keep-nobar";
+    seedChart(chartId);
+    const view = fakeView();
+    vi.mocked(view.centerOn).mockReturnValue(false);
+    const document = documentWith({ timeframe: "5m", seriesId: "series-5m", display: { keepCenterOnTimeframe: true } });
+    const { host } = hostFor({ chartId, view, document, barsSeries: "series-1m", barsTimeframe: "1m" });
+    flushReplace(host, document);
+    expect(view.centerOn).toHaveBeenCalledWith(6_000);
+    expect(view.resetView).toHaveBeenCalledTimes(1);
   });
 
   it("resets to the newest bar when the setting is off", () => {

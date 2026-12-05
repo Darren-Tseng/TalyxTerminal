@@ -17,6 +17,14 @@ import {
   type WheelRangeState,
 } from "./chartViewScale";
 
+/** The logical range centred on `at` that keeps `range`'s width, moved right when it would start before the first
+    loaded bar: a centre time the window does not reach (a daily window's middle on a minute chart) then shows the oldest
+    bars it has. Handing the engine a range left of the data would clamp it to a nearly empty screen instead. */
+export function centeredRange(at: number, range: { from: number; to: number }): { from: number; to: number } {
+  const half = (range.to - range.from) / 2, from = at - half;
+  return from < 0 ? { from: 0, to: 2 * half } : { from, to: at + half };
+}
+
 export interface CrosshairAt {
   index: number | null;
   time: number | null;
@@ -436,24 +444,26 @@ export class ChartNavigationController {
     this.host.chart.timeScale().setVisibleLogicalRange({ from: start, to: end });
   }
 
-  /** Puts a time in the middle of the view, keeping how many bars are shown. */
-  centerOn(time: number): void {
+  /** Puts a time in the middle of the view, keeping how many bars are shown; false when the chart has no bar to put it
+      on (no bars yet, or a time past the calendar's future bars). A time before the loaded window shows the oldest bars. */
+  centerOn(time: number): boolean {
     const at = this.host.getTimeMap().toLogical(time), range = this.host.chart.timeScale().getVisibleLogicalRange();
-    if (at === null || !range) return;
-    const half = (range.to - range.from) / 2;
+    if (at === null || !range) return false;
     this.resetPendingWheel();
     this.markUserDriven();
-    this.host.chart.timeScale().setVisibleLogicalRange({ from: at - half, to: at + half });
+    this.host.chart.timeScale().setVisibleLogicalRange(centeredRange(at, range));
+    return true;
   }
 
   /** Sync time center across multi-chart panes without echoing back to other charts. */
-  syncCenterOn(time: number): void {
+  syncCenterOn(time: number): boolean {
     const at = this.host.getTimeMap().toLogical(time), range = this.host.chart.timeScale().getVisibleLogicalRange();
-    if (at === null || !range) return;
-    const half = (range.to - range.from) / 2;
+    if (at === null || !range) return false;
+    const target = centeredRange(at, range);
     this.resetPendingWheel();
     this.suppressRangeSync();
-    if (Math.abs((range.from + range.to) / 2 - at) < 1e-4) return;
-    this.host.chart.timeScale().setVisibleLogicalRange({ from: at - half, to: at + half });
+    if (Math.abs((range.from + range.to) / 2 - (target.from + target.to) / 2) < 1e-4) return true;
+    this.host.chart.timeScale().setVisibleLogicalRange(target);
+    return true;
   }
 }
