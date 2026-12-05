@@ -1003,5 +1003,21 @@
   "Center": "居中",
   "Right": "靠右",
   " · Cost {cost}": " · 成本 {cost}",
-  "Keep the visible centre when the timeframe changes": "切换周期时保留可见中心"
+  "Keep the visible centre when the timeframe changes": "切换周期时保留可见中心",
+  "Volume Profile": "成交量分布",
+  "Line brush": "直线画笔",
+  "Histogram opacity": "柱状图不透明度",
+  "Up volume": "上涨成交量",
+  "Down volume": "下跌成交量",
+  "POC color": "控制点颜色",
+  "POC {price} · Value area {low} to {high}": "控制点 {price} · 价值区 {low} 至 {high}",
+  "Section name": "分区名称",
+  "Rename section…": "重命名分区…",
+  "Delete section": "删除分区",
+  "A list needs at least one section": "列表至少需要一个分区",
+  "Add section…": "新增分区…",
+  "Add to {section}": "添加到 {section}",
+  "Section": "分区",
+  "Up volume color": "上涨成交量颜色",
+  "Down volume color": "下跌成交量颜色"
 }
