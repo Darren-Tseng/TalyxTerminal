@@ -7,9 +7,9 @@ import { translator } from "../i18n";
 import {
   Component, cloneElement, createContext, forwardRef, Fragment, isValidElement, useContext, useEffect, useId,
   useMemo, useRef, useState,
-  type ButtonHTMLAttributes, type HTMLAttributes, type InputHTMLAttributes, type ReactElement, type ReactNode,
-  type SelectHTMLAttributes, type TableHTMLAttributes, type TdHTMLAttributes, type ThHTMLAttributes,
-  type KeyboardEvent, type TextareaHTMLAttributes, type CSSProperties,
+  type ButtonHTMLAttributes, type FocusEventHandler, type HTMLAttributes, type InputHTMLAttributes, type KeyboardEvent,
+  type KeyboardEventHandler, type PointerEventHandler, type ReactElement, type ReactNode, type SelectHTMLAttributes,
+  type TableHTMLAttributes, type TdHTMLAttributes, type ThHTMLAttributes, type TextareaHTMLAttributes, type CSSProperties,
 } from "react";
 import { createPortal } from "react-dom";
 import * as CheckboxPrimitive from "@radix-ui/react-checkbox";
@@ -107,6 +107,49 @@ export const TxSelect = forwardRef<HTMLSelectElement, SelectHTMLAttributes<HTMLS
   { className, children, ...rest }, ref,
 ) {
   return <select ref={ref} className={join("tx-select", className)} {...rest}>{children}</select>;
+});
+
+export interface TxSliderProps {
+  value: number;
+  min: number;
+  max: number;
+  /** One arrow-key press, or one step of pointer travel; 1 when omitted. */
+  step?: number;
+  onValueChange(value: number): void;
+  disabled?: boolean;
+  "aria-label": string;
+  /** Shown after the number and read out with it, such as `%`. */
+  suffix?: string;
+  /** The pointer let go, a key was released or the field lost focus: a caller that throttles its commits sends the last
+      value here instead of waiting for its timer. */
+  onPointerUp?: PointerEventHandler<HTMLInputElement>;
+  onPointerCancel?: PointerEventHandler<HTMLInputElement>;
+  onKeyUp?: KeyboardEventHandler<HTMLInputElement>;
+  onBlur?: FocusEventHandler<HTMLInputElement>;
+  className?: string;
+  id?: string;
+}
+
+/** A bounded number on a rail, its value at the end. A native range input, so the arrow keys, Home and End and the
+    slider semantics of assistive technology all come for free. It does not debounce: a caller whose value is expensive
+    to send decides when a dragged value goes out. */
+export const TxSlider = forwardRef<HTMLInputElement, TxSliderProps>(function TxSlider(
+  { value, min, max, step = 1, onValueChange, disabled, "aria-label": label, suffix,
+    onPointerUp, onPointerCancel, onKeyUp, onBlur, className, id }, ref,
+) {
+  const span = max - min;
+  const fill = span > 0 ? Math.max(0, Math.min(100, ((value - min) / span) * 100)) : 0;
+  const shown = Math.round(value * 100) / 100;
+  const text = `${shown}${suffix ?? ""}`;
+  return <span className={join("tx-slider", className)} data-disabled={disabled ? "" : undefined}
+    style={{ "--tx-slider-fill": `${fill}%` } as CSSProperties}>
+    <input ref={ref} id={id} className="tx-slider-input" type="range" min={min} max={max} step={step} value={value}
+      aria-label={label} aria-valuetext={text} disabled={disabled}
+      onPointerUp={onPointerUp} onPointerCancel={onPointerCancel} onKeyUp={onKeyUp} onBlur={onBlur}
+      onChange={event => onValueChange(Number(event.target.value))} />
+    {/* The input reads its value out itself; this is the visible copy. */}
+    <output className="tx-num tx-slider-value" aria-hidden="true">{text}</output>
+  </span>;
 });
 
 export interface TxColorInputProps {

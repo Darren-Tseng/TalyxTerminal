@@ -1,7 +1,7 @@
 /* The home window and workspace frame look (Home, Workspaces, Community, the bar). Injected as a <style> by
    ExperienceShellStyles so it keeps its place after the component library in the cascade. Button and input
    inheritance sits in :where() so it never outranks a module's own type and colour rules. */
-#talyx-layout-manager-candidate { width:100%;color:var(--tx-text);background:transparent;font-family:var(--tx-font);font-size:14px;line-height:1.45;-webkit-font-smoothing:antialiased }
+#talyx-layout-manager-candidate { width:100%;color:var(--tx-text);background:transparent;font-family:var(--tx-font);font-size:14px;line-height:1.45;-webkit-font-smoothing:auto }
 #talyx-layout-manager-candidate *,#talyx-layout-manager-candidate *:before,#talyx-layout-manager-candidate *:after { box-sizing:border-box }
 :where(#talyx-layout-manager-candidate) button,:where(#talyx-layout-manager-candidate) input { font:inherit }
 :where(#talyx-layout-manager-candidate) button { color:inherit }

@@ -25,7 +25,8 @@ const baseCss = `
   font-weight: var(--tx-weight);
   line-height: var(--tx-leading);
   letter-spacing: var(--tx-tracking);
-  -webkit-font-smoothing: antialiased;
+  /* Windows renders ClearType better with subpixel antialiasing; this keeps text as the system draws it. */
+  -webkit-font-smoothing: auto;
 }
 [data-tx-density] { font-size: var(--tx-size); line-height: var(--tx-leading); }
 .tx-root,.tx-root *,.tx-root *::before,.tx-root *::after { box-sizing: border-box; }
@@ -177,6 +178,36 @@ const baseCss = `
   background-repeat: no-repeat;
 }
 .tx-select option, .tx-select optgroup { color: var(--tx-text); background: var(--tx-raised); }
+/* A bounded number on a rail (TxSlider): the rail is 4px, the thumb a round 14px ringed in ember that grows under the
+   pointer. The input itself is control height so the whole row can be grabbed. The fill width comes from
+   --tx-slider-fill, set by TxSlider from value. */
+.tx-slider { display: flex; align-items: center; gap: var(--tx-space-2); min-width: 0; }
+.tx-slider-input {
+  appearance: none; -webkit-appearance: none; flex: 1 1 auto; min-width: 0; width: 100%;
+  height: var(--tx-control); margin: 0; padding: 0; background: transparent; cursor: pointer;
+}
+.tx-slider-input::-webkit-slider-runnable-track {
+  height: 4px; border-radius: var(--tx-radius-pill);
+  background: linear-gradient(90deg, var(--tx-ember) 0%, var(--tx-ember) var(--tx-slider-fill, 0%), var(--tx-line-2) var(--tx-slider-fill, 0%), var(--tx-line-2) 100%);
+}
+.tx-slider-input::-webkit-slider-thumb {
+  appearance: none; -webkit-appearance: none; box-sizing: border-box; width: 16px; height: 16px; margin-top: -6px;
+  border-radius: 50%; background: var(--tx-raised); border: var(--tx-stroke) solid var(--tx-ember);
+}
+.tx-slider-input:hover::-webkit-slider-thumb { transform: scale(1.1); }
+.tx-slider-input:active::-webkit-slider-thumb { transform: scale(1.1); background: var(--tx-ember); }
+.tx-slider-input:focus-visible { outline: var(--tx-space-half) solid var(--tx-ember); outline-offset: 2px; border-radius: var(--tx-radius-pill); }
+/* Firefox draws the rail and the filled part separately. */
+.tx-slider-input::-moz-range-track { height: 4px; border-radius: var(--tx-radius-pill); background: var(--tx-line-2); }
+.tx-slider-input::-moz-range-progress { height: 4px; border-radius: var(--tx-radius-pill); background: var(--tx-ember); }
+.tx-slider-input::-moz-range-thumb { box-sizing: border-box; width: 16px; height: 16px; border-radius: 50%; background: var(--tx-raised); border: var(--tx-stroke) solid var(--tx-ember); }
+.tx-slider-value { flex: none; min-width: calc(var(--tx-control) + var(--tx-space-2)); text-align: right; font-size: var(--tx-size-sm); color: var(--tx-text-2); }
+/* Off, the rail and thumb lose their fill colour so the control reads as unavailable. */
+.tx-slider[data-disabled] { opacity: .45; }
+.tx-slider[data-disabled] .tx-slider-input { cursor: default; }
+.tx-slider[data-disabled] .tx-slider-input::-webkit-slider-runnable-track { background: var(--tx-line-2); }
+.tx-slider[data-disabled] .tx-slider-input::-webkit-slider-thumb { background: var(--tx-text-4); border-color: var(--tx-line-3); }
+.tx-slider[data-disabled] .tx-slider-input::-moz-range-progress { background: var(--tx-line-2); }
 .tx-hint { font-size: var(--tx-size-xs); color: var(--tx-text-3); }
 .tx-error { font-size: var(--tx-size-xs); color: var(--tx-ember-text); }
 .tx-affix { position: relative; display: flex; align-items: center; min-width: 0; }
