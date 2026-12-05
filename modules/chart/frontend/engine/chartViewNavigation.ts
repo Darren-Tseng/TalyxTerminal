@@ -5,8 +5,10 @@ import { upperBound, type TimeMap } from "./timeMap";
 import type { ChartType, MainSeries } from "./mainSeries";
 import {
   DEFAULT_BAR_SPACING,
+  DEFAULT_WHEEL_ZOOM,
   FOOTPRINT_MIN_INITIAL_SPACING,
   RIGHT_MARGIN,
+  clampWheelZoom,
   computeAnchoredRange,
   computeWheelRange,
   footprintInitialSpacing,
@@ -93,6 +95,8 @@ export class ChartNavigationController {
   private pendingWheelRange: WheelRangeState | null = null;
   private wheelFrame = 0;
   private preFootprintSpacing: number | null = null;
+  /** The wheel's zoom speed against the standard one (Chart's setting wheelZoomSensitivity); only the wheel reads it. */
+  private wheelZoom = DEFAULT_WHEEL_ZOOM;
 
   constructor(private readonly host: NavigationHost) {
     const { chart, element } = host;
@@ -116,6 +120,9 @@ export class ChartNavigationController {
     chart.unsubscribeCrosshairMove(this.crosshair);
     chart.timeScale().unsubscribeVisibleLogicalRangeChange(this.range);
   }
+
+  /** Chart settings › Wheel zoom sensitivity (0.1 to 3.0; 1 is the standard speed). */
+  setWheelZoom(value: number | undefined): void { this.wheelZoom = clampWheelZoom(value); }
 
   resetPendingWheel(): void {
     this.pendingWheelRange = null;
@@ -329,6 +336,7 @@ export class ChartNavigationController {
     const next = computeWheelRange({
       range: baseRange, spacing: baseSpacing, width: effectiveWidth,
       appliedBars: this.host.getApplied(), deltaX: event.deltaX, deltaY: event.deltaY, deltaMode: event.deltaMode,
+      sensitivity: this.wheelZoom,
     });
     if (Math.abs(next.from - baseRange.from) < 1e-7 && Math.abs(next.to - baseRange.to) < 1e-7) return;
     this.pendingWheelRange = next;

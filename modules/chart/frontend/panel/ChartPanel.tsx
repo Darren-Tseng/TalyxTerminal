@@ -5,6 +5,8 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react"
 import type { ModuleContext } from "@talyx/sdk";
 import { chartEntry, openOverlay, setLayout, setUi, store, undo, useStore, chartAction } from "../store";
 import { ChartCell } from "../chart/ChartCell";
+import { FavoriteTools } from "../chart/FavoriteTools";
+import { watchWheelZoom } from "../chart/wheelZoomSetting";
 import type { ChartBinding, BindingEvents } from "../chart/binding";
 import { arrangement } from "../chart/layouts";
 import { useInstrumentCapabilities } from "../chart/capabilities";
@@ -68,6 +70,8 @@ export function ChartPanel({ ctx, panelId }: { ctx: ModuleContext; panelId: stri
   useEffect(() => {
     if (domOpen && domUnsupported) setUi(panelId, { dom: false });
   }, [panelId, domOpen, domUnsupported]);
+  // Chart's setting for the mouse wheel's speed: every chart of the panel follows it (Settings → Chart).
+  useEffect(() => watchWheelZoom(ctx, value => { for (const binding of bindings.values()) binding.setWheelZoom(value); }), [ctx]);
   // The current view: the active chart's symbol, timeframe and visible range; refreshed before Agent reads it.
   useEffect(() => {
     if (!document) return;
@@ -137,6 +141,7 @@ export function ChartPanel({ ctx, panelId }: { ctx: ModuleContext; panelId: stri
             </div>
             {domOpen && !domUnsupported && <DomPanel ctx={ctx} panelId={panelId} chartId={layout.active} />}
           </div>
+          <FavoriteTools panelId={panelId} />
           <BottomBar ctx={ctx} panelId={panelId} chartId={layout.active} view={() => bindings.get(current.current.active)?.view ?? null} />
           <BottomPanel ctx={ctx} panelId={panelId} />
         </div>

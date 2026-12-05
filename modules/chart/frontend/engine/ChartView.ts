@@ -36,6 +36,8 @@ import {
   type ScaleSide,
 } from "./chartViewScale";
 import { ChartOverlayManager, type AlertLook } from "./chartViewOverlays";
+import { ALERT_GRAB, AlertLineDrag } from "./alertLineDrag";
+import type { AlertLine } from "./alertLines";
 import { ChartNavigationController, observeSize, unobserveSize, type CrosshairAt } from "./chartViewNavigation";
 
 export {
@@ -81,6 +83,10 @@ export class ChartView implements DrawingSurface {
   private readonly priceScale: ChartScaleController;
   private readonly overlays: ChartOverlayManager;
   private readonly nav: ChartNavigationController;
+  /** Alert lines can be dragged; a drawing tool being armed takes the pointer instead. */
+  private readonly alertDrag: AlertLineDrag;
+  /** The chart pans with the pointer; off while an alert line is dragged. */
+  private chartPanning = true;
   /** Every label on the price scales; the main series' labels are its last price with the countdown, and the alert lines. */
   readonly labels: PriceLabels;
   /** The side of the price scale the main series and the price pane's indicators are on. */
@@ -115,6 +121,7 @@ export class ChartView implements DrawingSurface {
     );
     this.main = createMainSeries(this.chart, this.type, colors, options.format, this.side);
     this.overlays = new ChartOverlayManager(this.overlayHost(), colors);
+    this.alertDrag = new AlertLineDrag(this.alertDragHost(), options.alertEditing !== false);
     this.labels = this.overlays.labels;
     this.main.applyOptions({ autoscaleInfoProvider: this.priceScale.mainAutoscale });
     // On a scale of its own: a price scale formats its labels with its first series, and this one must never be that.
@@ -141,6 +148,33 @@ export class ChartView implements DrawingSurface {
     };
   }
 
+  private alertDragHost() {
+    return {
+      element: this.element,
+      paneAt: (clientX: number, clientY: number) => { const hit = this.paneAt(clientX, clientY); return hit ? { pane: hit.pane, y: hit.y } : null; },
+      localY: (clientX: number, clientY: number) => this.local(this.pricePane, clientX, clientY).y,
+      pricePane: () => this.pricePane,
+      yToPrice: (y: number) => this.main.coordinateToPrice(y),
+      priceToY: (price: number) => this.main.priceToCoordinate(price),
+      lineAt: (y: number) => this.overlays.alertLineNear(y, ALERT_GRAB),
+      hasLine: (key: string) => this.overlays.hasAlertLine(key),
+      preview: (key: string, price: number) => this.overlays.previewAlertPrice(key, price),
+      precision: () => this.options.format.precision,
+      setPanning: (on: boolean) => this.setChartPanning(on),
+      onMoved: (alertId: string, price: number) => this.options.onAlertMoved?.(alertId, price),
+    };
+  }
+
+  /** The engine pans from a press on the canvas; while an alert line is dragged it must not (the price scale's drags
+      neither). */
+  private setChartPanning(on: boolean): void {
+    if (on === this.chartPanning) return;
+    this.chartPanning = on;
+    this.chart.applyOptions(on
+      ? { handleScroll: { pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: true }, handleScale: { axisPressedMouseMove: true } }
+      : { handleScroll: { pressedMouseMove: false, horzTouchDrag: false, vertTouchDrag: false }, handleScale: { axisPressedMouseMove: false } });
+  }
+
   private navigationHost(element: HTMLElement) {
     return {
       element, chart: this.chart, getMain: () => this.main, getBars: () => this.bars,
@@ -150,6 +184,7 @@ export class ChartView implements DrawingSurface {
   }
 
   dispose(): void {
+    this.alertDrag.dispose();
     this.nav.dispose();
     this.paneLayout.dispose();
     cancelAnimationFrame(this.frame);
@@ -511,7 +546,13 @@ export class ChartView implements DrawingSurface {
   syncDateRange(from: number, to: number): void { this.nav.syncDateRange(from, to); }
   centerOn(time: number): void { this.nav.centerOn(time); }
   syncCenterOn(time: number): void { this.nav.syncCenterOn(time); }
-  setAlertLines(prices: number[]): void { this.overlays.setAlertLines(prices); }
+  /** Chart settings › Wheel zoom sensitivity: how fast the wheel zooms (1 is the standard speed). */
+  setWheelZoom(value: number): void { this.nav.setWheelZoom(value); }
+  setAlertLines(lines: AlertLine[]): void { this.overlays.setAlertLines(lines); this.alertDrag.linesChanged(); }
+  /** Whether the pointer may drag alert lines: off while a drawing tool is armed and owns the pointer (binding.ts). */
+  setAlertEditing(enabled: boolean): void { this.alertDrag.setEditing(enabled); }
+  /** Where each alert line is in the price pane (its y), for the settings button beside its price label. */
+  alertLinePositions(): { key: string; alertId: string; y: number | null }[] { return this.overlays.alertLinePositions(); }
   setAlertLook(look: AlertLook): void { this.overlays.setAlertLook(look); }
   setLastPrice(label: boolean, line: boolean): void { this.overlays.setLastPrice(label, line); }
   setWatermark(text: string | null): void { this.overlays.setWatermark(text); }

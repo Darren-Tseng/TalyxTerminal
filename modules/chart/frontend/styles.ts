@@ -21,6 +21,8 @@ export const chartStyles = `
 .chart-topbar-wrap { height: 38px; border-bottom: var(--tx-hairline) solid var(--tx-line); }
 .chart-bottombar-wrap { height: 32px; border-top: var(--tx-hairline) solid var(--tx-line); }
 .chart-topbar, .chart-bottombar { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: var(--tx-space-half); height: 100%; padding: 0 var(--tx-space-1-half); overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scroll-behavior: smooth; }
+/* The bars around the chart read at body size: 12px labels with tight tracking look cramped among 13px ones. */
+.chart-topbar :is(.tx-btn, .tx-seg button, .tx-select), .chart-bottombar :is(.tx-btn, .tx-seg button, .tx-select) { font-size: 13px; letter-spacing: 0; }
 .chart-topbar > :not(.chart-tb-spacer), .chart-bottombar > :not(.chart-tb-spacer) { flex: none; }
 .chart-bar-scroll { position: absolute; top: 0; bottom: 0; z-index: 2; display: flex; align-items: center; background: var(--tx-panel); }
 .chart-bar-scroll-left { left: 0; padding: 0 var(--tx-space-half); border-right: var(--tx-hairline) solid var(--tx-line); }
@@ -33,7 +35,7 @@ export const chartStyles = `
 
 .chart-body { flex: 1 1 auto; display: flex; min-height: 0; min-width: 0; overflow: hidden; }
 .chart-body > .tx-split { flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; }
-.chart-main { flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; overflow: hidden; }
+.chart-main { position: relative; flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; overflow: hidden; }
 .chart-main-row { flex: 1 1 auto; display: flex; min-width: 0; min-height: 0; overflow: hidden; }
 
 .chart-bottom { flex: none; display: flex; flex-direction: column; min-height: 0; position: relative; border-top: var(--tx-hairline) solid var(--tx-line); }
@@ -109,6 +111,20 @@ export const chartStyles = `
 .chart-dt-menu-title, .chart-layouts-title { padding: var(--tx-space-1) var(--tx-space-2); font-size: var(--tx-size-xs); color: var(--tx-text-3); }
 .chart-dt-menu .tx-btn { display: flex; align-items: center; gap: var(--tx-space-2); }
 .chart-dt-menu kbd { margin-left: auto; }
+.chart-dt-row { display: flex; align-items: center; }
+.chart-dt-row > .tx-btn { flex: 1 1 auto; }
+.chart-dt-row > .tx-icon-btn { visibility: hidden; }
+.chart-dt-row:hover > .tx-icon-btn, .chart-dt-row > .tx-icon-btn[data-tone="active"] { visibility: visible; }
+
+/* The floating favorite-tools bar over the chart: dragged by its handle, reordered by dragging a tool sideways. */
+.chart-favtools { position: absolute; z-index: 3; display: flex; align-items: center; gap: 2px; padding: 2px; border-radius: var(--tx-radius-menu); user-select: none; }
+.chart-favtools[data-dragging] { cursor: grabbing; }
+.chart-ft-handle { flex: none; display: flex; align-items: center; justify-content: center; width: 10px; height: 22px; overflow: hidden; cursor: grab; color: var(--tx-text-3); font-size: var(--tx-size-xs); line-height: 1; touch-action: none; }
+.chart-ft-handle:active { cursor: grabbing; }
+.chart-ft-tools { display: flex; align-items: center; gap: 1px; }
+.chart-ft-slot { display: flex; touch-action: none; }
+.chart-ft-slot[data-dragging] { opacity: .55; border-radius: var(--tx-radius-xs); box-shadow: inset 0 0 0 var(--tx-hairline) var(--tx-ember); }
+.chart-ft-close { margin-left: 1px; }
 
 .chart-starlist { display: flex; flex-direction: column; min-width: 220px; max-height: 70vh; overflow: auto; padding: var(--tx-space-1) 0; }
 .chart-starlist-group + .chart-starlist-group { border-top: var(--tx-hairline) solid var(--tx-line); margin-top: var(--tx-space-1); padding-top: var(--tx-space-1); }

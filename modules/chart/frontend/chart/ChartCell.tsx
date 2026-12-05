@@ -11,6 +11,7 @@ import { Legend } from "./Legend";
 import { DrawingBar } from "./DrawingBar";
 import { ReplayBar, ReplayPicker } from "./Replay";
 import { PricePlus } from "./PricePlus";
+import { AlertLineActions } from "./AlertLineActions";
 import { EventMarkCard } from "./EventMarks";
 
 export interface CellProps {
@@ -156,6 +157,7 @@ export function ChartCell({ ctx, panelId, chartId, active, showActiveBorder, onA
     {ui.replayPick === chartId && <ReplayPicker ctx={ctx} panelId={panelId} chartId={chartId} binding={() => binding.current} />}
     <ReplayBar ctx={ctx} panelId={panelId} chartId={chartId} />
     <PricePlus panelId={panelId} chartId={chartId} binding={() => binding.current} paneTop={mainRect?.top ?? 0} />
+    <AlertLineActions panelId={panelId} chartId={chartId} binding={() => binding.current} pane={mainRect} />
     {shownEvent && mainRect && <EventMarkCard ctx={ctx} hit={shownEvent} pinned={Boolean(pinnedEvent)}
       paneWidth={canvas.current?.clientWidth ?? 600} paneTop={mainRect.top} paneHeight={mainRect.height}
       timeZone={shownZone(entry)}

@@ -4,28 +4,36 @@ import { t } from "../i18n";
    live in the chart's display (the backend stores it and never reads it); a chart template keeps them under a name. */
 import { useRef, useState } from "react";
 import { TxButton, TxCheckbox, TxColorInput, TxDialog, TxField, TxSelect, type ModuleContext } from "@talyx/sdk";
-import { commit, openOverlay, useStore } from "../store";
+import { commit, openOverlay, setUi, useStore, type PanelUi } from "../store";
+import { DocumentInput } from "./DocumentField";
+import { clampMagnetRange, MAX_MAGNET_RANGE } from "../drawings/magnet";
 import { TemplateMenu } from "./TemplateMenu";
 import { chartColors, chartColorsWith } from "../engine/theme";
 import { isMacroEventsEnabled } from "../engine/eventMarksPrimitive";
 import type { Appearance, Display } from "../wire";
 import { ZONES } from "./BottomBar";
 
-type Page = "symbol" | "status" | "scales" | "canvas" | "events" | "alerts";
+type Page = "symbol" | "status" | "scales" | "magnet" | "canvas" | "events" | "alerts";
 const PAGES: { id: Page; label: string }[] = [
   { id: "symbol", label: t("Symbol") }, { id: "status", label: t("Status line") }, { id: "scales", label: t("Scales and lines") },
-  { id: "canvas", label: t("Canvas") }, { id: "events", label: t("Events") }, { id: "alerts", label: t("Alerts") },
+  { id: "magnet", label: t("Magnet") }, { id: "canvas", label: t("Canvas") }, { id: "events", label: t("Events") },
+  { id: "alerts", label: t("Alerts") },
 ];
+/** A typed magnet range: an empty field is ignored, anything else is kept within 0–500 px (never NaN). */
+function typedMagnetRange(text: string): number | null {
+  return text.trim() === "" ? null : clampMagnetRange(Number(text));
+}
 /** What a chart template keeps: the look, not the time zone. */
 const TEMPLATE_KEYS = ["appearance", "precision", "scales", "statusLine", "alertLine", "footprint", "events"] as const;
 
 export function ChartSettings({ ctx, panelId, chartId }: { ctx: ModuleContext; panelId: string; chartId: string }) {
   const document = useStore(state => state.charts[chartId]?.chart?.document);
+  const ui = useStore(state => state.ui[panelId]);
   const display = document?.display;
   const original = useRef(display);
   const [page, setPage] = useState<Page>("symbol");
   const close = () => openOverlay(panelId, null);
-  if (!display || !document) return null;
+  if (!display || !document || !ui) return null;
   const update = (patch: Partial<Display>) => void commit(ctx, chartId, [{ type: "display.update", patch }]);
   const setAnchor = (adjustmentAnchor: "latest" | "earliest") => void commit(ctx, chartId, [{ type: "selection.set", adjustmentAnchor }]);
   const cancel = () => {
@@ -54,6 +62,7 @@ export function ChartSettings({ ctx, panelId, chartId }: { ctx: ModuleContext; p
           ["lastPriceLabel", t("Symbol last price label")], ["lastPriceLine", t("Symbol last price line")], ["countdown", t("Countdown to bar close")],
           ["indicatorLabels", t("Indicator last value labels")],
         ]} />}
+        {page === "magnet" && <MagnetPage ui={ui} panelId={panelId} />}
         {page === "canvas" && <CanvasPage display={display} update={update} />}
         {page === "events" && <EventsPage events={display.events} assetClass={document.instrument.assetClass} onChange={events => update({ events })} />}
         {page === "alerts" && <AlertsPage display={display} update={update} />}
@@ -124,6 +133,25 @@ function SymbolPage({ display, update, series, onAnchor }: {
         <option value="earliest">{t("Earliest (back-adjusted)")}</option>
       </TxSelect>
     </TxField>}
+  </>;
+}
+
+/** Chart settings › Magnet: how near a bar's open, high, low or close (in pixels) a drawing point snaps for the weak
+    and the strong magnet. The settings live with the drawing tool's state, so they take effect at once; strong is kept at
+    least as far as weak. */
+function MagnetPage({ ui, panelId }: { ui: PanelUi; panelId: string }) {
+  const setRanges = (weakRange: number, strongRange: number) => setUi(panelId, { weakRange, strongRange });
+  return <>
+    <TxField label={t("Weak magnet range")} layout="inline">
+      <DocumentInput numeric type="number" aria-label={t("Weak magnet range")} min={0} max={MAX_MAGNET_RANGE} step={1} suffix={t("px")}
+        value={String(ui.weakRange)}
+        onValue={text => { const weak = typedMagnetRange(text); if (weak !== null) setRanges(weak, Math.max(ui.strongRange, weak)); }} />
+    </TxField>
+    <TxField label={t("Strong magnet range")} layout="inline">
+      <DocumentInput numeric type="number" aria-label={t("Strong magnet range")} min={0} max={MAX_MAGNET_RANGE} step={1} suffix={t("px")}
+        value={String(ui.strongRange)}
+        onValue={text => { const strong = typedMagnetRange(text); if (strong !== null) setRanges(ui.weakRange, Math.max(ui.weakRange, strong)); }} />
+    </TxField>
   </>;
 }
 

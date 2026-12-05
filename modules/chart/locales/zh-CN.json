@@ -984,5 +984,16 @@
   "Price basis": "价格基准",
   "Search symbol": "切换标的",
   "Unable to load chart data": "无法加载图表数据",
-  "{value}% YoY": "同比 {value}%"
+  "{value}% YoY": "同比 {value}%",
+  "Favorite tools": "收藏工具",
+  "Hide favorite tools": "隐藏收藏工具",
+  "Show favorite tools": "显示收藏工具",
+  "Drag to move": "拖动移动",
+  "Drag to reorder": "拖动排序",
+  "Weak magnet range": "弱磁吸范围",
+  "Strong magnet range": "强磁吸范围",
+  "Edit alert on {symbol} at {price}": "编辑 {symbol} 在 {price} 的警报",
+  "Delete alert?": "删除警报？",
+  "Wheel zoom sensitivity": "滚轮缩放灵敏度",
+  "How fast the mouse wheel zooms the chart: 1 is the standard speed, lower is slower. Values are kept between 0.1 and 3.0.": "鼠标滚轮缩放图表的速度：1 为标准速度，数值越小越慢。取值范围 0.1–3.0。"
 }

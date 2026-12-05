@@ -14,6 +14,7 @@ import { DrawingLayer } from "./drawingLayer";
 import { countdownText } from "./countdown";
 import { PriceLabels, lastValueLabel, type PriceLabel, type SeriesLabels } from "./priceLabels";
 import { MEASURED_SCALE, type ScaleSide } from "./chartViewScale";
+import type { AlertLine } from "./alertLines";
 import type { GeometryBar } from "../drawings/types";
 
 export interface AlertLook { color?: string; width?: number; style?: "solid" | "dashed" | "dotted" }
@@ -46,7 +47,8 @@ export class ChartOverlayManager {
   private watermarkText: string | null = null;
   private lastPrice = { label: true, line: true };
   private alertLook: AlertLook = {};
-  private alertPrices: number[] = [];
+  /** The alert lines drawn: one per answered price, with the alert each belongs to. */
+  private alertData: AlertLine[] = [];
   private alertLines: IPriceLine[] = [];
 
   constructor(private readonly host: OverlayManagerHost, colors: ChartColors) {
@@ -79,7 +81,7 @@ export class ChartOverlayManager {
   afterReplaceMain(): void {
     // Price lines went with the old series.
     this.alertLines = [];
-    this.setAlertLines(this.alertPrices);
+    this.setAlertLines(this.alertData);
     this.attachDrawingLayers();
     const main = this.host.getMain();
     for (const primitive of this.mainPrimitives) main.attachPrimitive(primitive);
@@ -166,26 +168,57 @@ export class ChartOverlayManager {
   }
 
   /** The prices active alerts on this symbol watch (TradingView draws each as a dashed line with its label on the scale). */
-  setAlertLines(prices: number[]): void {
-    this.alertPrices = prices;
+  setAlertLines(lines: AlertLine[]): void {
+    this.alertData = lines;
     const main = this.host.getMain();
     for (const line of this.alertLines) main.removePriceLine(line);
     const { color, width, style } = this.alertLook;
-    this.alertLines = prices.map(price => main.createPriceLine({
-      price,
+    this.alertLines = lines.map(line => main.createPriceLine({
+      price: line.price,
       color: color ?? this.host.getColors().accent,
       lineWidth: (width ?? 1) as 1,
       lineStyle: ALERT_STYLES[style ?? "dashed"],
       axisLabelVisible: false,
       title: t("Alert"),
     }));
+    this.mainLabels.update();
   }
+
+  /** Where each alert line is in the price pane (its y), for the settings button beside its price label. Each line has
+      its own key: one alert can have a line at each of its values. */
+  alertLinePositions(): { key: string; alertId: string; y: number | null }[] {
+    return this.alertData.map(line => ({ key: line.key, alertId: line.alertId, y: this.host.getMain().priceToCoordinate(line.price) }));
+  }
+
+  /** The draggable alert line within `grab` pixels of a y in the price pane. */
+  alertLineNear(y: number, grab: number): AlertLine | null {
+    let found: AlertLine | null = null, nearest = grab;
+    for (const line of this.alertData) {
+      if (!line.draggable) continue;
+      const at = this.host.getMain().priceToCoordinate(line.price);
+      if (at === null) continue;
+      const distance = Math.abs(at - y);
+      if (distance <= nearest) { nearest = distance; found = line; }
+    }
+    return found;
+  }
+
+  /** A line being dragged: the line and its price line move, the label with them; nothing reaches the document yet. */
+  previewAlertPrice(key: string, price: number): void {
+    const index = this.alertData.findIndex(line => line.key === key);
+    if (index < 0) return;
+    this.alertData = this.alertData.map((line, at) => at === index ? { ...line, price } : line);
+    this.alertLines[index]?.applyOptions({ price });
+    this.mainLabels.update();
+  }
+
+  hasAlertLine(key: string): boolean { return this.alertData.some(line => line.key === key); }
 
   /** Chart settings › Alerts: the alert lines' colour, width and style. */
   setAlertLook(look: AlertLook): void {
     if (JSON.stringify(look) === JSON.stringify(this.alertLook)) return;
     this.alertLook = look;
-    this.setAlertLines(this.alertPrices);
+    this.setAlertLines(this.alertData);
   }
 
   /** Chart settings › Scales and lines: the main series' last price label on the scale and its line across the chart. */
@@ -206,7 +239,7 @@ export class ChartOverlayManager {
       last[0].under = { text: countdownText(closeTime - Date.now()) };
     }
     const alert = this.alertLook.color ?? colors.accent;
-    return [...last, ...this.alertPrices.map(price => ({ price, color: alert }))];
+    return [...last, ...this.alertData.map(line => ({ price: line.price, color: alert }))];
   };
 
   /** The symbol and interval drawn faintly in the middle of the price pane (Canvas › Watermark), or none. */

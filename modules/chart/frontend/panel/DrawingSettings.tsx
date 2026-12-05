@@ -2,8 +2,8 @@ import { t } from "../i18n";
 /* Drawing settings (TradingView, opened by double-click): Style, Text, Coordinates and Visibility tabs in a small dialog
    that leaves the chart visible; changes show at once, Cancel puts the drawing back. Opened on the Text tab (a text tool
    just placed), the text starts focused and selected, so typing replaces it. */
-import { useRef, useState } from "react";
-import { TxButton, TxCheckbox, TxColorInput, TxDialog, TxField, TxSelect, TxTabs, type ModuleContext } from "@talyx/sdk";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { TxButton, TxCheckbox, TxColorInput, TxDialog, TxField, TxSelect, TxSlider, TxTabs, type ModuleContext } from "@talyx/sdk";
 import { commit, openOverlay, shownZone, useStore } from "../store";
 import { overlayLevels, overlayTool } from "../drawings/registry";
 import type { Drawing, DrawingStyle, OverlaySettings, TimeUnit, TimeframeBand } from "../drawings/types";
@@ -21,6 +21,49 @@ const UNITS: { key: TimeUnit; label: string; max: number }[] = [
   { key: "minutes", label: t("Minutes"), max: 59 }, { key: "hours", label: t("Hours"), max: 24 }, { key: "days", label: t("Days"), max: 366 },
   { key: "weeks", label: t("Weeks"), max: 52 }, { key: "months", label: t("Months"), max: 12 },
 ];
+
+/** How long a dragged slider's value waits before it reaches the chart. It is deliberately above a frame and far below
+    one commit per pointer event: the preview still follows the thumb, the document is not flooded. The last move always
+    goes, so the value the user let go of is the one saved. */
+const SLIDER_COMMIT_MS = 70;
+
+/** A bounded number set with a slider (an opacity): the thumb and the readout move with the pointer at once, while the
+    chart is sent the value at most every SLIDER_COMMIT_MS. Letting go of the thumb, a key, the field or the dialog sends
+    the last value at once, so what the user settled on is always the value saved. Once the document carries it, the
+    slider follows the document again, so an undo or Cancel shows there too. */
+function SliderField({ label, value, min, max, suffix, send }: {
+  label: string; value: number; min: number; max: number; suffix?: string; send: (value: number) => void;
+}) {
+  const [local, setLocal] = useState<number | null>(null);
+  const pending = useRef<number | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sendRef = useRef(send);
+  sendRef.current = send;
+  const flush = useCallback(() => {
+    if (timer.current !== null) { clearTimeout(timer.current); timer.current = null; }
+    const next = pending.current;
+    pending.current = null;
+    if (next !== null) sendRef.current(next);
+  }, []);
+  const change = useCallback((next: number) => {
+    setLocal(next);
+    pending.current = next;
+    timer.current ??= setTimeout(flush, SLIDER_COMMIT_MS);
+  }, [flush]);
+  useEffect(() => () => { if (timer.current !== null) clearTimeout(timer.current); }, []);
+  useEffect(() => {
+    if (local === null || pending.current !== null) return;
+    if (Math.abs(value - local) < 1e-6) { setLocal(null); return; }
+    // The document settled somewhere else (a value clamped, an undo, a template applied): follow it rather than
+    // keeping a draft that would ignore every later document change.
+    const wait = setTimeout(() => { if (pending.current === null) setLocal(null); }, 300);
+    return () => clearTimeout(wait);
+  }, [value, local]);
+  return <TxField label={label} layout="inline">
+    <TxSlider aria-label={label} value={local ?? value} min={min} max={max} suffix={suffix} onValueChange={change}
+      onPointerUp={flush} onPointerCancel={flush} onKeyUp={flush} onBlur={flush} />
+  </TxField>;
+}
 
 export function DrawingSettings({ ctx, panelId, chartId, drawingId, tab: opened }: { ctx: ModuleContext; panelId: string; chartId: string; drawingId: string; tab?: "text" }) {
   const drawing = useStore(state => { const chart = state.charts[chartId]?.chart; return chart?.document.drawings[chart.drawingGroup]?.find(item => item.id === drawingId); });
@@ -66,11 +109,13 @@ export function DrawingSettings({ ctx, panelId, chartId, drawingId, tab: opened 
             {LINE_STYLES.map(item => <option key={item} value={item}>{{ solid: t("Solid"), dashed: t("Dashed"), dotted: t("Dotted") }[item]}</option>)}
           </TxSelect>
         </div></TxField>
-        {FILLED.has(drawing.tool) && <TxField label={t("Background")} layout="inline"><div className="chart-style-row">
-          <TxColorInput aria-label={t("Background color")} value={drawing.style.fillColor ?? ""} onValueChange={fillColor => style({ fillColor })} />
-          <DocumentInput numeric type="number" aria-label={t("Background opacity")} min={0} max={100} suffix="%" value={String(Math.round((drawing.style.fillOpacity ?? 0.2) * 100))}
-            onValue={text => update({ style: { ...drawing.style, fillOpacity: Math.min(100, Math.max(0, Number(text))) / 100 } }, "fillOpacity")} />
-        </div></TxField>}
+        {FILLED.has(drawing.tool) && <>
+          <TxField label={t("Background")} layout="inline">
+            <TxColorInput aria-label={t("Background color")} value={drawing.style.fillColor ?? ""} onValueChange={fillColor => style({ fillColor })} />
+          </TxField>
+          <SliderField label={t("Background opacity")} suffix="%" value={Math.round((drawing.style.fillOpacity ?? 0.2) * 100)} min={0} max={100}
+            send={percent => update({ style: { ...drawing.style, fillOpacity: percent / 100 } }, "fillOpacity")} />
+        </>}
         {EXTENDS.has(drawing.tool) && <div className="chart-style-row">
           <TxCheckbox label={t("Extend left")} checked={drawing.settings.extendLeft === true} onCheckedChange={extendLeft => settings({ extendLeft })} />
           <TxCheckbox label={t("Extend right")} checked={drawing.settings.extendRight === true} onCheckedChange={extendRight => settings({ extendRight })} />

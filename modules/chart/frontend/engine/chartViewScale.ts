@@ -38,6 +38,10 @@ export interface ChartViewOptions {
   snapshot?: boolean;
   /** Clamp regular-mode Y-axis bottom margins so assets whose prices cannot be negative never show negative ticks. */
   nonNegativePrice?: boolean;
+  /** An alert line was dragged to a new price; the chart's owner submits it (binding.ts). The line is already there. */
+  onAlertMoved?(alertId: string, price: number): void;
+  /** Whether alert lines can be dragged. Off while a drawing tool is armed: the tool takes the pointer (binding.ts). */
+  alertEditing?: boolean;
 }
 
 /** Future whitespace kept ahead of the newest bar so the crosshair and ticks reach into the future. */
@@ -79,6 +83,27 @@ export interface WheelZoomInput {
   deltaX: number;
   deltaY: number;
   deltaMode: number;
+  /** The wheel's zoom speed against the standard one (Chart's setting wheelZoomSensitivity; 1 when left out). */
+  sensitivity?: number;
+}
+
+/** The wheel zoom sensitivity's declared range (Chart's setting wheelZoomSensitivity); the panel clamps as well, and
+    the backend stores it inside the same range. */
+export const MIN_WHEEL_ZOOM = 0.1;
+export const MAX_WHEEL_ZOOM = 3;
+/** The speed the wheel zooms at when the setting is absent (Chart's default: 30% slower than the standard one). */
+export const DEFAULT_WHEEL_ZOOM = 0.7;
+
+/** The wheel's zoom speed as Chart uses it: the setting bounded to its declared range (0.1 to 3.0, 0.7 when absent). */
+export function clampWheelZoom(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value)) return DEFAULT_WHEEL_ZOOM;
+  return Math.min(MAX_WHEEL_ZOOM, Math.max(MIN_WHEEL_ZOOM, value));
+}
+
+/** The factor the visible range scales by for one wheel event: 1 leaves the wheel's amount as it always was, below 1
+    zooms out and above 1 zooms in. A sensitivity of 1 is the standard speed; only the wheel reads it. */
+export function wheelZoomFactor(deltaY: number, deltaMode: number, sensitivity: number): number {
+  return Math.exp(-deltaY * (deltaMode === 1 ? 0.05 : 0.0015) * clampWheelZoom(sensitivity));
 }
 
 /** Decide whether leaving Footprint should restore normal candlestick barSpacing, including on narrow/860px viewports. */
@@ -111,7 +136,7 @@ export function clampNonNegativeScaleMargins(
 /** Compute the next logical range and target barSpacing for a wheel event, aligned with Lightweight Charts'
     `barSpacing = width / (to - from + 1)` and `fixLeftEdge` (`from >= 0`) so zooming is strictly monotonic. */
 export function computeWheelRange({
-  range, spacing, width, appliedBars, deltaX, deltaY, deltaMode,
+  range, spacing, width, appliedBars, deltaX, deltaY, deltaMode, sensitivity,
 }: WheelZoomInput): WheelRangeState {
   const safeWidth = Math.max(1, width);
   const safeSpacing = Math.max(MIN_BAR_SPACING, spacing);
@@ -124,7 +149,8 @@ export function computeWheelRange({
   }
   if (deltaY === 0) return { from: range.from, to: range.to, spacing: safeSpacing };
 
-  const factor = Math.exp(-deltaY * (deltaMode === 1 ? 0.05 : 0.0015));
+  // A caller that leaves the setting out zooms at the standard speed; the chart always passes its own.
+  const factor = Math.exp(-deltaY * (deltaMode === 1 ? 0.05 : 0.0015) * (sensitivity === undefined ? 1 : clampWheelZoom(sensitivity)));
   // Zooming out stops once every bar and the right margin fit (TradingView); then the left edge is the first bar.
   const fit = safeWidth / Math.max(1, appliedBars + RIGHT_MARGIN);
   const minSpacing = Math.max(MIN_BAR_SPACING, Math.min(safeSpacing, fit));

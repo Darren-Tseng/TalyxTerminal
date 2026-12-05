@@ -75,10 +75,12 @@ export async function initialLayout(ctx: ModuleContext): Promise<Layout> {
             .map(([id, locked]) => [charts[id] ?? id, locked]),
         )
       : undefined;
+    // Favorites saved before a favorite kind existed (drawing tools) take the defaults for the kinds they lack.
     const layout = {
       ...input.layout,
       charts: input.layout.charts.map(chartId => charts[chartId]),
       active: charts[input.layout.active] ?? input.layout.active,
+      favorites: { ...DEFAULT_FAVORITES, ...input.layout.favorites },
       ...(lockedCharts ? { lockedCharts } : {}),
     };
     for (const chartId of layout.charts) openChart(ctx, chartId);

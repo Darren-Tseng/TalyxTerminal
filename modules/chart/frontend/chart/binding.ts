@@ -1,6 +1,7 @@
 /* One chart on screen: its feed and document drive a ChartView, its indicator views and its drawing layers.
    React mounts it; everything that changes every frame stays out of React. */
 import { watchTheme, type ModuleContext } from "@talyx/sdk";
+import { post } from "../api";
 import { ChartView } from "../engine/ChartView";
 import { BRICK_CHART_TYPES } from "../engine/mainSeries";
 import type { PaneRect } from "../engine/paneLayout";
@@ -9,13 +10,15 @@ import { shownFormat } from "../engine/precision";
 import type { FutureBars } from "../engine/timeMap";
 import { DrawingController } from "../drawings/controller";
 import { positionUnits } from "../drawings/positionMetrics";
-import { chartAction, chartEntry, commit, selectDrawing, setAtStart, setAutoScale, setExchangeZone, setHover, setPricePointer, store, type PanelUi } from "../store";
+import { chartAction, chartEntry, commit, message, reportChartError, selectDrawing, setAtStart, setAutoScale, setExchangeZone, setHover, setPricePointer, store, type PanelUi } from "../store";
 import type { ChartDocument, ChartState } from "../wire";
 import { isDailyOrLonger, timeframeLabel } from "./timeframes";
 import type { FeedEvent } from "../feed";
 import { OrderFlowController } from "./orderFlowController";
 import { ChartViewSync, backfillChartHistory, fetchOlderHistory, focusMatchesChart, isNonNegativeAsset, loadCalendarFuture, showChartFocus } from "./bindingHistory";
-import { BindingEventsManager, BindingResearchManager, extractActiveAlertPrices, type EventMarkCallbacks } from "./bindingOverlays";
+import { BindingEventsManager, BindingResearchManager, type EventMarkCallbacks } from "./bindingOverlays";
+import { linesFromAlerts, withPrice } from "../engine/alertLines";
+import { wheelZoomSensitivity } from "./wheelZoomSetting";
 import { BindingSeriesManager, createPendingFeedBatch, flushFeedBatch, recordFeedEvent, type FeedFlushHost } from "./bindingStream";
 
 export { focusMatchesChart, isNonNegativeAsset };
@@ -61,6 +64,8 @@ export class ChartBinding {
   private readonly stops: (() => void)[] = [];
   private orderFlow: OrderFlowController | null = null;
   private activePane = true;
+  /** The mouse wheel's zoom speed against the standard one (Chart's setting wheelZoomSensitivity). */
+  private wheelZoom = wheelZoomSensitivity();
   private pointerInside = false;
   private pointerCrosshairActive = false;
   /** Stream items only mark what changed; the engine is touched once per frame, never inside the stream's callback. */
@@ -157,10 +162,17 @@ export class ChartBinding {
   setUi(ui: PanelUi): void {
     this.ui = ui;
     this.controller?.arm(ui.tool);
+    this.view?.setAlertEditing(ui.tool === null);
     this.controller?.setOptions(this.drawingOptions());
     this.view?.setMagnet(ui.magnet === "strong");
     if (this.document) this.orderFlow?.sync(this.document, ui.dom && this.activePane);
     this.showDrawings();
+  }
+
+  /** Chart settings › Wheel zoom sensitivity, live: the chart follows the setting as it changes. */
+  setWheelZoom(value: number): void {
+    this.wheelZoom = value;
+    this.view?.setWheelZoom(value);
   }
 
   setActive(active: boolean): void {
@@ -230,7 +242,10 @@ export class ChartBinding {
       zone: this.zone(document), type: document.chartType, format: this.format(), colors: chartColorsWith(document.display.appearance),
       magnet: this.ui.magnet === "strong", box: feed.boxSize, future: this.future ?? undefined, panePositions: this.panePositions,
       nonNegativePrice: isNonNegativeAsset(document.instrument.assetClass),
+      alertEditing: this.ui.tool === null,
+      onAlertMoved: (alertId, price) => this.moveAlert(alertId, price),
     }, feed.bars);
+    view.setWheelZoom(this.wheelZoom);
     this.view = view;
     view.pointValue = positionUnits(document.instrument).pointValue;
     this.applyScale(document);
@@ -294,7 +309,20 @@ export class ChartBinding {
   private showAlerts(): void {
     const instrumentId = this.document?.instrument.instrumentId;
     if (!this.view || !instrumentId) return;
-    this.view.setAlertLines(extractActiveAlertPrices(store.getState().alerts, instrumentId));
+    this.view.setAlertLines(linesFromAlerts(Object.values(store.getState().alerts), instrumentId));
+  }
+
+  /** A dragged alert line's price: the alert's one value condition moves and the rest of its spec stays (TradingView's
+      line drag edits the alert). A refusal - a revision conflict, or an alert that changed underneath - shows on the
+      chart and puts the line back where the store has it. */
+  private moveAlert(alertId: string, price: number): void {
+    const alert = store.getState().alerts[alertId], update = alert ? withPrice(alert, price) : null;
+    if (!update) { this.showAlerts(); return; }
+    post(this.ctx, "/alerts/update", update).catch(error => {
+      if (this.disposed) return;
+      reportChartError(this.chartId, message(error), () => this.moveAlert(alertId, price));
+      this.showAlerts();
+    });
   }
 
   private format() { return shownFormat(chartEntry(this.chartId).feed.priceFormat, this.document?.display.precision); }
@@ -307,7 +335,9 @@ export class ChartBinding {
     this.view!.setWatermark(document.display.appearance?.watermark ? `${document.instrument.displaySymbol}, ${timeframeLabel(document.series.timeframe!)}` : null);
   }
 
-  private drawingOptions() { return { magnet: this.ui.magnet, keepDrawing: this.ui.keepDrawing }; }
+  private drawingOptions() {
+    return { magnet: this.ui.magnet, weakRange: this.ui.weakRange, strongRange: this.ui.strongRange, keepDrawing: this.ui.keepDrawing };
+  }
 
   private applyScale(document: ChartDocument): void {
     const scale = document.display.scale ?? {};

@@ -47,6 +47,8 @@ export class DrawingLayer implements ISeriesPrimitive<number> {
   private drawings: Drawing[] = [];
   private preview: Drawing | null = null;
   private surfaces: Surface[] = [];
+  /** The magnet's point under the pointer before a tool's first click; painted, never hit-tested. */
+  private anchor: OverlayPixelPoint | null = null;
   private stale = true;
   private priceViews: AxisLabel[] = [];
   private timeViews: AxisLabel[] = [];
@@ -54,7 +56,7 @@ export class DrawingLayer implements ISeriesPrimitive<number> {
   private readonly view: IPrimitivePaneView;
 
   constructor(private readonly context: DrawingLayerContext) {
-    this.view = { zOrder: () => "top", renderer: () => { this.ensure(); return new DrawingRenderer(this.surfaces, this.focus, context.colors); } };
+    this.view = { zOrder: () => "top", renderer: () => { this.ensure(); return new DrawingRenderer(this.surfaces, this.focus, context.colors, this.anchor); } };
   }
 
   attached(param: SeriesAttachedParameter<number>) { this.chart = param.chart; this.series = param.series as ISeriesApi<SeriesType, number>; this.request = param.requestUpdate; }
@@ -69,6 +71,14 @@ export class DrawingLayer implements ISeriesPrimitive<number> {
     this.drawings = drawings; this.preview = preview; this.redraw();
   }
   setPreview(preview: Drawing | null): void { this.preview = preview; this.redraw(); }
+  /** The magnet's preview point in pane pixels, or null to clear it. A repaint only: the geometry stays as it is. */
+  setAnchor(pixel: OverlayPixelPoint | null): void {
+    const next = pixel === null ? null : { x: Math.round(pixel.x), y: Math.round(pixel.y) };
+    const same = next === null ? this.anchor === null : this.anchor !== null && this.anchor.x === next.x && this.anchor.y === next.y;
+    if (same) return;
+    this.anchor = next;
+    this.request();
+  }
   get previewDrawing(): Drawing | null { return this.preview; }
   drawing(id: string): Drawing | undefined { return this.preview?.id === id ? this.preview : this.drawings.find(item => item.id === id); }
   redraw(): void { this.stale = true; this.request(); }
@@ -222,15 +232,28 @@ class AxisLabel implements ISeriesPrimitiveAxisView {
 const DASHES = { dashed: [6, 4], dotted: [1.5, 3] } as const;
 
 class DrawingRenderer implements IPrimitivePaneRenderer {
-  constructor(private readonly surfaces: Surface[], private readonly focus: DrawingFocus, private readonly colors: ChartColors) {}
+  constructor(private readonly surfaces: Surface[], private readonly focus: DrawingFocus, private readonly colors: ChartColors,
+              private readonly anchor: OverlayPixelPoint | null = null) {}
 
   draw(target: CanvasRenderingTarget2D) {
     target.useMediaCoordinateSpace(({ context }) => {
       context.save();
       context.lineCap = "round"; context.lineJoin = "round";
       for (const surface of this.surfaces) this.paint(context, surface);
+      if (this.anchor) this.paintAnchor(context, this.anchor);
       context.restore();
     });
+  }
+
+  /** The magnet's point: a small accent ring with a one-pixel dot, pixel-aligned so it stays crisp at any zoom. */
+  private paintAnchor(context: CanvasRenderingContext2D, at: OverlayPixelPoint) {
+    const x = Math.round(at.x), y = Math.round(at.y);
+    context.save();
+    context.setLineDash([]);
+    context.beginPath(); context.arc(x + 0.5, y + 0.5, 4, 0, Math.PI * 2);
+    context.lineWidth = 1.5; context.strokeStyle = this.colors.accent; context.stroke();
+    context.fillStyle = this.colors.accent; context.fillRect(x, y, 1, 1);
+    context.restore();
   }
 
   private paint(context: CanvasRenderingContext2D, { drawing, figures, handles }: Surface) {
