@@ -14,30 +14,30 @@ from modules.market.backend.sources.crypto import CryptoSource
 
 
 @pytest.fixture(autouse=True)
-def international():
+def default_channel():
     """Every test starts and ends on the declared default, so the module-wide channel cannot leak."""
-    network.set_channel("international")
+    network.set_channel("china")
     yield
-    network.set_channel("international")
+    network.set_channel("china")
 
 
 def run(coro):
     return asyncio.run(coro)
 
 
-def test_the_setting_is_declared_global_only_and_defaults_to_the_international_channel():
+def test_the_setting_is_declared_global_only_and_defaults_to_the_china_channel():
     spec = entry.module.settings["dataChannel"]
-    assert spec.default == "international"
+    assert spec.default == "china"
     assert spec.global_only
     assert spec.group == "Market"
-    assert spec.options == {"international": "International (direct)",
-                            "china": "China (mainland-accessible mirrors)"}
+    assert spec.options == {"china": "China (mainland-accessible mirrors)",
+                            "international": "International (direct)"}
 
 
 def test_a_choice_outside_the_two_channels_is_the_default():
-    assert network.set_channel("china") == "china"
-    assert network.set_channel("mars") == "international"
-    assert network.channel() == "international"
+    assert network.set_channel("international") == "international"
+    assert network.set_channel("mars") == "china"
+    assert network.channel() == "china"
 
 
 def test_binance_endpoints_follow_the_channel():
@@ -58,9 +58,9 @@ def test_binance_endpoints_follow_the_channel():
 
 
 def test_reachability_probes_follow_the_channel():
-    assert "https://api.binance.com/api/v3/ping" in network.Reachability().probes
-    network.set_channel("china")
     assert "https://data-api.binance.vision/api/v3/ping" in network.Reachability().probes
+    network.set_channel("international")
+    assert "https://api.binance.com/api/v3/ping" in network.Reachability().probes
 
 
 def test_ccxt_clients_use_the_channels_spot_and_futures_endpoints():
@@ -80,7 +80,7 @@ def test_ccxt_clients_use_the_channels_spot_and_futures_endpoints():
                     closed = client.close()
                     if asyncio.iscoroutine(closed):
                         await closed
-        network.set_channel("international")
+        network.set_channel("china")
 
     run(scenario())
 
@@ -109,8 +109,8 @@ def test_an_unreadable_setting_keeps_the_declared_default():
 
         ctx = SimpleNamespace(platform=SimpleNamespace(
             setting=AsyncMock(side_effect=ContractError("invalid_input", "no such setting"))))
-        assert await entry.apply_data_channel(ctx) == "international"
-        assert network.channel() == "international"
+        assert await entry.apply_data_channel(ctx) == "china"
+        assert network.channel() == "china"
 
     run(scenario())
 
@@ -121,7 +121,7 @@ def test_apply_data_channel_reads_the_global_setting():
         assert await entry.apply_data_channel(ctx) == "china"
         assert network.channel() == "china"
         ctx.platform.setting.assert_awaited_once_with("dataChannel", workspace="global")
-        network.set_channel("international")
+        network.set_channel("china")
 
     run(scenario())
 
@@ -141,7 +141,7 @@ def test_a_settings_change_applies_the_channel_and_moves_the_connections():
         assert ctx.platform.setting.await_count == 1
         assert network.channel() == "china"
         market.channel_changed.assert_awaited_once()
-        network.set_channel("international")
+        network.set_channel("china")
 
     run(scenario())
 
@@ -152,16 +152,16 @@ def test_a_channel_change_rebuilds_ccxt_clients_and_forgets_the_browse_ranking(t
         try:
             source = market.registry.entry("binance").source
             before = source.client("binance")
-            assert before.urls["api"]["public"] == "https://api.binance.com/api/v3"
+            assert before.urls["api"]["public"] == "https://data-api.binance.vision/api/v3"
             market.instruments._browse = (float("inf"), [{"venueId": "binance"}])
-            network.set_channel("china")
+            network.set_channel("international")
             await market.channel_changed()
             after = source.client("binance")
             assert after is not before
-            assert after.urls["api"]["public"] == "https://data-api.binance.vision/api/v3"
+            assert after.urls["api"]["public"] == "https://api.binance.com/api/v3"
             assert market.instruments._browse is None
         finally:
-            network.set_channel("international")
+            network.set_channel("china")
             await market.close()
 
     run(scenario())

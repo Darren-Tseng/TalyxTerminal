@@ -159,13 +159,11 @@ module.data_format(
         5: upgrade_v5_bad_caches,
     },
 )
-module.setting("dataChannel", Literal["international", "china"], "international", title="Data channel",
+module.setting("dataChannel", Literal["international", "china"], "china", title="Data channel",
                group="Market", global_only=True,
-               options={"international": "International (direct)",
-                        "china": "China (mainland-accessible mirrors)"},
-               description="Which endpoints Market's exchange data uses. International dials the exchanges directly; "
-                           "China uses the mirrors reachable from mainland China (Binance's market data). Yahoo and "
-                           "OKX use the same endpoints either way.")
+               options={"china": "China (mainland-accessible mirrors)",
+                        "international": "International (direct)"},
+               description="Which endpoints Market's exchange data uses. China, the default, uses the mirrors reachable from mainland China (Binance's market data); international dials the exchanges directly. Yahoo and OKX use the same endpoints either way.")
 
 
 

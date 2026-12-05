@@ -101,20 +101,20 @@ def handshake_status(error) -> int | None:
 
 
 # ── the data channel ────────────────────────────────────────────────────────
-# Which regional endpoints the crypto exchanges are dialled at. "international" uses each exchange's own API and
-# stream; "china" uses the market-data mirrors that answer from mainland China (api.binance.com and
-# stream.binance.com are region-blocked there). The market setting that picks it lives in entry.py; the active value
-# is read here so every endpoint Market builds resolves the same way.
+# Which regional endpoints the crypto exchanges are dialled at. "china" (the declared default, this project being
+# mainland-China based) uses the market-data mirrors that answer from mainland China, where api.binance.com and
+# stream.binance.com are region-blocked; "international" dials each exchange's own API and stream. The market setting
+# that picks it lives in entry.py; the active value is read here so every endpoint Market builds resolves the same way.
 CHANNEL_INTERNATIONAL = "international"
 CHANNEL_CHINA = "china"
 CHANNELS = (CHANNEL_INTERNATIONAL, CHANNEL_CHINA)
-_channel = CHANNEL_INTERNATIONAL
+_channel = CHANNEL_CHINA
 
 
 def set_channel(value: str | None) -> str:
     """Put a data channel in effect (the declared default when the value is unknown) and return it."""
     global _channel
-    _channel = value if value in CHANNELS else CHANNEL_INTERNATIONAL
+    _channel = value if value in CHANNELS else CHANNEL_CHINA
     return _channel
 
 

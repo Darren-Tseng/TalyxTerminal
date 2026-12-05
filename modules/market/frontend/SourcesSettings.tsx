@@ -7,8 +7,8 @@ import { errorText, listOf, marketCall, panelCall, sourceOf, testResultOf, type 
 import { groupsOf, SourceFields, StatusCell } from "./panel/Sources";
 
 const channels = [
-  { value: "international", label: t("International (direct)") },
   { value: "china", label: t("China (mainland-accessible mirrors)") },
+  { value: "international", label: t("International (direct)") },
 ];
 
 type SettingValues = { values: Record<string, { value: Json }> };
@@ -27,7 +27,7 @@ export function SourcesSettings({ ctx }: { ctx: ModuleContext }) {
       const answer = await ctx.actions.call<SettingValues>("platform.settings.read",
         { module: "market", workspaceId: "global", keys: ["dataChannel"] });
       const value = answer.values.dataChannel?.value;
-      setChannel(typeof value === "string" ? value : "international");
+      setChannel(typeof value === "string" ? value : "china");
     } catch (error) { setProblem(errorText(error)); }
   }, [ctx]);
   useEffect(() => { void readChannel(); }, [readChannel]);
@@ -110,7 +110,7 @@ export function SourcesSettings({ ctx }: { ctx: ModuleContext }) {
       {channel === null
         ? <TxSettingsNote>{t("Loading…")}</TxSettingsNote>
         : <TxRow title={t("Data channel")}
-            detail={t("Which endpoints Market's exchange data uses. International dials the exchanges directly; China uses the mirrors reachable from mainland China. Yahoo and OKX use the same endpoints either way.")}>
+            detail={t("Which endpoints Market's exchange data uses. China, the default, uses the mirrors reachable from mainland China (Binance's market data); international dials the exchanges directly. Yahoo and OKX use the same endpoints either way.")}>
             <div className="tx-row tx-nowrap" data-setting="dataChannel">
               <TxSegmented label={t("Data channel")} value={channel} options={channels}
                 onChange={next => void useChannel(next)} />
