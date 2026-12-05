@@ -85,6 +85,11 @@ export interface WheelZoomInput {
   deltaMode: number;
   /** The wheel's zoom speed against the standard one (Chart's setting wheelZoomSensitivity; 1 when left out). */
   sensitivity?: number;
+  /** The logical position under the pointer, which keeps its place on the plot while the wheel zooms; null (or left
+      out) when the pointer is outside the plot (a wheel over a price scale), where the right edge keeps its place. */
+  anchor?: number | null;
+  /** The pointer's place across the plot (0 at the left edge, 1 at the right one), read with `anchor`. */
+  anchorRatio?: number;
 }
 
 /** The wheel zoom sensitivity's declared range (Chart's setting wheelZoomSensitivity); the panel clamps as well, and
@@ -136,7 +141,7 @@ export function clampNonNegativeScaleMargins(
 /** Compute the next logical range and target barSpacing for a wheel event, aligned with Lightweight Charts'
     `barSpacing = width / (to - from + 1)` and `fixLeftEdge` (`from >= 0`) so zooming is strictly monotonic. */
 export function computeWheelRange({
-  range, spacing, width, appliedBars, deltaX, deltaY, deltaMode, sensitivity,
+  range, spacing, width, appliedBars, deltaX, deltaY, deltaMode, sensitivity, anchor, anchorRatio,
 }: WheelZoomInput): WheelRangeState {
   const safeWidth = Math.max(1, width);
   const safeSpacing = Math.max(MIN_BAR_SPACING, spacing);
@@ -169,6 +174,14 @@ export function computeWheelRange({
     return { from: range.from, to: range.to, spacing: safeSpacing };
   }
   const span = Math.max(0, safeWidth / targetSpacing - 1);
+  // With a pointer on the plot, the range scales around the bar under it: that bar keeps its place on screen (the
+  // crosshair does not drift away while zooming). Without one, the right edge keeps its place instead, and zooming out
+  // stops once every bar and the right margin fit. The engine still clamps a range that starts before the first bar.
+  if (anchor !== undefined && anchor !== null && anchorRatio !== undefined) {
+    const ratio = Math.min(1, Math.max(0, anchorRatio));
+    const from = anchor - ratio * span;
+    return { from, to: from + span, spacing: targetSpacing };
+  }
   const to = Math.max(range.to, span);
   return { from: to - span, to, spacing: targetSpacing };
 }

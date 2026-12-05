@@ -52,3 +52,42 @@ describe("computeWheelRange with the zoom speed setting", () => {
     expect(next(undefined)).toEqual(next(1));
   });
 });
+
+describe("the wheel zoom anchored at the pointer", () => {
+  const input = { range: { from: 500, to: 700 }, spacing: 6, width: 600, appliedBars: 2000, deltaX: 0, deltaY: -120, deltaMode: 0 };
+  /** The anchor's place across the new range: where the bar under the pointer landed. */
+  const place = (next: { from: number; to: number }, anchor: number) => (anchor - next.from) / (next.to - next.from);
+  const anchoredAt = (ratio: number) => {
+    const anchor = input.range.from + ratio * (input.range.to - input.range.from);
+    return { anchor, anchorRatio: ratio };
+  };
+
+  it("keeps the bar under the pointer in its place, zooming in and out", () => {
+    for (const ratio of [0.15, 0.5, 0.85]) {
+      const { anchor, anchorRatio } = anchoredAt(ratio);
+      for (const deltaY of [-240, -120, 120, 240]) {
+        const next = computeWheelRange({ ...input, deltaY, anchor, anchorRatio });
+        expect(place(next, anchor)).toBeCloseTo(ratio, 9);
+        expect(next.to - next.from).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it("keeps the pointer's place whatever the zoom speed setting is", () => {
+    const { anchor, anchorRatio } = anchoredAt(0.3);
+    for (const sensitivity of [DEFAULT_WHEEL_ZOOM, 1, 1.5]) {
+      const next = computeWheelRange({ ...input, sensitivity, anchor, anchorRatio });
+      expect(place(next, anchor)).toBeCloseTo(0.3, 9);
+    }
+  });
+
+  it("keeps the right edge when the pointer is outside the plot (anchor null)", () => {
+    const next = computeWheelRange({ ...input, anchor: null, anchorRatio: 0 });
+    expect(next.to).toBeCloseTo(input.range.to, 9);
+  });
+
+  it("runs zooming out into the first bar rather than past it when there is no anchor", () => {
+    const next = computeWheelRange({ ...input, range: { from: 0, to: 3 }, anchor: null, anchorRatio: 0, deltaY: 240 });
+    expect(next.from).toBeCloseTo(0, 9);
+  });
+});

@@ -4,8 +4,8 @@
    - The engine's visible series hold only a window of the bars around the view (from `firstRow`); the bars before it
      stay on the time scale as whitespace, so logical indexes are bar indexes everywhere. Lightweight Charts walks every
      row of a series on each paint after a data change, so 8 live charts of 10,000 bars would cost ~100 ms a tick.
-   - Following the newest bar and wheel zoom anchored on it are done here (the engine anchors zoom at the cursor and stops
-     following once the right end is whitespace, engine spike pitfalls 5 and 6). */
+   - Following the newest bar and the wheel zoom anchored at the pointer are done here (the engine's own wheel handling is
+     off; the view stops following once the right end is whitespace, engine spike pitfalls 5 and 6). */
 import {
   createChartEx, CrosshairMode, LineSeries, PriceScaleMode,
   type IChartApiBase, type ISeriesApi, type ISeriesPrimitive, type LogicalRange, type SeriesType,

@@ -323,9 +323,20 @@ export class ChartNavigationController {
     this.host.setAutoScale();
   }
 
-  /** Wheel zoom keeps the right edge where it is in bars (the newest bar and the right margin when following, the last
-      visible bar when scrolled back); sideways wheel scrolls. Multiple wheel events in the same animation frame accumulate
-      against `pendingWheelRange` before Lightweight Charts applies its deferred paint. */
+  /** The logical position under the pointer and its place across the plot, or a null anchor for a wheel outside the
+      plot (over a price scale), where the right edge keeps its place instead. */
+  private pointerAnchor(event: WheelEvent, range: { from: number; to: number }): { anchor: number | null; anchorRatio: number } {
+    const width = this.host.chart.timeScale().width();
+    const left = this.host.chart.priceScale("left").width();
+    const local = event.clientX - this.host.element.getBoundingClientRect().left - left;
+    if (width <= 0 || local < 0 || local > width) return { anchor: null, anchorRatio: 0 };
+    const ratio = local / width;
+    return { anchor: range.from + ratio * (range.to - range.from), anchorRatio: ratio };
+  }
+
+  /** Wheel zoom keeps the bar under the pointer where it is on the plot, so the crosshair's bar stays put; a wheel
+      outside the plot keeps the right edge where it was, and sideways wheel scrolls. Multiple wheel events in the same
+      animation frame accumulate against `pendingWheelRange` before Lightweight Charts applies its deferred paint. */
   private readonly wheel = (event: WheelEvent) => {
     event.preventDefault();
     event.stopPropagation();
@@ -344,7 +355,7 @@ export class ChartNavigationController {
     const next = computeWheelRange({
       range: baseRange, spacing: baseSpacing, width: effectiveWidth,
       appliedBars: this.host.getApplied(), deltaX: event.deltaX, deltaY: event.deltaY, deltaMode: event.deltaMode,
-      sensitivity: this.wheelZoom,
+      sensitivity: this.wheelZoom, ...this.pointerAnchor(event, baseRange),
     });
     if (Math.abs(next.from - baseRange.from) < 1e-7 && Math.abs(next.to - baseRange.to) < 1e-7) return;
     this.pendingWheelRange = next;
