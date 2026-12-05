@@ -14,6 +14,7 @@ import pytest
 from modules.market.backend import bars, calendars, common
 from modules.market.backend.app import Market
 from modules.market.backend.common import NS, MarketError, ns_of_iso
+from modules.market.backend.public_data import make_series
 from modules.market.backend.sources.base import Target
 from modules.market.backend.sources.fugle import FugleSource
 from tests.fixtures.market.replay import ReplayEgress, recorded
@@ -151,6 +152,9 @@ def test_fugle_catalog_lists_twse_tpex_funds_and_indices_with_their_suffix(tmp_p
             assert listed["8069.TWO"]["mic"] == "ROCO" and listed["6488.TWO"]["mic"] == "ROCO"
             assert listed["IX0001.TW"]["assetClass"] == "index"
             assert listed["2330.TW"]["name"] == "台積電"
+            # Fugle serves no corporate actions yet: Taiwan stocks and funds stay raw and never claim to be adjusted.
+            assert taiwan["adjustmentEligible"] is False and listed["0050.TW"]["adjustmentEligible"] is False
+            assert listed["IX0001.TW"]["adjustmentEligible"] is False
             # A name search reaches the Taiwan listing (the index holds the exchange's own name).
             found = await market.instruments.search({"query": "台積電", "markets": ["TW"]})
             assert [item["instrument"]["symbol"] for item in found["results"]][:1] == ["2330.TW"]
@@ -171,6 +175,9 @@ def test_tw_codes_parse_and_resolve_to_one_instrument_per_exchange(tmp_path):
             assert parse_typed("TW:2330") == ("TW", "2330")
             assert market_codes("TW", "2330") == ["2330.TW", "2330.TWO"]
             assert market_codes("US", "AAPL") == ["AAPL"]
+            # A bare four-digit code resolves to the current code of the exchange it picks, not to a "former code".
+            bare = await market.instruments.resolve({"text": "2330"})
+            assert bare["matched"] == "code" and bare["instrument"]["symbol"] == "2330.TW"
             same = (await market.instruments.resolve({"text": "2330.TW"}))["instrument"]
             for text in ("TW:2330", "2330"):
                 resolved = (await market.instruments.resolve({"text": text}))["instrument"]
@@ -183,6 +190,23 @@ def test_tw_codes_parse_and_resolve_to_one_instrument_per_exchange(tmp_path):
             assert market.identity.survivor(otc["instrumentId"]) == otc["instrumentId"]
             assert market.identity.find_code("TW", "2330.TW") == same["instrumentId"]
             assert market.identity.find_code("TW", "8069.TWO") == otc["instrumentId"]
+        finally:
+            await market.close()
+    run(scenario())
+
+
+def test_taiwan_prices_stay_raw_until_fugle_corporate_actions(tmp_path):
+    async def scenario():
+        market, _source, egress = await opened(tmp_path)
+        tickers(egress)
+        try:
+            await market.instruments.load("fugle", "TW", "listings")
+            taiwan = (await market.instruments.resolve({"text": "2330.TW"}))["instrument"]
+            # No actions source exists for Taiwan: a read is raw, and asking for an adjustment is refused rather than
+            # answered with prices that were never adjusted.
+            assert make_series(taiwan, {}).adjustment != "split"
+            with pytest.raises(MarketError, match="does not support adjustment"):
+                make_series(taiwan, {"adjustment": "split"})
         finally:
             await market.close()
     run(scenario())

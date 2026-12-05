@@ -632,7 +632,7 @@ volume: (Decimal | null)
  */
 problem: (Problem | null)
 /**
- * Up to six spot pairs whose quote is USDT, USDC or USD, highest 24-hour quote volume first; retired and delisted contracts are left out.
+ * Up to six spot pairs whose quote is USDT, USDC or USD, highest 24-hour quote volume first, and up to four of the busiest perpetuals of those bases; retired and delisted contracts are left out.
  */
 instruments: Instrument[]
 }

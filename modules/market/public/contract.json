@@ -1102,7 +1102,7 @@
      "description": "Why the exchange answered with no instruments (unreachable, rate limited, no batch tickers); null when it answered."
     },
     "instruments": {
-     "description": "Up to six spot pairs whose quote is USDT, USDC or USD, highest 24-hour quote volume first; retired and delisted contracts are left out.",
+     "description": "Up to six spot pairs whose quote is USDT, USDC or USD, highest 24-hour quote volume first, and up to four of the busiest perpetuals of those bases; retired and delisted contracts are left out.",
      "items": {
       "$ref": "#/$defs/Instrument"
      },

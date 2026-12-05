@@ -566,7 +566,10 @@ class Instruments:
             raise MarketError("ambiguous", t("{text} matches several instruments", text=text),
                               details={"candidates": [self.identity.record(c) for c in candidates[:10]]})
         record = self.identity.record(candidates[0])
-        matched = "code" if record["symbol"].upper() == code.upper() else "former_code"
+        # The symbol resolves as a current code when it is one of the market's spellings (2330.TW for 2330), and as a
+        # former code only when the instrument now carries another one.
+        wanted = {variant.upper() for name in markets for variant in market_codes(name, code)}
+        matched = "code" if record["symbol"].upper() in wanted else "former_code"
         return {"instrument": record, "matched": matched}
 
     async def _resolve_contract(self, venue: str, symbol: str, environment: str) -> dict:

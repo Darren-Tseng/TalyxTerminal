@@ -308,7 +308,7 @@ def test_a_venue_keeps_the_group_it_had_when_it_stops_answering():
     async def scenario():
         source = FlakySource({"okx": book({"BTC/USDT": ticker(500)})})
         instruments = instruments_for({"okx": source})
-        first = await instruments.browse({})
+        await instruments.browse({})
         instruments.browse_changed()
         again = await instruments.browse({})
         # The venue answered before, so its pairs stay instead of its section emptying; the group says they are the

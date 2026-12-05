@@ -26,6 +26,10 @@ from . import codes as codes_module
 from .common import DAY_NS, MarketError, now_ns
 from .display import presented, typed_codes
 
+# A market's stocks and funds are split-adjusted at read time only where a source fetches its corporate actions:
+# Yahoo covers US, HK and CN, Baostock and Tushare CN. Fugle serves Taiwan's bars and quotes but no actions yet, so a
+# Taiwan series stays raw and an adjustment request is refused rather than answered with unadjusted prices.
+ADJUSTMENT_MARKETS = frozenset({"US", "HK", "CN"})
 FAR = 2**62
 SCHEMA = """
 create table if not exists instruments(
@@ -279,7 +283,7 @@ class IdentityStore:
             "displaySymbol": current, "marketType": "spot", "assetClass": asset, "base": None, "quote": None,
             "settle": None, "contractOrientation": "none", "contractSize": None, "expiry": None, "strike": None,
             "optionSide": None, "underlyingSymbol": None, "retiredAt": None, "calendarId": row.get("calendarId") or calendar,
-            "adjustmentEligible": asset in ("equity", "fund"),
+            "adjustmentEligible": asset in ("equity", "fund") and market in ADJUSTMENT_MARKETS,
             "name": row.get("name") or (previous or {}).get("name"),
             "currency": row.get("currency") or codes_module.MARKET_CURRENCIES.get(market),
             "securityType": row.get("securityType"), "mic": row.get("mic"),
