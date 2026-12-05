@@ -4,11 +4,12 @@ import { t } from "../i18n";
    just placed), the text starts focused and selected, so typing replaces it. */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { TxButton, TxCheckbox, TxColorInput, TxDialog, TxField, TxSelect, TxSlider, TxTabs, type ModuleContext } from "@talyx/sdk";
-import { commit, openOverlay, shownZone, useStore } from "../store";
+import { chartEntry, commit, openOverlay, shownZone, useStore } from "../store";
+import { factoryDrawingDefaults, hasDrawingDefaults, POSITION_TOOLS, withDrawingDefaults, withoutDrawingDefaults } from "../drawings/defaults";
 import { overlayLevels, overlayTool } from "../drawings/registry";
 import type { Drawing, DrawingStyle, OverlaySettings, TimeUnit, TimeframeBand } from "../drawings/types";
 import { zoneOffset } from "../engine/timeZone";
-import { BRICK_TYPES } from "../wire";
+import { BRICK_TYPES, type Command } from "../wire";
 import { chartColors } from "../engine/theme";
 import { TemplateMenu } from "./TemplateMenu";
 import { DocumentInput, DocumentTextarea } from "./DocumentField";
@@ -69,7 +70,11 @@ export function DrawingSettings({ ctx, panelId, chartId, drawingId, tab: opened 
   const drawing = useStore(state => { const chart = state.charts[chartId]?.chart; return chart?.document.drawings[chart.drawingGroup]?.find(item => item.id === drawingId); });
   const zone = useStore(state => shownZone(state.charts[chartId]));
   const bricks = useStore(state => BRICK_TYPES.includes(state.charts[chartId]?.chart?.document.chartType ?? "candles"));
+  // The look the tool's new drawings will start with: `display.drawingDefaults` (free JSON, so it is undoable and travels
+  // with a chart template). The factory constants are the fallback, not a template: they never join the template list.
+  const display = useStore(state => state.charts[chartId]?.chart?.document.display);
   const original = useRef(drawing);
+  const originalDisplay = useRef(display);
   const [tab, setTab] = useState<Tab>(opened ?? "style");
   const close = () => openOverlay(panelId, null);
   if (!drawing) return null;
@@ -77,12 +82,37 @@ export function DrawingSettings({ ctx, panelId, chartId, drawingId, tab: opened 
   /** `field`: a typed field, whose keystrokes waiting to be sent fold into one change. */
   const update = (patch: Partial<Pick<Drawing, "points" | "text" | "style" | "settings" | "visibility">>, field?: string) =>
     void commit(ctx, chartId, [{ type: "drawing.update", id: drawingId, patch }], field === undefined ? undefined : `${drawingId}.${field}`);
-  const style = (change: DrawingStyle) => update({ style: { ...drawing.style, ...change } });
-  const settings = (change: OverlaySettings) => update({ settings: { ...drawing.settings, ...change } });
+  /** The tool's look becomes what the user settled on: the next drawing of that tool starts like this one. One revision
+      with the drawing change, so undo takes both back together. */
+  const look = (style: DrawingStyle, settings: OverlaySettings): Command => ({
+    type: "display.update",
+    patch: { drawingDefaults: withDrawingDefaults(chartEntry(chartId)?.chart?.document.display, drawing.tool, { style, settings }) },
+  });
+  const refine = (patch: Partial<Pick<Drawing, "style" | "settings">>, next: DrawingStyle, settings: OverlaySettings, field?: string) =>
+    void commit(ctx, chartId, [{ type: "drawing.update", id: drawingId, patch }, look(next, settings)], field === undefined ? undefined : `${drawingId}.${field}`);
+  const style = (change: DrawingStyle) => { const next = { ...drawing.style, ...change }; refine({ style: next }, next, drawing.settings); };
+  const styleField = (change: DrawingStyle, field: string) => { const next = { ...drawing.style, ...change }; refine({ style: next }, next, drawing.settings, field); };
+  const settings = (change: OverlaySettings) => { const next = { ...drawing.settings, ...change }; refine({ settings: next }, drawing.style, next); };
+  /** Restore this tool's factory look: drop the remembered look and put the drawing back on the constants. */
+  const restoreDefaults = () => {
+    const factory = factoryDrawingDefaults(drawing.tool);
+    const remaining = withoutDrawingDefaults(chartEntry(chartId)?.chart?.document.display, drawing.tool);
+    void commit(ctx, chartId, [
+      { type: "drawing.update", id: drawingId, patch: { style: factory.style, settings: factory.settings } },
+      // An empty map is dropped (a null patch value removes the key), so no tool remembers a look that is the factory one.
+      { type: "display.update", patch: { drawingDefaults: Object.keys(remaining).length ? remaining : null } },
+    ]);
+  };
   const cancel = () => {
     const before = original.current!;
+    const commands: Command[] = [];
     const keys = ["points", "text", "style", "settings", "visibility"] as const;
-    if (keys.some(key => JSON.stringify(before[key]) !== JSON.stringify(drawing[key]))) update(Object.fromEntries(keys.map(key => [key, before[key]])));
+    if (keys.some(key => JSON.stringify(before[key]) !== JSON.stringify(drawing[key]))) commands.push({ type: "drawing.update", id: drawingId, patch: Object.fromEntries(keys.map(key => [key, before[key]])) });
+    // Cancel also forgets the look the dialog remembered on the way, so a cancelled edit changes nothing.
+    if (JSON.stringify(originalDisplay.current?.drawingDefaults) !== JSON.stringify(display?.drawingDefaults)) {
+      commands.push({ type: "display.update", patch: { drawingDefaults: originalDisplay.current?.drawingDefaults ?? null } });
+    }
+    if (commands.length) void commit(ctx, chartId, commands);
     close();
   };
   const wall = (ms: number) => new Date(ms + zoneOffset(zone, ms)).toISOString().slice(0, 16);
@@ -95,7 +125,9 @@ export function DrawingSettings({ ctx, panelId, chartId, drawingId, tab: opened 
       {/* A drawing template is one tool's look: style and settings, not its points or text. */}
       <TemplateMenu ctx={ctx} chartId={chartId} kind="drawing" matches={template => template.content.tool === drawing.tool}
         content={() => ({ tool: drawing.tool, style: drawing.style, settings: drawing.settings })}
-        apply={content => update({ style: content.style as DrawingStyle, settings: content.settings as OverlaySettings })} />
+        apply={content => { const nextStyle = content.style as DrawingStyle, nextSettings = content.settings as OverlaySettings; refine({ style: nextStyle, settings: nextSettings }, nextStyle, nextSettings); }} />
+      {/* Back to the factory look of this tool (only offered once the tool has a remembered look). */}
+      <TxButton size="sm" disabled={!hasDrawingDefaults(display, drawing.tool)} onClick={restoreDefaults}>{t("Restore defaults")}</TxButton>
       <span className="chart-tb-spacer" /><TxButton size="sm" onClick={cancel}>{t("Cancel")}</TxButton><TxButton size="sm" variant="primary" onClick={close}>{t("Ok")}</TxButton></>}>
     <TxTabs value={tab} onChange={setTab} label={t("Drawing settings")} options={tabs} />
     <div className="chart-form chart-settings-form">
@@ -114,12 +146,27 @@ export function DrawingSettings({ ctx, panelId, chartId, drawingId, tab: opened 
             <TxColorInput aria-label={t("Background color")} value={drawing.style.fillColor ?? ""} onValueChange={fillColor => style({ fillColor })} />
           </TxField>
           <SliderField label={t("Background opacity")} suffix="%" value={Math.round((drawing.style.fillOpacity ?? 0.2) * 100)} min={0} max={100}
-            send={percent => update({ style: { ...drawing.style, fillOpacity: percent / 100 } }, "fillOpacity")} />
+            send={percent => styleField({ fillOpacity: percent / 100 }, "fillOpacity")} />
         </>}
         {EXTENDS.has(drawing.tool) && <div className="chart-style-row">
           <TxCheckbox label={t("Extend left")} checked={drawing.settings.extendLeft === true} onCheckedChange={extendLeft => settings({ extendLeft })} />
           <TxCheckbox label={t("Extend right")} checked={drawing.settings.extendRight === true} onCheckedChange={extendRight => settings({ extendRight })} />
         </div>}
+        {POSITION_TOOLS.has(drawing.tool) && <>
+          <TxField label={t("Text position")} layout="inline">
+            <TxSelect aria-label={t("Text position")} value={drawing.settings.textPosition ?? "right"}
+              onChange={event => settings({ textPosition: event.target.value as "left" | "center" | "right" })}>
+              {[{ value: "left", label: t("Left") }, { value: "center", label: t("Center") }, { value: "right", label: t("Right") }]
+                .map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
+            </TxSelect>
+          </TxField>
+          <div className="chart-style-row">
+            <TxCheckbox label={t("Show border")} checked={drawing.settings.showBorder !== false} onCheckedChange={showBorder => settings({ showBorder })} />
+            <TxCheckbox label={t("Show cost")} checked={drawing.settings.showCost !== false} onCheckedChange={showCost => settings({ showCost })} />
+            {/* Entry, Target and Stop prices (the position's own text), separate from the statistics line. */}
+            <TxCheckbox label={t("Prices")} checked={drawing.settings.showPriceLabels === true} onCheckedChange={showPriceLabels => settings({ showPriceLabels })} />
+          </div>
+        </>}
         {levels.length > 0 && <>
           <div className="chart-style-row">
             <TxCheckbox label={t("Prices")} checked={drawing.settings.showPrices !== false} onCheckedChange={showPrices => settings({ showPrices })} />

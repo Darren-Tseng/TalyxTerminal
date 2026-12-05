@@ -100,9 +100,20 @@ export function magnetOf(value: unknown): Magnet {
   return value === "weak" || value === "strong" ? value : "off";
 }
 
-/** A snap distance in pixels a saved layout names (zero or more, finite), or the default when it names none. */
+/** The farthest a magnet range may reach, in pixels (Chart settings enforces the same bound while typing). */
+export const MAGNET_RANGE_MAX = 500;
+
+/** A snap distance in pixels a saved layout names (zero or more, finite, whole), or the default when it names none. */
 export function magnetRangeOf(value: unknown, fallback: number): number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : fallback;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return fallback;
+  return Math.min(Math.round(value), MAGNET_RANGE_MAX);
+}
+
+/** A weak/strong pair as Chart settings keeps it: both within range, the strong one no nearer than the weak one. */
+export function magnetRanges(weak: unknown, strong: unknown): { weakRange: number; strongRange: number } {
+  const first = magnetRangeOf(weak, DEFAULT_WEAK_RANGE);
+  const second = magnetRangeOf(strong, DEFAULT_STRONG_RANGE);
+  return { weakRange: Math.min(first, second), strongRange: Math.max(first, second) };
 }
 
 /** A layout as the panel runs it: every value a reopened panel must have is set; a workspace saved before one was kept
@@ -112,8 +123,7 @@ export function withLayoutDefaults(layout: Layout): Layout {
   return {
     ...layout,
     magnet: magnetOf(layout.magnet),
-    weakRange: magnetRangeOf(layout.weakRange, DEFAULT_WEAK_RANGE),
-    strongRange: magnetRangeOf(layout.strongRange, DEFAULT_STRONG_RANGE),
+    ...magnetRanges(layout.weakRange, layout.strongRange),
     favoriteTools: place && Number.isFinite(place.x) && Number.isFinite(place.y) && place.x >= 0 && place.y >= 0
       ? { x: place.x, y: place.y, hidden: place.hidden === true }
       : { ...DEFAULT_FAVORITE_TOOLS },
@@ -496,6 +506,11 @@ export function openOverlay(panelId: string, overlay: Overlay | null): void {
 /** The panel UI a reopened panel and a restarted program must have: it is kept in the panel's layout (DEC-8). */
 const KEPT_IN_LAYOUT = ["magnet", "weakRange", "strongRange", "favoriteTools"] as const;
 
+/** Whether a layout already holds this palette place (a fresh object with the same numbers is not a change). */
+function samePlace(before: FavoriteToolsUi | undefined, next: FavoriteToolsUi): boolean {
+  return before !== undefined && before.x === next.x && before.y === next.y && before.hidden === next.hidden;
+}
+
 /** A change of the panel's live UI. The few values the layout keeps are written there too, so the workspace Save stores
     them; the rest stay this activation's. */
 export function setUi(panelId: string, change: Partial<PanelUi>): void {
@@ -504,19 +519,15 @@ export function setUi(panelId: string, change: Partial<PanelUi>): void {
     const ui = { ui: { ...state.ui, [panelId]: next } };
     const layout = state.layouts[panelId];
     if (!layout || !KEPT_IN_LAYOUT.some(key => key in change)) return ui;
-    return {
-      ...ui,
-      layouts: {
-        ...state.layouts,
-        [panelId]: {
-          ...layout,
-          magnet: magnetOf(next.magnet),
-          weakRange: magnetRangeOf(next.weakRange, DEFAULT_WEAK_RANGE),
-          strongRange: magnetRangeOf(next.strongRange, DEFAULT_STRONG_RANGE),
-          favoriteTools: next.favoriteTools ?? { ...DEFAULT_FAVORITE_TOOLS },
-        },
-      },
+    const kept = {
+      magnet: magnetOf(next.magnet),
+      ...magnetRanges(next.weakRange, next.strongRange),
+      favoriteTools: next.favoriteTools ?? { ...DEFAULT_FAVORITE_TOOLS },
     };
+    // Re-picking the value already saved is not a change: a fresh object would mark the workspace unsaved for nothing.
+    if (layout.magnet === kept.magnet && layout.weakRange === kept.weakRange && layout.strongRange === kept.strongRange
+      && samePlace(layout.favoriteTools, kept.favoriteTools)) return ui;
+    return { ...ui, layouts: { ...state.layouts, [panelId]: { ...layout, ...kept } } };
   });
 }
 

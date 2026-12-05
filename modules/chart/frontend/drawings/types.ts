@@ -46,6 +46,8 @@ export interface OverlaySettings {
   showMiddleLine?: boolean; middleLineColor?: string; middleLineWidth?: number; middleLineStyle?: "solid" | "dashed" | "dotted";
   textVerticalAlignment?: "top" | "middle" | "bottom"; accountSize?: number; lotSize?: number; risk?: number; riskMode?: "percent" | "amount";
   leverage?: number; qtyPrecision?: number; targetColor?: string; stopColor?: string; showStatistics?: boolean; compact?: boolean;
+  /** Position tools: draw each box's outline (on unless `false`), and show the entry cost. */
+  showBorder?: boolean; showCost?: boolean;
   source?: "open" | "high" | "low" | "close" | "hl2" | "hlc3" | "ohlc4"; upperDeviation?: number; lowerDeviation?: number;
   upperEnabled?: boolean; lowerEnabled?: boolean; showPearson?: boolean;
 }

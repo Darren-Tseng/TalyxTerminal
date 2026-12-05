@@ -24,7 +24,9 @@ function typedMagnetRange(text: string): number | null {
   return text.trim() === "" ? null : clampMagnetRange(Number(text));
 }
 /** What a chart template keeps: the look, not the time zone. */
-const TEMPLATE_KEYS = ["appearance", "precision", "scales", "statusLine", "alertLine", "footprint", "events"] as const;
+// What a chart template carries: the display keys the backend copies in write_template. A tool's remembered style lives
+// in display.drawingDefaults and is deliberately not one of them, so applying a template never resets every tool's look.
+const TEMPLATE_KEYS = ["appearance", "precision", "scales", "statusLine", "alertLine", "footprint", "events", "keepCenterOnTimeframe"] as const;
 
 export function ChartSettings({ ctx, panelId, chartId }: { ctx: ModuleContext; panelId: string; chartId: string }) {
   const document = useStore(state => state.charts[chartId]?.chart?.document);
@@ -58,10 +60,14 @@ export function ChartSettings({ ctx, panelId, chartId }: { ctx: ModuleContext; p
           ["title", t("Symbol")], ["ohlc", t("OHLC values")], ["change", t("Bar change values")], ["volume", t("Volume")],
           ["indicatorArguments", t("Indicator arguments")], ["indicatorValues", t("Indicator values")],
         ]} />}
-        {page === "scales" && <Checks values={display.scales} onChange={scales => update({ scales })} items={[
-          ["lastPriceLabel", t("Symbol last price label")], ["lastPriceLine", t("Symbol last price line")], ["countdown", t("Countdown to bar close")],
-          ["indicatorLabels", t("Indicator last value labels")],
-        ]} />}
+        {page === "scales" && <>
+          <Checks values={display.scales} onChange={scales => update({ scales })} items={[
+            ["lastPriceLabel", t("Symbol last price label")], ["lastPriceLine", t("Symbol last price line")], ["countdown", t("Countdown to bar close")],
+            ["indicatorLabels", t("Indicator last value labels")],
+          ]} />
+          <TxCheckbox label={t("Keep the visible centre when the timeframe changes")} checked={display.keepCenterOnTimeframe === true}
+            onCheckedChange={keepCenterOnTimeframe => update({ keepCenterOnTimeframe })} />
+        </>}
         {page === "magnet" && <MagnetPage ui={ui} panelId={panelId} />}
         {page === "canvas" && <CanvasPage display={display} update={update} />}
         {page === "events" && <EventsPage events={display.events} assetClass={document.instrument.assetClass} onChange={events => update({ events })} />}

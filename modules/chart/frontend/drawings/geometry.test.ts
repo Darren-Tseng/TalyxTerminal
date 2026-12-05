@@ -164,4 +164,47 @@ describe("TALYX professional overlay geometry", () => {
       }
     }
   });
+
+  it("places a position's text by textPosition and can hide the border and the entry cost", () => {
+    const sizing = { accountSize: 10_000, risk: 1, lotSize: 1, leverage: 1, qtyPrecision: 2 };
+    const withCost = buildOverlayRuntimeData("long_position", points.slice(0, 3), [], undefined, sizing, 1);
+    // entry 100, stop 92 -> risk 8; the risk-limited quantity is 12.5, so the entry cost is 100 x 12.5 x 1.
+    expect(withCost.readout?.values).toMatchObject({ quantity: 12.5, cost: 1250 });
+    expect(withCost.readout?.label).toContain("Cost");
+
+    const runtime = buildOverlayRuntimeData("long_position", points.slice(0, 3), [], undefined,
+      { ...sizing, textPosition: "left", showBorder: false, showCost: false, showPriceLabels: true }, 1);
+    expect(runtime.readout?.label).not.toContain("Cost");
+    const figures = buildOverlayGeometry("long_position", pixels.slice(0, 3), { width: 200, height: 150 }, runtime);
+    expect(figures.filter((figure) => figure.type === "rect").every((figure) => figure.styles?.stroke === false)).toBe(true);
+    const texts = figures.filter((figure) => figure.type === "text");
+    // The statistics line and the three price labels all sit on the left edge's lane.
+    expect(texts).toHaveLength(4);
+    expect(texts.every((figure) => figure.attrs.align === "left")).toBe(true);
+    expect(texts.every((figure) => figure.attrs.x === Math.min(...pixels.slice(0, 3).map((pixel) => pixel.x)) + 4)).toBe(true);
+
+    // The middle lane centres the same text between the box's edges.
+    const centred = buildOverlayGeometry("long_position", pixels.slice(0, 3), { width: 200, height: 150 },
+      buildOverlayRuntimeData("long_position", points.slice(0, 3), [], undefined, { ...sizing, textPosition: "center", showCost: false }, 1));
+    const centredReadout = centred.find((figure) => figure.attrs.text === runtime.readout?.label) ?? centred.find((figure) => figure.type === "text")!;
+    expect(centredReadout.attrs.align).toBe("center");
+    expect(centredReadout.attrs.x).toBe((Math.min(...pixels.slice(0, 3).map((pixel) => pixel.x)) + Math.max(...pixels.slice(0, 3).map((pixel) => pixel.x))) / 2);
+
+    // With no text position saved, the placement these tools always had is kept: labels at the box's right edge, the
+    // readout just past it, and bordered boxes with no price labels until asked for.
+    const plain = buildOverlayGeometry("long_position", pixels.slice(0, 3), { width: 200, height: 150 },
+      buildOverlayRuntimeData("long_position", points.slice(0, 3), [], undefined, sizing, 1));
+    const right = Math.max(...pixels.slice(0, 3).map((pixel) => pixel.x));
+    expect(plain.filter((figure) => figure.type === "rect").every((figure) => figure.styles?.stroke === undefined)).toBe(true);
+    const readout = plain.find((figure) => figure.attrs.text === withCost.readout?.label)!;
+    expect(readout.attrs.align).toBe("left");
+    expect(readout.attrs.x).toBe(right + 8);
+
+    // Choosing the right edge explicitly keeps the lane inside the box instead.
+    const atRight = buildOverlayGeometry("long_position", pixels.slice(0, 3), { width: 200, height: 150 },
+      buildOverlayRuntimeData("long_position", points.slice(0, 3), [], undefined, { ...sizing, textPosition: "right" }, 1));
+    const rightReadout = atRight.find((figure) => figure.attrs.text === withCost.readout?.label)!;
+    expect(rightReadout.attrs.align).toBe("right");
+    expect(rightReadout.attrs.x).toBe(right - 4);
+  });
 });

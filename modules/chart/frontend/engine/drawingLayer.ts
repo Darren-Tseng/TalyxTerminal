@@ -293,7 +293,8 @@ class DrawingRenderer implements IPrimitivePaneRenderer {
           const { x, y, width: w, height: h } = figure.attrs as { x: number; y: number; width: number; height: number };
           const backColor = level !== undefined ? (LEVEL_COLORS[level] ? tokenValue(LEVEL_COLORS[level]) : fill) : (styles.color as string | undefined) ?? fill;
           if (styles.style !== "stroke") { context.fillStyle = withAlpha(backColor, level !== undefined ? 0.12 : opacity); context.fillRect(x, y, w, h); }
-          if (level === undefined) context.strokeRect(x, y, w, h);
+          // A position tool hides its boxes' outlines with {stroke:false}; levels draw no outline of their own.
+          if (level === undefined && styles.stroke !== false) context.strokeRect(x, y, w, h);
           break;
         }
         case "circle": {

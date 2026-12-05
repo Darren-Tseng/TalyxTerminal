@@ -177,11 +177,29 @@ function positionReadout(type: "long_position" | "short_position", points: reado
   const metrics=positionMetrics(type,points,settings,pointValue);
   const ratio=`${type === "long_position" ? t("Long") : t("Short")} R:R ${metrics.rewardRisk == null ? "n/a" : metrics.rewardRisk.toFixed(2)}`;
   const sized=settings?.accountSize===undefined?"":metrics.quantity===null?t(" · Quantity unavailable"):t(" · Qty {quantity} · Target {target} · Stop {stop}", { quantity: metrics.quantity.toFixed(settings.qtyPrecision ?? 2), target: compact(metrics.targetBalance!), stop: compact(metrics.stopBalance!) });
+  // The entry cost is its own sentence so the dictionary keeps the existing "{ratio} · risk …" entry.
+  const cost=settings?.compact||settings?.showCost===false||metrics.cost==null?"":t(" · Cost {cost}", { cost: compact(metrics.cost) });
   return {
     kind: "position",
-    label: settings?.compact?ratio:t("{ratio} · risk {compact}{sized}", { ratio, compact: compact(metrics.risk), sized }),
+    label: settings?.compact?ratio:t("{ratio} · risk {compact}{sized}", { ratio, compact: compact(metrics.risk), sized })+cost,
     values: {...metrics},
   };
+}
+
+/** Where a position tool's text sits across its box: at the left edge, the middle, or the right edge. With no choice
+    saved, the placement these tools have always had is kept (labels at the box's right edge, the readout just past it),
+    so an existing drawing looks the same after upgrading. */
+function positionText(position: OverlaySettings["textPosition"], left: number, right: number): { x: number; readoutX: number; align: "left" | "center" | "right" } {
+  if (position === undefined) return { x: right, readoutX: right + 8, align: "left" };
+  return position === "left" ? { x: left + 4, readoutX: left + 4, align: "left" }
+    : position === "center" ? { x: (left + right) / 2, readoutX: (left + right) / 2, align: "center" }
+      : { x: right - 4, readoutX: right - 4, align: "right" };
+}
+
+/** A position's statistics line, aligned like its price labels (the readout's own 8px inset would leave the box). */
+function positionReadoutFigure(runtime: OverlayRuntimeData, x: number, y: number, align: "left" | "center" | "right"): OverlayGeometryFigure[] {
+  if (runtime.settings?.showAlwaysStats === false && runtime.selected !== true) return [];
+  return runtime.readout ? [{ type: "text", attrs: { x, y: y - 6, text: runtime.readout.label, align, baseline: "bottom" } }] : [];
 }
 
 export function buildOverlayRuntimeData(
@@ -644,12 +662,15 @@ export function buildOverlayGeometry(
       const targetColor = runtime.settings?.targetColor ?? drawingColorToken("--tx-up");
       const stopColor = runtime.settings?.stopColor ?? drawingColorToken("--tx-down");
       const left = Math.min(a.x, b.x, c.x); const right = Math.max(a.x, b.x, c.x);
+      // One lane for all of the tool's text, so the three text positions move the readout and the price labels together.
+      const text = positionText(runtime.settings?.textPosition, left, right);
+      const border = runtime.settings?.showBorder === false ? { stroke: false } : {};
       return [
-        { type: "rect", attrs: { x: left, y: Math.min(a.y, b.y), width: right - left, height: Math.abs(b.y - a.y) }, styles: { color: targetColor } },
-        { type: "rect", attrs: { x: left, y: Math.min(a.y, c.y), width: right - left, height: Math.abs(c.y - a.y) }, styles: { color: stopColor } },
+        { type: "rect", attrs: { x: left, y: Math.min(a.y, b.y), width: right - left, height: Math.abs(b.y - a.y) }, styles: { color: targetColor, ...border } },
+        { type: "rect", attrs: { x: left, y: Math.min(a.y, c.y), width: right - left, height: Math.abs(c.y - a.y) }, styles: { color: stopColor, ...border } },
         line([{ x: left, y: a.y }, { x: right, y: a.y }]),
-        ...(runtime.settings?.showStatistics!==false?readoutFigure(runtime, { x: right, y: a.y-(runtime.settings?.showPriceLabels?20:0) }):[]),
-        ...(runtime.settings?.showPriceLabels?[[t("Entry"),a],[t("Target"),b],[t("Stop"),c]].map(([name,point],index)=>label({x:right,y:(point as OverlayPixelPoint).y},`${name} ${compact(Number(runtime.readout?.values[["entry","target","stop"][index]]??0))}`)):[]),
+        ...(runtime.settings?.showStatistics!==false?positionReadoutFigure(runtime, text.readoutX, a.y-(runtime.settings?.showPriceLabels?20:0), text.align):[]),
+        ...(runtime.settings?.showPriceLabels?[[t("Entry"),a],[t("Target"),b],[t("Stop"),c]].map(([name,point],index)=>({ type: "text" as const, attrs: { x: text.x, y: (point as OverlayPixelPoint).y, text: `${name} ${compact(Number(runtime.readout?.values[["entry","target","stop"][index]]??0))}`, align: text.align, baseline: "bottom" } })):[]),
       ];
     }
     default: return [];

@@ -10,6 +10,7 @@ import type { Drawing } from "../drawings/types";
 import { chartEntry, setAutoScale, type PanelUi } from "../store";
 import type { ChartDocument, ChartState } from "../wire";
 import { isDrawingVisibleOnTimeframe } from "./timeframes";
+import { keepsCenterOnTimeframe, visibleCenterTime } from "./timeframeCenter";
 import type { FeedEvent } from "../feed";
 
 export interface PendingFeedBatch {
@@ -181,8 +182,16 @@ export interface FeedFlushHost {
   readonly futureFor: string;
   readonly calendarAnchoredAt: number | null;
   barsSeries: string;
+  /** The timeframe and instrument of the bars the engine holds (with `barsSeries`: a symbol change and a timeframe
+      change both replace them). */
+  barsTimeframe: string;
+  barsInstrument: string;
   barsBrick: boolean;
   backfilling: boolean;
+  /** Chart settings › Keep the visible centre when the timeframe changes: the middle of the old window, taken at the
+      change and put back once the new series' bars have arrived. */
+  readonly keepCenterAt: number | null;
+  clearKeepCenter(): void;
   readonly series: BindingSeriesManager;
   documentChanged(chart: ChartState): void;
   scaleStale(): boolean;
@@ -212,7 +221,10 @@ export function flushFeedBatch(host: FeedFlushHost, pending: PendingFeedBatch, d
     const seriesChanged = hasBars && host.barsSeries !== (host.document?.series.seriesId ?? "");
     if (hasBars) {
       host.barsSeries = host.document?.series.seriesId ?? "";
+      host.barsTimeframe = host.document?.series.timeframe ?? "";
+      host.barsInstrument = host.document?.series.instrumentId ?? "";
       host.barsBrick = host.document ? BRICK_CHART_TYPES.has(host.document.chartType) : false;
+      host.clearKeepCenter();
     }
     // Run resetView BEFORE showFocus inside build() so scaleStale() never discards a pending focus range.
     host.build(seriesChanged);
@@ -226,12 +238,22 @@ export function flushFeedBatch(host: FeedFlushHost, pending: PendingFeedBatch, d
     const seriesChanged = hasBars && host.barsSeries !== (host.document?.series.seriesId ?? "");
     const brickNow = host.document ? BRICK_CHART_TYPES.has(host.document.chartType) : false;
     const brickChanged = hasBars && host.barsBrick !== brickNow;
+    // Chart settings › Keep the visible centre when the timeframe changes: the new bars lie on other times, so the view
+    // is opened at the time the middle of the old window showed (centreOn also marks the move user-driven, so the right
+    // margin never pulls the view back to the newest bar). A symbol or brick change still resets to the newest bar.
+    const keepCenter = seriesChanged && !brickChanged
+      && keepsCenterOnTimeframe(host.document, { instrumentId: host.barsInstrument, timeframe: host.barsTimeframe });
+    const center = keepCenter ? host.keepCenterAt ?? visibleCenterTime(host.view) : null;
     host.view.setFormat(host.format());
     host.view.setBars(feed.bars, feed.boxSize);
-    if (seriesChanged || brickChanged) { host.view.resetView(); setAutoScale(host.chartId, true); }
+    if (center !== null) host.view.centerOn(center);
+    else if (seriesChanged || brickChanged) { host.view.resetView(); setAutoScale(host.chartId, true); }
     if (hasBars) {
       host.barsSeries = host.document?.series.seriesId ?? "";
+      host.barsTimeframe = host.document?.series.timeframe ?? "";
+      host.barsInstrument = host.document?.series.instrumentId ?? "";
       host.barsBrick = brickNow;
+      host.clearKeepCenter();
     }
     host.backfilling = false;
     if (host.document && host.document.instrument.calendarId !== "24_7" && host.calendarAnchoredAt === null && feed.bars.time.length) {

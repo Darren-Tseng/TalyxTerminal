@@ -6,6 +6,11 @@ import { t } from "../i18n";
 import type { DrawingLayer } from "../engine/drawingLayer";
 import { constrainDrawingPointer, positionPixels } from "./interactionGeometry";
 import { magnetRange, magnetTarget, type Magnet } from "./magnet";
+import type { DrawingDefaults } from "./defaults";
+
+/** Either the looked-up map or a getter that reads the chart document when the drawing is made: the getter keeps the
+    controller in step with `display.drawingDefaults` without the binding having to push options again. */
+export type DrawingDefaultsSource = DrawingDefaults | (() => DrawingDefaults);
 import { overlayInteraction, overlayTool, type OverlayType } from "./registry";
 import type { Drawing, Point } from "./types";
 
@@ -39,8 +44,10 @@ export interface DrawingControllerEvents {
   menu(id: string, clientX: number, clientY: number): void;
 }
 
-/** `weakRange` and `strongRange`: how near a bar's OHLC (pixels) a point snaps for each magnet. */
-export interface DrawingOptions { magnet: Magnet; weakRange: number; strongRange: number; keepDrawing: boolean }
+/** `weakRange` and `strongRange`: how near a bar's OHLC (pixels) a point snaps for each magnet.
+    `defaults`: each tool's last style and settings (`display.drawingDefaults`), applied to a new drawing;
+    omitted, a new drawing starts with empty style and settings, as before. */
+export interface DrawingOptions { magnet: Magnet; weakRange: number; strongRange: number; keepDrawing: boolean; defaults?: DrawingDefaultsSource }
 
 type Drag = { layer: DrawingLayer; pane: number; id: string; handle: number | null; x0: number; y0: number; original: Drawing; pixels: { x: number; y: number }[]; moved: boolean };
 type Making = { layer: DrawingLayer; pane: PaneHit; drawing: Drawing; placed: number; pressed: boolean };
@@ -173,9 +180,13 @@ export class DrawingController {
         if (!target || !stop) return;
         points = [point, target, stop];
       }
+      // The tool's last look, when the chart knows it; otherwise the empty style and settings of before.
+      const defaults = typeof this.options.defaults === "function" ? this.options.defaults() : this.options.defaults;
+      const preset = defaults?.[tool];
       const drawing: Drawing = {
         id: newId(), tool, points, paneId: hit.paneId,
-        text: contract.textMode === "required" ? DEFAULT_TEXT : null, style: {}, settings: {}, visibility: {}, locked: false, visible: true,
+        text: contract.textMode === "required" ? DEFAULT_TEXT : null, style: { ...(preset?.style ?? {}) }, settings: { ...(preset?.settings ?? {}) },
+        visibility: {}, locked: false, visible: true,
       };
       this.making = { layer, pane: hit, drawing, placed: 1, pressed };
       if (count === 1 || position) { this.finish(); return; }
