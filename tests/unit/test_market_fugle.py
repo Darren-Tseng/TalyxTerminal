@@ -160,6 +160,9 @@ def test_fugle_catalog_lists_twse_tpex_funds_and_indices_with_their_suffix(tmp_p
             # A name search reaches the Taiwan listing (the index holds the exchange's own name).
             found = await market.instruments.search({"query": "台積電", "markets": ["TW"]})
             assert [item["instrument"]["symbol"] for item in found["results"]][:1] == ["2330.TW"]
+            # The OTC group names its exchange too: a lone market=OTC is answered against TWSE and comes back empty.
+            otc_queries = [item["params"] for item in egress.requests if item["params"].get("market") == "OTC"]
+            assert otc_queries and all(item.get("exchange") == "TPEx" for item in otc_queries), otc_queries
         finally:
             await market.close()
     run(scenario())

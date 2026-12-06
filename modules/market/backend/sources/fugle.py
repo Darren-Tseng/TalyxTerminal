@@ -60,8 +60,9 @@ _DAILY_SPAN_DAYS = 359
 _INTRADAY_SPAN = 30 * DAY_NS
 _DAILY_ROWS = 260
 _INTRADAY_ROWS = {"1m": 8100, "3m": 2700, "5m": 1620, "10m": 810, "15m": 540, "30m": 270}
-# The catalog asks each group with its market or exchange named so the answer says which it is.
-_TICKERS = (("EQUITY", {"market": "TSE"}, "TWSE"), ("EQUITY", {"market": "OTC"}, "TPEx"),
+# The catalog asks each group with its market or exchange named so the answer says which it is. The OTC group
+# names its exchange as well: the API answers a lone `market=OTC` against TWSE, which matches no row at all.
+_TICKERS = (("EQUITY", {"market": "TSE"}, "TWSE"), ("EQUITY", {"market": "OTC", "exchange": "TPEx"}, "TPEx"),
             ("INDEX", {"exchange": "TWSE"}, "TWSE"), ("INDEX", {"exchange": "TPEx"}, "TPEx"))
 _DAILY_DELAY = "PT3H"  # daily bars are published by 16:30 Taipei time, three hours after the 13:30 close
 
