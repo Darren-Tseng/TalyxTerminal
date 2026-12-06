@@ -334,9 +334,24 @@ export function constrainDrawingPointer(type:OverlayType,anchor:OverlayPixelPoin
 }
 
 /** TradingView's one-click Long and Short Position, in pane pixels so the defaults follow the chart in view: entry where
-    clicked, target and stop a tenth of the pane's height away (the target above for a long, below for a short), the box
-    20 bars wide. Gives the target and the stop. */
-export function positionPixels(type:"long_position"|"short_position",entry:OverlayPixelPoint,paneHeight:number,barSpacing:number):[OverlayPixelPoint,OverlayPixelPoint] {
-  const away=paneHeight/10*(type==="long_position"?-1:1),x=entry.x+20*barSpacing;
+    clicked, target and stop a tenth of the pane's height away (the target above for a long, below for a short). The box is
+    20 bars wide, but never narrower than 120px (a zoomed-out chart would otherwise make it a few pixels wide) nor wider than
+    a third of the pane (a narrow chart would otherwise push it off the price scale). Gives the target and the stop. */
+export function positionPixels(type:"long_position"|"short_position",entry:OverlayPixelPoint,paneHeight:number,barSpacing:number,paneWidth:number):[OverlayPixelPoint,OverlayPixelPoint] {
+  const away=paneHeight/10*(type==="long_position"?-1:1);
+  // A pane that cannot report a width (hidden, still laying out) keeps the floor rather than collapsing the box.
+  const width=Math.min(Math.max(20*barSpacing,120),paneWidth>0?paneWidth/3:Number.POSITIVE_INFINITY),x=entry.x+width;
   return [{x,y:entry.y+away},{x,y:entry.y-away}];
+}
+
+/** The resize cursor a position tool's edge asks for: the top and bottom rows move the target and stop prices with an
+    up/down drag, the two time edges move sideways. */
+export function overlayEdgeCursor(edge: OverlayEdge): "ns-resize" | "ew-resize" {
+  return edge === "top" || edge === "bottom" ? "ns-resize" : "ew-resize";
+}
+
+/** The cursor over a control handle: a position edge keeps its own resize direction, every other point handle the plain
+    pointer. */
+export function overlayHandleCursor(handle: OverlayControlHandle): "ns-resize" | "ew-resize" | "pointer" {
+  return handle.edge ? overlayEdgeCursor(handle.edge) : "pointer";
 }

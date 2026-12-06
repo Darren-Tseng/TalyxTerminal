@@ -8,7 +8,7 @@ import type {
 } from "lightweight-charts";
 import type { CanvasRenderingTarget2D } from "fancy-canvas";
 import { buildOverlayGeometry, buildOverlayRuntimeData, type OverlayGeometryFigure, type OverlayPixelPoint, type OverlayRuntimeData } from "../drawings/geometry";
-import { anchorHandlesAtY, overlayControlHandles, hitTestOverlayInteractionSurface, type OverlayControlHandle, type OverlayEdge, type OverlayInteractionHit } from "../drawings/interactionGeometry";
+import { anchorHandlesAtY, overlayControlHandles, overlayHandleCursor, hitTestOverlayInteractionSurface, type OverlayControlHandle, type OverlayEdge, type OverlayInteractionHit } from "../drawings/interactionGeometry";
 import { overlayInteraction, type OverlayType } from "../drawings/registry";
 import { POSITION_TOOLS } from "../drawings/defaults";
 import { createAnchoredVwapAccumulator, regressionValueAt } from "../drawings/statisticalOverlays";
@@ -18,7 +18,10 @@ import { logicalToX, type TimeMap } from "./timeMap";
 import { withAlpha, type ChartColors } from "./theme";
 import { contrastInk, tokenValue } from "@talyx/sdk";
 
-export interface DrawingFocus { selected: string | null; hovered: string | null; hoveredHandle: string | null; dragging: boolean }
+/** What the pointer is doing with one pane's drawings. `dragCursor` is the cursor a running drag holds under the pointer
+    (a position edge keeps its resize direction, the whole drawing grabs), so it does not fall back to the hover's cursor
+    when the pointer leaves the shape. */
+export interface DrawingFocus { selected: string | null; hovered: string | null; hoveredHandle: string | null; dragging: boolean; dragCursor: string | null }
 
 export interface DrawingLayerContext {
   timeMap(): TimeMap;
@@ -55,7 +58,7 @@ export class DrawingLayer implements ISeriesPrimitive<number> {
   private stale = true;
   private priceViews: AxisLabel[] = [];
   private timeViews: AxisLabel[] = [];
-  readonly focus: DrawingFocus = { selected: null, hovered: null, hoveredHandle: null, dragging: false };
+  readonly focus: DrawingFocus = { selected: null, hovered: null, hoveredHandle: null, dragging: false, dragCursor: null };
   private readonly view: IPrimitivePaneView;
 
   constructor(private readonly context: DrawingLayerContext) {
@@ -139,9 +142,16 @@ export class DrawingLayer implements ISeriesPrimitive<number> {
   }
 
   hitTest(x: number, y: number): PrimitiveHoveredItem | null {
+    // A drag holds the grabbed edge's own cursor under the pointer, even once the pointer has left the drawing (else the
+    // cursor would wrongly turn back into the hover's move/pointer).
+    if (this.focus.dragging && this.focus.dragCursor) {
+      return { externalId: this.focus.selected ?? "", zOrder: "top", cursorStyle: this.focus.dragCursor };
+    }
     const found = this.hit(x, y);
     if (!found) return null;
-    return { externalId: found.drawing.id, zOrder: "top", cursorStyle: found.hit.kind === "handle" ? "pointer" : this.focus.dragging ? "grabbing" : "move" };
+    const cursorStyle = found.hit.kind === "handle" ? overlayHandleCursor(found.hit.handle)
+      : this.focus.dragging ? "grabbing" : "move";
+    return { externalId: found.drawing.id, zOrder: "top", cursorStyle };
   }
 
   private ensure(): void {

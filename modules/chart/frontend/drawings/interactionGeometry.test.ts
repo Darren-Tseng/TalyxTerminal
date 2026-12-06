@@ -4,20 +4,38 @@ import {
   anchorHandlesAtY,
   hitTestOverlayInteractionSurface,
   overlayControlHandles,
+  overlayEdgeCursor,
+  overlayHandleCursor,
   positionPixels,
 } from "./interactionGeometry";
 
 describe("one-click position", () => {
   it("puts a long's target above and stop below the entry, a tenth of the pane away, 20 bars to the right", () => {
-    expect(positionPixels("long_position", { x: 100, y: 300 }, 500, 6)).toEqual([{ x: 220, y: 250 }, { x: 220, y: 350 }]);
+    expect(positionPixels("long_position", { x: 100, y: 300 }, 500, 6, 600)).toEqual([{ x: 220, y: 250 }, { x: 220, y: 350 }]);
   });
 
   it("puts a short's target below and stop above", () => {
-    expect(positionPixels("short_position", { x: 100, y: 300 }, 500, 6)).toEqual([{ x: 220, y: 350 }, { x: 220, y: 250 }]);
+    expect(positionPixels("short_position", { x: 100, y: 300 }, 500, 6, 600)).toEqual([{ x: 220, y: 350 }, { x: 220, y: 250 }]);
   });
 
   it("follows the chart in view: a taller pane and wider bars move them further", () => {
-    expect(positionPixels("long_position", { x: 0, y: 400 }, 800, 12)).toEqual([{ x: 240, y: 320 }, { x: 240, y: 480 }]);
+    expect(positionPixels("long_position", { x: 0, y: 400 }, 800, 12, 900)).toEqual([{ x: 240, y: 320 }, { x: 240, y: 480 }]);
+  });
+
+  it("keeps a 120px-wide floor on a zoomed-out chart instead of a few pixels", () => {
+    // 20 bars at 3px each is only 60px: the box must stay wide enough to see and drag.
+    expect(positionPixels("long_position", { x: 100, y: 300 }, 500, 3, 600)[0].x).toBe(220);
+    expect(positionPixels("short_position", { x: 100, y: 300 }, 500, 1, 600)[0].x).toBe(220);
+  });
+
+  it("caps the default width at a third of the pane on a narrow chart", () => {
+    // 20 bars at 30px each is 600px; a 300px pane gets a third of it (100px) so the box stays inside the chart.
+    expect(positionPixels("long_position", { x: 100, y: 300 }, 500, 30, 300)[0].x).toBe(200);
+  });
+
+  it("keeps the floor on a pane that reports no width yet", () => {
+    // A hidden or still-laying-out pane reports 0: never collapse the box to nothing.
+    expect(positionPixels("long_position", { x: 100, y: 300 }, 500, 1, 0)[0].x).toBe(220);
   });
 });
 
@@ -112,6 +130,22 @@ describe("a position's control handles are its four edges", () => {
     expect(hitTestOverlayInteractionSurface(surface, { x: 258, y: 320 })).toMatchObject({
       kind: "handle", handle: { id: "derived:edge:right", edge: "right" },
     });
+  });
+});
+
+describe("a handle's cursor follows what it moves", () => {
+  it("asks for up/down resizes on a position's price edges and sideways ones on its time edges", () => {
+    const handles = overlayControlHandles("long_position", [{ x: 100, y: 300 }, { x: 220, y: 250 }, { x: 220, y: 350 }]);
+    expect(handles.map((handle) => overlayHandleCursor(handle))).toEqual(["ns-resize", "ns-resize", "ew-resize", "ew-resize"]);
+    expect(overlayEdgeCursor("top")).toBe("ns-resize");
+    expect(overlayEdgeCursor("bottom")).toBe("ns-resize");
+    expect(overlayEdgeCursor("left")).toBe("ew-resize");
+    expect(overlayEdgeCursor("right")).toBe("ew-resize");
+  });
+
+  it("keeps the plain pointer on handles that are not an edge", () => {
+    const [start] = overlayControlHandles("trendline", [{ x: 0, y: 0 }, { x: 100, y: 100 }]);
+    expect(overlayHandleCursor(start)).toBe("pointer");
   });
 });
 

@@ -22,11 +22,12 @@ function elementStub() {
 
 function layerStub() {
   return {
-    focus: { selected: null, hovered: null, hoveredHandle: null, dragging: false },
+    focus: { selected: null, hovered: null, hoveredHandle: null, dragging: false, dragCursor: null },
+    width: 600,
     height: 300,
     barSpacing: () => 5,
     toPixel: (point: { price: number }) => ({ x: 20, y: point.price }),
-    fromPixel: (_x: number, y: number) => ({ time: 1_000, price: y }),
+    fromPixel: (x: number, y: number) => ({ time: 1_000 + Math.round(x), price: y }),
     barAt: () => null,
     priceToY: (price: number) => price,
     setPreview: () => {},
@@ -134,6 +135,9 @@ describe("a new drawing starts from the tool's last look", () => {
     fire("mousedown");
     const drawing = added(commands);
     expect(drawing.points).toHaveLength(3);
+    // The stub pane is 600px wide and its bars are 5px: 20 bars is 100px, raised to the 120px floor, so the target and the
+    // stop sit 120px right of the entry (time 1020 -> 1140).
+    expect(drawing.points.map(point => point.time)).toEqual([1_020, 1_140, 1_140]);
     expect(drawing.style).toEqual({ color: "#123456" });
     expect(drawing.settings).toEqual({ textPosition: "left", showBorder: false, showCost: false });
   });
@@ -173,7 +177,8 @@ function dragLayer(
 ) {
   let preview: Drawing | null = null;
   const layer = {
-    focus: { selected: null, hovered: null, hoveredHandle: null, dragging: false },
+    focus: { selected: null, hovered: null, hoveredHandle: null, dragging: false, dragCursor: null },
+    width: 600,
     height: 300,
     barSpacing: () => 5,
     toPixel: (point: { price: number }) => ({ x: 20, y: point.price }),
@@ -315,6 +320,53 @@ describe("cancelling a drag restores the layer's idle state", () => {
     expect(layer.focus.dragging).toBe(false);
     expect(layer.previewDrawing).toBeNull();
     expect(commands).toHaveLength(0);
+  });
+});
+
+describe("a drag keeps the grabbed handle's cursor", () => {
+  const hitOf = (handle: Record<string, unknown>) => ({ kind: "handle", handle });
+  const edge = (direction: "top" | "bottom" | "left" | "right") =>
+    hitOf({ id: `derived:edge:${direction}`, kind: "derived", role: `${direction} edge`, edge: direction, point: { x: 160, y: 120 } });
+
+  it("holds a price edge's up/down cursor for the whole drag and drops it on release", () => {
+    const drawing = positionDrawing();
+    const layer = dragLayer(drawing, { hit: { drawing, hit: edge("top") } });
+    const { fire, fireDocument } = dragHarness(layer);
+    fire("mousedown", { clientX: 160, clientY: 120 });
+    expect(layer.focus.dragCursor).toBe("ns-resize");
+    fireDocument("mousemove", { clientX: 160, clientY: 140 });
+    expect(layer.focus.dragCursor).toBe("ns-resize");
+    fireDocument("mouseup", { button: 0 });
+    expect(layer.focus.dragCursor).toBeNull();
+  });
+
+  it("holds a time edge's sideways cursor", () => {
+    const drawing = positionDrawing();
+    const layer = dragLayer(drawing, { hit: { drawing, hit: edge("left") } });
+    const { fire } = dragHarness(layer);
+    fire("mousedown", { clientX: 20, clientY: 105 });
+    expect(layer.focus.dragCursor).toBe("ew-resize");
+  });
+
+  it("grabs while the whole box is dragged", () => {
+    const drawing = positionDrawing();
+    const layer = dragLayer(drawing, {
+      hit: { drawing, hit: { kind: "geometry", geometry: { figureIndex: 0, figureKey: null, distance: 0 } } },
+    });
+    const { fire } = dragHarness(layer);
+    fire("mousedown", { clientX: 100, clientY: 100 });
+    expect(layer.focus.dragCursor).toBe("grabbing");
+  });
+
+  it("drops the cursor when Esc cancels the drag, like the dragging flag", () => {
+    const drawing = positionDrawing();
+    const layer = dragLayer(drawing, { hit: { drawing, hit: edge("bottom") } });
+    const { fire, fireDocument } = dragHarness(layer);
+    fire("mousedown", { clientX: 160, clientY: 90 });
+    fireDocument("mousemove", { clientX: 160, clientY: 70 });
+    expect(layer.focus.dragCursor).toBe("ns-resize");
+    fire("keydown", { key: "Escape" });
+    expect(layer.focus.dragCursor).toBeNull();
   });
 });
 

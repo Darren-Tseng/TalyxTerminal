@@ -5,7 +5,7 @@ import { t } from "../i18n";
    commits one command, which goes through the chart document like every other change. Magnet and Shift work in pixels.
    A continuous tool (the brush) commits the whole path the pointer took, not a line between its two ends. */
 import type { DrawingLayer } from "../engine/drawingLayer";
-import { constrainDrawingPointer, positionPixels, type OverlayControlHandle, type OverlayEdge } from "./interactionGeometry";
+import { constrainDrawingPointer, overlayEdgeCursor, positionPixels, type OverlayControlHandle, type OverlayEdge } from "./interactionGeometry";
 import { magnetRange, magnetTarget, type Magnet } from "./magnet";
 import { extendStroke, type StrokeSample } from "./stroke";
 import type { DrawingDefaults } from "./defaults";
@@ -110,6 +110,7 @@ export class DrawingController {
     if (this.drag) {
       this.drag.layer.setPreview(null);
       this.drag.layer.focus.dragging = false;
+      this.drag.layer.focus.dragCursor = null;
       this.drag = null;
       this.stopDocument();
     }
@@ -176,6 +177,9 @@ export class DrawingController {
     const pixels = drawing.points.map(point => layer.toPixel(point)!);
     this.drag = { layer, pane: hit.pane, id: drawing.id, handle, x0: hit.x, y0: hit.y, original: drawing, pixels, moved: false };
     layer.focus.dragging = true;
+    // The layer's hit test keeps this cursor for the whole gesture: a grabbed edge keeps its resize direction, anything
+    // else (a point anchor or the whole drawing) grabs.
+    layer.focus.dragCursor = handle?.kind === "edge" ? overlayEdgeCursor(handle.edge) : "grabbing";
     this.startDocument();
   };
 
@@ -191,7 +195,7 @@ export class DrawingController {
       // A position is placed whole by one click (TradingView); its target and stop are then dragged where wanted.
       const position = tool === "long_position" || tool === "short_position";
       if (position) {
-        const [target, stop] = positionPixels(tool, layer.toPixel(point)!, layer.height, layer.barSpacing()).map(pixel => layer.fromPixel(pixel.x, pixel.y));
+        const [target, stop] = positionPixels(tool, layer.toPixel(point)!, layer.height, layer.barSpacing(), layer.width).map(pixel => layer.fromPixel(pixel.x, pixel.y));
         if (!target || !stop) return;
         points = [point, target, stop];
       }
@@ -354,6 +358,7 @@ export class DrawingController {
     this.drag = null;
     this.stopDocument();
     drag.layer.focus.dragging = false;
+    drag.layer.focus.dragCursor = null;
     const preview = drag.layer.previewDrawing;
     if (drag.moved && preview) {
       // A volume profile's anchors ride its point of control, so a released drag writes the current prices back.

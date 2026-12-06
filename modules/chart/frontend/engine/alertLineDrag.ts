@@ -7,6 +7,15 @@ import type { AlertLine } from "./alertLines";
 /** How near an alert line's own y the pointer grabs it. */
 export const ALERT_GRAB = 4;
 
+/** Charts whose alert line owns the pointer's cursor right now: the pointer is over a draggable line or dragging one.
+    The chart element's cursor then belongs to AlertLineDrag, and the chart's crosshair handler must not overwrite it. */
+const CURSOR_OWNERS = new WeakSet<HTMLElement>();
+
+/** Whether an alert line owns the chart element's cursor: the pointer is hovering a draggable line or dragging one. The
+    chart's crosshair handler asks before it sets a cursor from the crosshair, which would otherwise wipe the resize
+    cursor on every crosshair move. */
+export function alertLineOwnsCursor(element: HTMLElement): boolean { return CURSOR_OWNERS.has(element); }
+
 export interface AlertLineDragHost {
   element: HTMLElement;
   /** The price pane's index and a client point in its plot coordinates, or null outside a pane. */
@@ -62,18 +71,37 @@ export class AlertLineDrag {
     element.removeEventListener("mousedown", this.mouseDown, true);
     element.removeEventListener("keydown", this.key, true);
     if (this.drag) this.end("gone");
+    // A hover cursor left on a chart that is going away must not keep claiming the element.
+    this.giveCursor(this.cursorSet);
   }
 
   /** Whether alert lines can be dragged: off while a drawing tool is armed and owns the pointer. */
   setEditing(enabled: boolean): void {
     if (enabled === this.enabled) return;
-    if (!enabled) { this.end("cancel", false); this.cursorSet = false; }
+    // A tool being armed takes the pointer: the drag is put back and the hover cursor handed over without touching the
+    // tool's own cursor (the controller sets it before this call).
+    if (!enabled) { this.end("cancel", false); this.giveCursor(false); }
     this.enabled = enabled;
   }
 
   /** The alert lines changed under a drag: a line whose alert left the chart ends the drag. */
   linesChanged(): void {
     if (this.drag && !this.host.hasLine(this.drag.key)) this.end("gone");
+  }
+
+  /** Puts the alert line's resize cursor on the chart element and records that the line owns it. */
+  private takeCursor(): void {
+    CURSOR_OWNERS.add(this.host.element);
+    this.cursorSet = true;
+    this.host.element.style.cursor = "ns-resize";
+  }
+
+  /** Gives the cursor back: `restore` puts `cursor` back on the element (false leaves the one another owner set, e.g. an
+      armed drawing tool's crosshair), and the alert line stops owing it either way. */
+  private giveCursor(restore: boolean, cursor = ""): void {
+    CURSOR_OWNERS.delete(this.host.element);
+    this.cursorSet = false;
+    if (restore) this.host.element.style.cursor = cursor;
   }
 
   /** A price at the chart's precision: a dragged line lands on a value the scale can show. */
@@ -95,9 +123,9 @@ export class AlertLineDrag {
     this.drag = null;
     try { if (this.host.element.hasPointerCapture(drag.pointerId)) this.host.element.releasePointerCapture(drag.pointerId); } catch { /* already released */ }
     this.host.setPanning(true);
-    // Every outcome puts the pointer's own cursor back, the line disappearing under the drag included.
-    if (restoreCursor) this.host.element.style.cursor = this.enabled ? drag.cursor : "";
-    this.cursorSet = false;
+    // Every outcome puts the pointer's own cursor back, the line disappearing under the drag included; the alert line
+    // stops owning the cursor either way.
+    this.giveCursor(restoreCursor, this.enabled ? drag.cursor : "");
     if (outcome === "gone") return;
     if (outcome === "move") { if (drag.price !== drag.original) this.host.onMoved(drag.alertId, drag.price); return; }
     this.host.preview(drag.key, drag.original);
@@ -119,7 +147,7 @@ export class AlertLineDrag {
     this.drag = { pointerId: event.pointerId, key: line.key, alertId: line.alertId, original: line.price, price: line.price, offset: price - line.price, cursor };
     try { this.host.element.setPointerCapture(event.pointerId); } catch { /* the pointer still moves over the element */ }
     this.host.setPanning(false);
-    this.host.element.style.cursor = "ns-resize";
+    this.takeCursor();
   };
 
   /** The compatibility press after an alert's pointer press: the engine starts panning from mousedown, so it stops here. */
@@ -142,8 +170,7 @@ export class AlertLineDrag {
     const hit = this.host.paneAt(event.clientX, event.clientY);
     const near = !!hit && hit.pane === this.host.pricePane() && this.host.lineAt(hit.y) !== null;
     if (near === this.cursorSet) return;
-    this.cursorSet = near;
-    this.host.element.style.cursor = near ? "ns-resize" : "";
+    if (near) this.takeCursor(); else this.giveCursor(true);
   };
 
   private readonly pointerUp = (event: PointerEvent) => {

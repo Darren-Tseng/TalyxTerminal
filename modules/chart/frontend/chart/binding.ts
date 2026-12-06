@@ -20,6 +20,7 @@ import { OrderFlowController } from "./orderFlowController";
 import { ChartViewSync, backfillChartHistory, fetchOlderHistory, focusMatchesChart, isNonNegativeAsset, loadCalendarFuture, showChartFocus } from "./bindingHistory";
 import { BindingEventsManager, BindingResearchManager, type EventMarkCallbacks } from "./bindingOverlays";
 import { linesFromAlerts, withPrice } from "../engine/alertLines";
+import { alertLineOwnsCursor } from "../engine/alertLineDrag";
 import { wheelZoomSensitivity } from "./wheelZoomSetting";
 import { BindingSeriesManager, createPendingFeedBatch, flushFeedBatch, recordFeedEvent, type FeedFlushHost } from "./bindingStream";
 
@@ -297,7 +298,9 @@ export class ChartBinding {
       }
       if (this.eventCallbacks) {
         const badge = at && this.pointerInside && at.paneIndex === view.pricePane ? this.eventMarks.badgeAt(at.x, at.y) : null;
-        this.element.style.cursor = badge ? "pointer" : "";
+        // A draggable alert line owns the element's cursor while the pointer is over it or dragging it (the engine's canvas
+        // inherits the element's cursor, so this write would wipe its resize cursor on every crosshair move).
+        if (!alertLineOwnsCursor(this.element)) this.element.style.cursor = badge ? "pointer" : "";
         this.eventCallbacks.onHover(badge);
       }
       if (at?.fromPointer) {
