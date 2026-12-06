@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import Field
 from talyx_sdk import ContractError
@@ -35,6 +35,16 @@ module.setting("alertPopup", bool, True, title="Show popup", group="New alerts",
                description="Whether a new alert starts with a desktop popup; each alert can change it.")
 module.setting("alertSound", bool, True, title="Play sound", group="New alerts",
                description="Whether a new alert starts with a sound; each alert can change it.")
+module.setting("alertSoundId", Literal["default", "chime", "bell", "pulse", "ping"], "default",
+               title="Alert sound", group="New alerts",
+               description="Default sound played when an alert fires; each alert can pick a built-in or custom sound.",
+               options={"default": "Default", "chime": "Chime", "bell": "Bell", "pulse": "Pulse", "ping": "Ping"})
+module.setting("alertSoundDuration", Annotated[int, Field(ge=0, le=60)], 0,
+               title="Sound duration (seconds)", group="New alerts",
+               description="How long the alert sound plays (0 plays once; 1–60 loops for that many seconds).")
+module.setting("alertSoundVolume", Annotated[int, Field(ge=0, le=100)], 80,
+               title="Sound volume (%)", group="New alerts",
+               description="Alert sound volume from 0 to 100 without changing the system volume.")
 module.setting("wheelZoomSensitivity", Annotated[float, Field(ge=0.1, le=3.0)], 0.7, title="Wheel zoom sensitivity",
                group="Chart",
                description="How fast the mouse wheel zooms the chart: 1 is the standard speed, lower is slower. "
@@ -76,7 +86,12 @@ async def alert_fired(params: m.AlertFilter, call: Call, cursor=None) -> AsyncIt
 async def start(ctx: Context) -> None:
     global app
     directories = await ctx.platform.storage()
-    app = ChartApp(ctx, Path(directories["dataDir"]), Path(directories["userDir"]) / "indicators")
+    app = ChartApp(
+        ctx,
+        Path(directories["dataDir"]),
+        Path(directories["userDir"]) / "indicators",
+        Path(directories["userDir"]) / "module-files" / "chart" / "sounds",
+    )
     app.warm()  # the Pine worker pool and the catalog, before the frontend asks
     await migration.start_migration(app)
     # subscribed before the open workspaces are listed, so one opening in between is not missed

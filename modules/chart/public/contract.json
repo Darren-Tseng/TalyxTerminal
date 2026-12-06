@@ -532,6 +532,54 @@
    },
    "default": true
   },
+  "alertSoundId": {
+   "title": "Alert sound",
+   "description": "Default sound played when an alert fires; each alert can pick a built-in or custom sound.",
+   "globalOnly": false,
+   "group": "New alerts",
+   "schema": {
+    "enum": [
+     "default",
+     "chime",
+     "bell",
+     "pulse",
+     "ping"
+    ],
+    "type": "string"
+   },
+   "default": "default",
+   "options": {
+    "default": "Default",
+    "chime": "Chime",
+    "bell": "Bell",
+    "pulse": "Pulse",
+    "ping": "Ping"
+   }
+  },
+  "alertSoundDuration": {
+   "title": "Sound duration (seconds)",
+   "description": "How long the alert sound plays (0 plays once; 1–60 loops for that many seconds).",
+   "globalOnly": false,
+   "group": "New alerts",
+   "schema": {
+    "type": "integer",
+    "maximum": 60,
+    "minimum": 0
+   },
+   "default": 0
+  },
+  "alertSoundVolume": {
+   "title": "Sound volume (%)",
+   "description": "Alert sound volume from 0 to 100 without changing the system volume.",
+   "globalOnly": false,
+   "group": "New alerts",
+   "schema": {
+    "type": "integer",
+    "maximum": 100,
+    "minimum": 0
+   },
+   "default": 80
+  },
   "wheelZoomSensitivity": {
    "title": "Wheel zoom sensitivity",
    "description": "How fast the mouse wheel zooms the chart: 1 is the standard speed, lower is slower. Values are kept between 0.1 and 3.0.",
@@ -584,6 +632,46 @@
      ],
      "default": null,
      "title": "Mobile"
+    },
+    "soundId": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Soundid"
+    },
+    "soundDuration": {
+     "anyOf": [
+      {
+       "maximum": 60,
+       "minimum": 0,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Soundduration"
+    },
+    "soundVolume": {
+     "anyOf": [
+      {
+       "maximum": 100,
+       "minimum": 0,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Soundvolume"
     }
    },
    "title": "AlertChannels",

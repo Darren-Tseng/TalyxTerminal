@@ -68,7 +68,7 @@ export interface OverlayRuntimeData {
   anchorValues?: readonly number[];
   /** Exact value-domain levels, projected through the active pane axis by the adapter. */
   levelValues?: readonly number[];
-  projectedLevels?: readonly OverlayPixelPoint[];
+  projectedLevels?: readonly (OverlayPixelPoint | null)[];
   anchoredVwap?: readonly Pick<AnchoredVwapPoint, "dataIndex" | "timestamp" | "value">[];
   regression?: RegressionResult;
   volumeProfile?: VolumeProfile;
@@ -337,6 +337,7 @@ function horizontalFib(type: "fib" | "fib_extension", a: OverlayPixelPoint, b: O
   (runtime.levels ?? []).forEach((ratio, index) => {
     const row = levelRow(runtime, ratio);
     if (!row.visible) return;
+    if (runtime.projectedLevels && runtime.projectedLevels[index] == null) return;
     const y = runtime.projectedLevels?.[index]?.y ?? anchor.y + (end.y - start.y) * ratio;
     // Level colors belong to the line and label. Backgrounds inherit the
     // drawing fill color and opacity instead of becoming opaque level colors.
