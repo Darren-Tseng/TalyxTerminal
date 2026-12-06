@@ -196,10 +196,11 @@ export function WatchlistPanel({ ctx, panelId }: { ctx: ModuleContext; panelId: 
       </div>}
       {list.sections.map(section => <div key={section.id} role="group" aria-label={section.name || list.name}>
         {/* A list's one unnamed section is the list itself: its heading would repeat the list's own title. */}
-        {(section.name || list.sections.length > 1) && <div className="tx-row">
+        {(section.name || list.sections.length > 1) && <div className="tx-row chart-watch-section-head">
           <TxButton variant="row" size="sm" className="chart-watch-section" aria-expanded={!collapsed[section.id]} onClick={() => setCollapsed(value => ({ ...value, [section.id]: !value[section.id] }))}>
             <TxIcon name={collapsed[section.id] ? "chevron" : "chevron-down"} />{section.name || list.name}
           </TxButton>
+          {/* The section's menu stays on the heading's own line, at its right edge. */}
           <TxMenu label={t("Section")} align="end" items={sectionMenu(section)} trigger={<TxIconButton size="sm" icon="more" label={t("Section")} />} />
         </div>}
         {!collapsed[section.id] && section.members.map(({ instrument }) => <Row key={instrument.instrumentId} instrument={instrument} row={quotes[instrument.instrumentId]} columns={columns}

@@ -52,6 +52,16 @@ describe("WatchlistPanel section menus", () => {
     expect(out).toContain("Mine");
   });
 
+  it("keeps a section's menu trigger inside the heading row, on the heading's own line", () => {
+    seed({ "wl-1": list("wl-1", "Mine", [section("s1", "Crypto", ["BTC"])]) });
+    const out = html();
+    // The menu used to wrap onto a second line: the heading button filled the row and the menu went under it.
+    const head = /<div class="tx-row chart-watch-section-head">([\s\S]*?)<\/div>/.exec(out);
+    expect(head).not.toBeNull();
+    expect(head![1]).toContain("chart-watch-section");
+    expect(head![1]).toContain('aria-label="Section"');
+  });
+
   it("hides the heading of a list's one unnamed section, which is the list itself", () => {
     seed({ "wl-1": list("wl-1", "Watchlist", [section("s1", "", ["BTC"])]) });
     expect(html()).not.toContain(`aria-label="Section"`);

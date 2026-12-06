@@ -80,7 +80,11 @@ export const chartStyles = `
 .chart-watch-symbol { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--tx-text); font-weight: var(--tx-weight-medium); }
 .chart-watch-value[data-direction="up"] { color: var(--tx-up); }
 .chart-watch-value[data-direction="down"] { color: var(--tx-down); }
-.chart-watch-section { width: 100%; }
+/* A section heading and its menu share one line: the heading takes the room and the menu stays at the right edge. */
+.chart-watch-section-head { flex-wrap: nowrap; gap: var(--tx-space-1); padding-inline: var(--tx-space-1); }
+/* More specific than the SDK's row-button width: 100%, so the heading takes the room left of the menu on any load order. */
+.chart-watch-list .chart-watch-section { flex: 1 1 auto; min-width: 0; width: auto; justify-content: flex-start; }
+.chart-watch-section-head > .tx-icon-btn { flex: none; }
 .chart-watch-details { flex: none; display: flex; flex-direction: column; gap: var(--tx-space-1); padding: var(--tx-space-2); border-top: var(--tx-hairline) solid var(--tx-line); }
 .chart-watch-details-head { display: flex; flex-direction: column; gap: 2px; }
 .chart-watch-details-price { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: var(--tx-space-2); font-variant-numeric: tabular-nums; }
