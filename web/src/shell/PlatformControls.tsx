@@ -323,10 +323,10 @@ function SettingsDialog({ open, onOpenChange, selection, onSelectionChange }: {
     : activeKey === "notifications" ? <NotificationsSection />
     : <GeneralSection key={layer} attention={attention} workspaceId={layer} />;
 
-  return <TxDialog open={open} onOpenChange={onOpenChange} title={t("Settings")} size="wide" className="talyx-settings" footer={<></>}>
+  return <TxDialog open={open} onOpenChange={onOpenChange} title={t("Settings")} size="wide" className="talyx-settings" footer={<></>} draggable>
     <div className="talyx-settings-layout">
       <nav className="talyx-settings-nav" aria-label={t("Settings sections")}>
-        <div className="talyx-settings-nav-title" aria-hidden="true">{t("Settings")}</div>
+        {/* The window's title bar names it now that it can be dragged by that row; the nav starts with the scope. */}
         <div className="talyx-settings-scope">
           <TxSegmented label={t("Scope")} size="sm" value={scope} onChange={setScope} options={[
             { value: "global", label: t("Global") },

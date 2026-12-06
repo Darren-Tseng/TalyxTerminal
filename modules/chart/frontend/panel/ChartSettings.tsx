@@ -42,7 +42,7 @@ export function ChartSettings({ ctx, panelId, chartId }: { ctx: ModuleContext; p
     if (JSON.stringify(original.current) !== JSON.stringify(display)) void commit(ctx, chartId, [{ type: "display.replace", display: original.current! }]);
     close();
   };
-  return <TxDialog open dim={false} onOpenChange={open => { if (!open) cancel(); }} title={t("Chart settings")}
+  return <TxDialog open dim={false} onOpenChange={open => { if (!open) cancel(); }} title={t("Chart settings")} draggable
     footer={<>
       <TemplateMenu ctx={ctx} chartId={chartId} kind="chart" apply={content => update(content as Partial<Display>)}
         content={() => Object.fromEntries(TEMPLATE_KEYS.filter(key => display[key] !== undefined).map(key => [key, display[key]]))} />

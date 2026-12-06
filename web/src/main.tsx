@@ -14,6 +14,7 @@ import { platformRuntime } from "./kernel/runtime";
 import { installDesignSystem } from "./design/installDesignSystem";
 import { followUpColor } from "./design/upColor";
 import { followTheme } from "./design/theme";
+import { followLayoutScale } from "./design/layoutScale";
 import { workspaceFrameId } from "./shell/workspaceWindows";
 
 const App = lazy(() => import("./shell/App"));
@@ -78,6 +79,8 @@ async function startTalyx(): Promise<void> {
   }
   void followUpColor(platformRuntime().bridge, workspaceFrameId()).catch((error: unknown) => reportFrontendError("bootstrap", error));
   void followTheme(platformRuntime().bridge, workspaceFrameId()).catch((error: unknown) => reportFrontendError("bootstrap", error));
+  // The desktop bridge arrives after the page starts; layoutScale applies the read value again when it does.
+  void followLayoutScale(platformRuntime().bridge, workspaceFrameId()).catch((error: unknown) => reportFrontendError("bootstrap", error));
   root.render(
     <StrictMode>
       <ApplicationErrorBoundary>

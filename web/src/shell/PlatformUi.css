@@ -30,6 +30,12 @@ body:has([data-platform-controls]) { background: var(--tx-bg); }
 .talyx-settings > .tx-dialog-foot { display: none; }
 
 .talyx-settings-layout { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; }
+/* A draggable settings window shows its title row as the drag handle: the shell's own CSS keeps that row for screen
+   readers only (the navigation names the window), which would leave nothing to grab. */
+.tx-dialog.talyx-settings[data-draggable] > .tx-dialog-head {
+  position: static; width: auto; height: auto; overflow: visible; clip-path: none; white-space: normal;
+  padding: var(--tx-space-4) var(--tx-space-4-half) var(--tx-space-1-half);
+}
 .talyx-settings-close.tx-icon-btn { position: absolute; top: var(--tx-space-3); right: var(--tx-space-3); z-index: 1; }
 
 .talyx-settings-nav {
@@ -137,6 +143,8 @@ body:has([data-platform-controls]) { background: var(--tx-bg); }
 .talyx-range:hover::-webkit-slider-thumb { transform: scale(1.1); }
 .talyx-range:focus-visible { outline: var(--tx-space-half) solid var(--tx-ember); outline-offset: 4px; }
 .talyx-contrast-value { min-width: 24px; text-align: right; font-size: var(--tx-size-xs); color: var(--tx-text-2); }
+.talyx-scale-control { gap: var(--tx-space-2); }
+.talyx-scale-control .tx-slider { width: 200px; }
 .talyx-theme-custom { gap: var(--tx-space-3); }
 .talyx-theme-slot { display: inline-flex; align-items: center; gap: var(--tx-space-1-half); }
 .talyx-theme-slot-label { font-size: var(--tx-size-xs); color: var(--tx-text-3); }

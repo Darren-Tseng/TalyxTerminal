@@ -11,6 +11,7 @@ import {
   DEFAULT_VOLUME_PROFILE_VALUE_AREA,
   MAX_VOLUME_PROFILE_BINS,
   VALUE_AREA_DIM_FACTOR,
+  volumeProfilePocPrice,
   volumeProfileSettings,
 } from "./volumeProfile";
 import type { GeometryBar } from "./types";
@@ -85,6 +86,19 @@ describe("Volume Profile drawing", () => {
     expect(profile.bins.map((bin) => bin.volume)).toEqual([10, 10, 20, 10]);
     expect(profile.totalVolume).toBeCloseTo(50, 6);
     expect(profile.bins[3].high).toBeCloseTo(104, 6);
+  });
+
+  it("reports the point-of-control price a drawing layer and its controller can anchor the two handles to", () => {
+    expect(volumeProfilePocPrice(points, bars, { volumeProfileBins: 4 })).toBeCloseTo(buildVolumeProfile(points, bars, { volumeProfileBins: 4 })!.pocPrice, 9);
+    // A bar outside the drawing's time range does not move the point of control.
+    const outside = [bar(50_000, 100, 200, 1_000), ...bars];
+    expect(volumeProfilePocPrice(points, outside, { volumeProfileBins: 4 })).toBeCloseTo(101.5, 6);
+  });
+
+  it("has no point of control to anchor to without bars or without volume inside the range", () => {
+    expect(volumeProfilePocPrice(points, [], undefined)).toBeNull();
+    expect(volumeProfilePocPrice(points, [bar(5000, 100, 104, 10)], undefined)).toBeNull();
+    expect(volumeProfilePocPrice(points, [bar(100, 100, 104, null), bar(200, 100, 104, 0)], undefined)).toBeNull();
   });
 
   it("has no profile without bars or without volume inside the range", () => {

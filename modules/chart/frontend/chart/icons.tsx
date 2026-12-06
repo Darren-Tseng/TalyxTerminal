@@ -112,7 +112,8 @@ const TOOL_PATHS = {
   long_position: <><rect x="3" y="3" width="12" height="6" /><rect x="3" y="9" width="12" height="6" /><path d="M3 9h12M9 5v8" /></>,
   short_position: <><rect x="3" y="3" width="12" height="6" /><rect x="3" y="9" width="12" height="6" /><path d="M3 9h12M9 13V5" /></>,
 
-  volume_profile: <><path d="M3 4v10M3 14h12" /><path d="M5.5 14V9M8 14V5.5M10.5 14V8M13 14v-3.5" /></>,
+  // Volume Profile is a horizontal histogram: a price axis on the left, its rows running out to the right.
+  volume_profile: <><path d="M3 3v12" /><path d="M4 5h9M4 8h5M4 11h7M4 14h3" /></>,
 } satisfies Record<OverlayType, ReactNode>;
 
 function Glyph({ children, ...props }: SVGProps<SVGSVGElement> & { children: ReactNode }) {

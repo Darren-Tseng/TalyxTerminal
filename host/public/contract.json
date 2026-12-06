@@ -1425,6 +1425,18 @@
    },
    "default": null
   },
+  "layoutScale": {
+   "title": "Layout scale",
+   "description": "Scale the whole window's layout from 80% to 150%. 100% is the standard size.",
+   "globalOnly": true,
+   "group": "Appearance",
+   "schema": {
+    "type": "integer",
+    "maximum": 150,
+    "minimum": 80
+   },
+   "default": 100
+  },
   "checkForUpdates": {
    "title": "Tell me when a new version is out",
    "description": "The desktop app asks GitHub for the latest release when it starts and once a day. Nothing about you is sent.",

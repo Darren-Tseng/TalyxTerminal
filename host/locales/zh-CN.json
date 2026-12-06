@@ -637,6 +637,8 @@
   "Override the base background color; polarity and surface levels adapt automatically.": "覆盖应用底色，深浅极性与表面层次自动适配。",
   "Custom accent": "自定义强调色",
   "Override the focus and primary action accent color.": "覆盖焦点与主操作强调色。",
+  "Layout scale": "版面缩放",
+  "Scale the whole window's layout from 80% to 150%. 100% is the standard size.": "整体缩放界面版面，范围 80%–150%，100% 为标准尺寸。",
   "Custom colors": "自定义颜色",
   "Background": "底色",
   "Accent": "强调色",

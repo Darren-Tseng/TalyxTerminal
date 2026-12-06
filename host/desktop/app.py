@@ -94,6 +94,22 @@ class WindowAPI:
 
         return self._state.window.native.Invoke(Func[Object](work))
 
+    def set_zoom(self, factor):
+        """Sets this window's page zoom (1 = 100%), the browser's own zoom so text and canvas stay crisp."""
+        self._trusted()
+        try:
+            value = float(factor)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Zoom factor must be a number") from exc
+        if not 0.5 <= value <= 2.5:
+            raise ValueError("Zoom factor must be between 0.5 and 2.5")
+
+        def work():
+            self._state.window.native.browser.webview.ZoomFactor = value
+            return True
+
+        self._on_ui(work)
+
     def minimize_window(self):
         self._trusted()
         self._state.window.minimize()

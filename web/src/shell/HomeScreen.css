@@ -38,7 +38,8 @@
   flex-direction: column;
   justify-content: space-between;
   gap: var(--tx-space-4);
-  height: 100dvh;
+  /* The dev preview's CSS layout zoom leaves viewport units unscaled; the window itself has no such gap. */
+  height: calc(100dvh / var(--tx-ui-scale, 1));
   box-sizing: border-box;
   padding: calc(var(--tx-topbar-height) + var(--talyx-home-pad-top)) var(--talyx-home-pad-side) var(--talyx-home-pad-bottom);
   overflow: hidden;

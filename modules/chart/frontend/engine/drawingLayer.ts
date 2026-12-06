@@ -8,10 +8,12 @@ import type {
 } from "lightweight-charts";
 import type { CanvasRenderingTarget2D } from "fancy-canvas";
 import { buildOverlayGeometry, buildOverlayRuntimeData, type OverlayGeometryFigure, type OverlayPixelPoint, type OverlayRuntimeData } from "../drawings/geometry";
-import { overlayControlHandles, hitTestOverlayInteractionSurface, type OverlayControlHandle, type OverlayInteractionHit } from "../drawings/interactionGeometry";
-import { overlayInteraction } from "../drawings/registry";
+import { anchorHandlesAtY, overlayControlHandles, hitTestOverlayInteractionSurface, type OverlayControlHandle, type OverlayEdge, type OverlayInteractionHit } from "../drawings/interactionGeometry";
+import { overlayInteraction, type OverlayType } from "../drawings/registry";
+import { POSITION_TOOLS } from "../drawings/defaults";
 import { createAnchoredVwapAccumulator, regressionValueAt } from "../drawings/statisticalOverlays";
-import type { Drawing, GeometryBar, Point } from "../drawings/types";
+import { volumeProfilePocPrice } from "../drawings/volumeProfile";
+import type { Drawing, GeometryBar, OverlaySettings, Point } from "../drawings/types";
 import { logicalToX, type TimeMap } from "./timeMap";
 import { withAlpha, type ChartColors } from "./theme";
 import { contrastInk, tokenValue } from "@talyx/sdk";
@@ -112,6 +114,13 @@ export class DrawingLayer implements ISeriesPrimitive<number> {
   }
   priceToY(price: number): number | null { return this.series.priceToCoordinate(price); }
 
+  /** A volume profile's point of control, from the pane's own bars and the drawing's time range; null without volume in it.
+      The drawing controller writes this back into the profile's two anchor prices when it is done placing or dragging. */
+  volumeProfilePoc(tool: OverlayType, points: readonly Point[], settings?: OverlaySettings): number | null {
+    if (tool !== "volume_profile") return null;
+    return volumeProfilePocPrice(points.map(point => ({ timestamp: point.time, value: point.price })), this.context.geometryBars(), settings);
+  }
+
   /** Topmost drawing under the pointer; the selected drawing's handles win. */
   hit(x: number, y: number): { drawing: Drawing; hit: OverlayInteractionHit } | null {
     this.ensure();
@@ -149,7 +158,10 @@ export class DrawingLayer implements ISeriesPrimitive<number> {
       const runtime = this.runtime(drawing);
       const figures = buildOverlayGeometry(drawing.tool, placed, bounds, runtime);
       if (!onScreen(figures, placed, width, height)) continue;
-      this.surfaces.push({ drawing, pixels: placed, figures, handles: overlayControlHandles(drawing.tool, placed) });
+      // A volume profile's two anchors ride its point-of-control line while idle; a drawing being dragged keeps them under
+      // the pointer, and its own release writes the prices back.
+      const pocY = drawing.tool === "volume_profile" && !this.focus.dragging ? runtime.projectedVolumeProfile?.poc ?? null : null;
+      this.surfaces.push({ drawing, pixels: placed, figures, handles: anchorHandlesAtY(overlayControlHandles(drawing.tool, placed), pocY) });
     }
     this.axisViews();
   }
@@ -271,7 +283,8 @@ class DrawingRenderer implements IPrimitivePaneRenderer {
     context.restore();
   }
 
-  private paint(context: CanvasRenderingContext2D, { drawing, figures, handles }: Surface) {
+  private paint(context: CanvasRenderingContext2D, surface: Surface) {
+    const { drawing, figures, handles } = surface;
     const style = drawing.style;
     const color = style.color ?? this.colors.series[0];
     const width = style.lineWidth ?? (drawing.tool === "fib" || drawing.tool === "fib_extension" ? 1 : 2);
@@ -335,11 +348,37 @@ class DrawingRenderer implements IPrimitivePaneRenderer {
     context.setLineDash([]);
     const focused = drawing.id === this.focus.selected || drawing.id === this.focus.hovered;
     if (!focused) return;
+    if (POSITION_TOOLS.has(drawing.tool)) { this.paintPositionEdges(context, surface); return; }
     for (const handle of handles) {
       const hot = drawing.id === this.focus.hovered && this.focus.hoveredHandle === handle.id;
       context.beginPath(); context.arc(handle.point.x, handle.point.y, hot ? 6 : 5, 0, Math.PI * 2);
       context.fillStyle = hot ? this.colors.accent : this.colors.handleFill; context.fill();
       context.lineWidth = 1.5; context.strokeStyle = this.colors.accent; context.stroke();
+    }
+  }
+
+  /** A position tool shows no round anchors: selection or hover outlines its four draggable edges, and the hovered edge is
+      drawn in the accent colour and a little thicker, so the box reads as one shape whose sides can be dragged. */
+  private paintPositionEdges(context: CanvasRenderingContext2D, { drawing, pixels }: Surface) {
+    if (pixels.length < 3) return;
+    const [entry, target, stop] = pixels;
+    const left = Math.min(entry.x, target.x, stop.x), right = Math.max(entry.x, target.x, stop.x);
+    const top = Math.min(target.y, stop.y), bottom = Math.max(target.y, stop.y);
+    const lines: Record<OverlayEdge, [OverlayPixelPoint, OverlayPixelPoint]> = {
+      top: [{ x: left, y: target.y }, { x: right, y: target.y }],
+      bottom: [{ x: left, y: stop.y }, { x: right, y: stop.y }],
+      left: [{ x: entry.x, y: top }, { x: entry.x, y: bottom }],
+      // The right side is the box's rightmost column, matching the right edge handle even when the three times disagree.
+      right: [{ x: right, y: top }, { x: right, y: bottom }],
+    };
+    const hot = drawing.id === this.focus.hovered ? this.focus.hoveredHandle : null;
+    context.setLineDash([]);
+    for (const edge of ["top", "bottom", "left", "right"] as const) {
+      const [start, end] = lines[edge], hovered = hot === `derived:edge:${edge}`;
+      context.beginPath(); context.moveTo(start.x, start.y); context.lineTo(end.x, end.y);
+      context.lineWidth = hovered ? 2 : 1;
+      context.strokeStyle = hovered ? this.colors.accent : withAlpha(this.colors.accent, 0.45);
+      context.stroke();
     }
   }
 }

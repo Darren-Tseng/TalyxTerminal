@@ -17,11 +17,19 @@ export interface OverlayGeometryHit {
   distance: number;
 }
 
+/** A position tool's resizable edge. "top" and "bottom" are the target and stop prices, "left" and "right" the entry
+    and the target/stop shared time: the names follow the tool's parts, not the screen's direction on a short. */
+export type OverlayEdge = "top" | "bottom" | "left" | "right";
+
 export interface OverlayControlHandle {
   id: string;
   kind: "anchor" | "derived";
   role: string;
   point: OverlayPixelPoint;
+  /** Set on a derived handle that resizes one edge of a position tool. */
+  edge?: OverlayEdge;
+  /** The edge's two ends, so a press anywhere along it grabs the edge, not only its midpoint. */
+  segment?: readonly [OverlayPixelPoint, OverlayPixelPoint];
 }
 
 export interface OverlayInteractionSurface {
@@ -221,8 +229,6 @@ const HANDLE_ROLES: Partial<Record<OverlayType, readonly string[]>> = {
   comment: ["comment anchor"],
   price_label: ["price label"],
   arrow_marker: ["arrow marker"],
-  long_position: ["entry", "target", "stop"],
-  short_position: ["entry", "target", "stop"],
   measure: ["measure start", "measure end"],
   date_range: ["time range start", "time range end"],
   price_range: ["value range start", "value range end"],
@@ -238,10 +244,40 @@ const HANDLE_ROLES: Partial<Record<OverlayType, readonly string[]>> = {
   elliott_triangle: ["0", "A", "B", "C", "D", "E"],
 };
 
+/** A position tool's four edges as resize handles: the three point anchors are gone, so the box reads as one adjustable
+    shape. Each handle carries the whole edge, so a press anywhere along it resizes that edge, not only its midpoint.
+    Top/bottom move the target/stop price, left the entry time, right both times. */
+function positionEdgeHandles(coordinates: readonly OverlayPixelPoint[]): OverlayControlHandle[] {
+  if (coordinates.length < 3) return [];
+  const [entry, target, stop] = coordinates;
+  const left = Math.min(entry.x, target.x, stop.x), right = Math.max(entry.x, target.x, stop.x);
+  const top = Math.min(target.y, stop.y), bottom = Math.max(target.y, stop.y);
+  const middleX = (left + right) / 2, middleY = (top + bottom) / 2;
+  const edgeHandle = (edge: OverlayEdge, role: string, point: OverlayPixelPoint,
+                      from: OverlayPixelPoint, to: OverlayPixelPoint): OverlayControlHandle => ({
+    id: `derived:edge:${edge}`, kind: "derived", role, point, edge, segment: [from, to],
+  });
+  return [
+    edgeHandle("top", "target edge", { x: middleX, y: target.y }, { x: left, y: target.y }, { x: right, y: target.y }),
+    edgeHandle("bottom", "stop edge", { x: middleX, y: stop.y }, { x: left, y: stop.y }, { x: right, y: stop.y }),
+    edgeHandle("left", "entry time edge", { x: entry.x, y: middleY }, { x: entry.x, y: top }, { x: entry.x, y: bottom }),
+    // The right side is the box's rightmost column, so the handle sits on the edge even when the three times disagree.
+    edgeHandle("right", "target time edge", { x: right, y: middleY }, { x: right, y: top }, { x: right, y: bottom }),
+  ];
+}
+
+/** Puts every anchor handle on the same price row (keeping its x), so a volume profile's two anchors ride its POC line;
+    derived handles are not moved. A null row (no volume in range) leaves the handles where they are. */
+export function anchorHandlesAtY(handles: readonly OverlayControlHandle[], y: number | null): OverlayControlHandle[] {
+  if (y === null || !Number.isFinite(y)) return [...handles];
+  return handles.map((handle) => handle.kind === "anchor" ? { ...handle, point: { ...handle.point, y } } : handle);
+}
+
 export function overlayControlHandles(
   type: OverlayType,
   coordinates: readonly OverlayPixelPoint[],
 ): OverlayControlHandle[] {
+  if (type === "long_position" || type === "short_position") return positionEdgeHandles(coordinates);
   const continuous = overlayInteraction(type) === "continuous";
   const anchors = continuous && coordinates.length > 2
     ? [coordinates[0], coordinates[coordinates.length - 1]]
@@ -274,7 +310,10 @@ export function hitTestOverlayInteractionSurface(
   if (![pointer.x, pointer.y].every(Number.isFinite)) return null;
   let nearestHandle: OverlayInteractionHit | null = null;
   for (const handle of surface.handles) {
-    const distance = Math.hypot(pointer.x - handle.point.x, pointer.y - handle.point.y);
+    // An edge handle is grabbable along its whole segment; a point handle only near its point.
+    const distance = handle.segment
+      ? pointSegmentDistance(pointer, handle.segment[0], handle.segment[1])
+      : Math.hypot(pointer.x - handle.point.x, pointer.y - handle.point.y);
     if (distance > surface.tolerance ||
         (nearestHandle?.kind === "handle" && distance >= nearestHandle.distance)) continue;
     nearestHandle = { kind: "handle", handle, distance };

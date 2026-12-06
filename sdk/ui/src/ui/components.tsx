@@ -8,7 +8,7 @@ import {
   Component, cloneElement, createContext, forwardRef, Fragment, isValidElement, useContext, useEffect, useId,
   useMemo, useRef, useState,
   type ButtonHTMLAttributes, type FocusEventHandler, type HTMLAttributes, type InputHTMLAttributes, type KeyboardEvent,
-  type KeyboardEventHandler, type PointerEventHandler, type ReactElement, type ReactNode, type SelectHTMLAttributes,
+  type KeyboardEventHandler, type PointerEventHandler, type ReactElement, type ReactNode, type Ref, type SelectHTMLAttributes,
   type TableHTMLAttributes, type TdHTMLAttributes, type ThHTMLAttributes, type TextareaHTMLAttributes, type CSSProperties,
 } from "react";
 import { createPortal } from "react-dom";
@@ -734,10 +734,129 @@ export function TxTooltipProvider({ children }: { children: ReactNode }) {
   return <TooltipPrimitive.Provider delayDuration={350}>{children}</TooltipPrimitive.Provider>;
 }
 
+/* ── Draggable dialogs ─────────────────────────────────────────── */
+
+export interface DialogOffset { x: number; y: number }
+export interface DialogSize { width: number; height: number }
+export interface DialogViewport { width: number; height: number }
+
+/** How much of a dragged dialog stays inside the viewport when it is pushed against an edge. */
+export const DIALOG_DRAG_MARGIN = 8;
+
+/** How far one axis may move: the dialog is centred there, so every edge must keep `margin` px inside the window.
+    A dialog that cannot fit the margin on both sides has no room to move and stays centred. */
+function dragAxis(value: number, size: number, viewport: number, margin: number): number {
+  const centring = (viewport - size) / 2;
+  const min = margin - centring;
+  const max = viewport - margin - size - centring;
+  return max < min ? 0 : Math.min(max, Math.max(min, value));
+}
+
+/** The offset a dragged dialog may hold, from the pointer movement since it opened: every edge keeps `margin` px
+    inside the viewport, and an axis where the dialog is bigger than the window keeps it centred. */
+export function clampDialogDrag(offset: DialogOffset, size: DialogSize, viewport: DialogViewport, margin = DIALOG_DRAG_MARGIN): DialogOffset {
+  return {
+    x: dragAxis(offset.x, size.width, viewport.width, margin),
+    y: dragAxis(offset.y, size.height, viewport.height, margin),
+  };
+}
+
+/** The inline transform of a dragged dialog: the stylesheet's centred transform with the offset added to it. The drag
+    lives in the transform rather than in left/top so the stylesheet (and the caller's style prop) stay in charge of
+    where the dialog is before the pointer moves it. */
+export function dialogDragTransform(offset: DialogOffset): string {
+  const px = (value: number) => `${value < 0 ? "-" : "+"} ${Math.abs(value)}px`;
+  return `translate(calc(-50% ${px(offset.x)}), calc(-50% ${px(offset.y)}))`;
+}
+
+const NO_DRAG: DialogOffset = { x: 0, y: 0 };
+/** A press that starts on a control of the title row keeps that control's own behaviour. */
+const DRAG_EXCLUDED = "button,input,select,textarea,a[href],[role='button'],[contenteditable='true']";
+
+function dragOnControl(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest(DRAG_EXCLUDED) !== null;
+}
+
+/** The title row of a draggable dialog carries the pointer handlers and a drag-handle marker (CSS gives it the grab
+    cursor; tests and styles can tell it apart from a title that cannot be moved). */
+export interface TxDialogHeadProps extends HTMLAttributes<HTMLDivElement> {
+  "data-drag-handle"?: "";
+}
+
+/** State and header handlers of a dialog that its title row moves. A press on the row captures the pointer, so the
+    dialog follows it after the pointer leaves the row and stops wherever the button is released. Dialogs size
+    themselves from the window (`100vw`, `100dvh`), so the offset is clamped again when the window changes. */
+function useDialogDrag(enabled: boolean, open: boolean) {
+  const head = useRef<HTMLDivElement>(null);
+  const [offset, setOffset] = useState<DialogOffset>(NO_DRAG);
+  const [dragging, setDragging] = useState(false);
+  const held = useRef<{ pointerId: number; x: number; y: number; origin: DialogOffset } | null>(null);
+  // Pointer handlers run outside React's render, so the offset they start from is read through a ref.
+  const latest = useRef(offset);
+  latest.current = offset;
+  // A closed dialog forgets where it was, so opening it again is centred again (and a drag cannot survive the close).
+  useEffect(() => {
+    if (open) return;
+    held.current = null;
+    setDragging(false);
+    setOffset(NO_DRAG);
+  }, [open]);
+  const dialogOf = (element: Element | null) => element?.closest<HTMLElement>(".tx-dialog") ?? null;
+  const dialogSize = (element: Element | null): DialogSize | null => {
+    const rect = dialogOf(element)?.getBoundingClientRect();
+    return rect ? { width: rect.width, height: rect.height } : null;
+  };
+  const viewport = (): DialogViewport => ({ width: window.innerWidth, height: window.innerHeight });
+  // A window made smaller after placement must not leave the dialog outside it.
+  useEffect(() => {
+    if (!enabled || !open) return;
+    const reclamp = () => setOffset(value => {
+      const size = dialogSize(head.current);
+      return size ? clampDialogDrag(value, size, viewport()) : value;
+    });
+    window.addEventListener("resize", reclamp);
+    return () => window.removeEventListener("resize", reclamp);
+  }, [enabled, open]);
+  const release = (pointerId: number) => {
+    if (held.current?.pointerId !== pointerId) return;
+    held.current = null;
+    setDragging(false);
+  };
+  const headProps: TxDialogHeadProps = !enabled ? {} : {
+    "data-drag-handle": "",
+    onPointerDown(event) {
+      if (event.button !== 0 || dragOnControl(event.target)) return;
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+      held.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, origin: latest.current };
+      setDragging(true);
+      // The press moves the dialog, not a text selection in the title.
+      event.preventDefault();
+    },
+    onPointerMove(event) {
+      const drag = held.current;
+      if (!drag || drag.pointerId !== event.pointerId) return;
+      const size = dialogSize(event.currentTarget);
+      if (!size) return;
+      setOffset(clampDialogDrag(
+        { x: drag.origin.x + event.clientX - drag.x, y: drag.origin.y + event.clientY - drag.y }, size, viewport(),
+      ));
+    },
+    onPointerUp(event) { release(event.pointerId); },
+    onPointerCancel(event) { release(event.pointerId); },
+    onLostPointerCapture(event) { release(event.pointerId); },
+  };
+  return { dragging, headProps, headRef: head, style: enabled ? { transform: dialogDragTransform(offset) } : undefined };
+}
+
 /** The same surface is used in Radix overlays and the design specimen. */
-export function TxDialogSurface({ title, children, footer }: { title: ReactNode; children?: ReactNode; footer?: ReactNode }) {
+export function TxDialogSurface({ title, children, footer, headProps, headRef }: {
+  title: ReactNode; children?: ReactNode; footer?: ReactNode;
+  /** Attributes of the title row: a draggable dialog puts its pointer handlers and the drag-handle marker here. */
+  headProps?: HTMLAttributes<HTMLDivElement>;
+  headRef?: Ref<HTMLDivElement>;
+}) {
   return <>
-    <div className="tx-dialog-head">{title}</div>
+    <div ref={headRef} className="tx-dialog-head" {...headProps}>{title}</div>
     <div className="tx-dialog-body">{children}</div>
     <div className="tx-dialog-foot">{footer}</div>
   </>;
@@ -754,7 +873,7 @@ export function TxSheetSurface({ title, actions, close, tabs, footer, children }
   </>;
 }
 
-export function TxDialog({ open, onOpenChange, title, children, footer, label, className, style, size = "compact", preview = false, dim = true }: {
+export function TxDialog({ open, onOpenChange, title, children, footer, label, className, style, size = "compact", preview = false, dim = true, draggable = false }: {
   open: boolean;
   /** false: the page behind stays as it is (settings dialogs whose changes preview on the chart behind). */
   dim?: boolean;
@@ -769,21 +888,31 @@ export function TxDialog({ open, onOpenChange, title, children, footer, label, c
   /** Layout properties; use size for shared dialog dimensions. */
   style?: CSSProperties;
   preview?: boolean;
+  /** Move the dialog by its title row: it follows the pointer, stays inside the window and reopens centred. Opt-in;
+      settings dialogs whose changes preview on the page behind use it. */
+  draggable?: boolean;
 }) {
   const {container, ready} = useModalContainer(open && !preview);
   const focus = useDialogFocus();
-  if (preview) return open ? <div className={join("tx-root tx-dialog tx-glass", className)} style={style} data-size={size} data-preview="" aria-label={title}>
-    <TxDialogSurface title={title} footer={footer}>{children}</TxDialogSurface>
+  const drag = useDialogDrag(draggable, open);
+  const frameStyle = drag.style ? { ...style, ...drag.style } : style;
+  const dragging = draggable && drag.dragging;
+  if (preview) return open ? <div className={join("tx-root tx-dialog tx-glass", className)} style={frameStyle} data-size={size} data-preview=""
+    data-draggable={draggable ? "" : undefined} data-dragging={dragging ? "" : undefined} aria-label={title}>
+    <TxDialogSurface title={title} footer={footer} headProps={drag.headProps} headRef={drag.headRef}>{children}</TxDialogSurface>
   </div> : null;
   return <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
     {ready && <DialogPrimitive.Portal container={container}>
       {dim && <DialogPrimitive.Overlay className="tx-dialog-overlay" />}
       {/* Menus and popovers opened in the dialog go into the dialog's layer: outside it, the open dialog hides them
           from assistive technology and role queries. */}
-      <DialogPrimitive.Content {...focus} className={join("tx-root tx-dialog tx-glass", className)} style={style} data-size={size} aria-label={title || label} aria-describedby={undefined}>
+      <DialogPrimitive.Content {...focus} className={join("tx-root tx-dialog tx-glass", className)} style={frameStyle} data-size={size}
+        data-draggable={draggable ? "" : undefined} data-dragging={dragging ? "" : undefined}
+        aria-label={title || label} aria-describedby={undefined}>
         <TxOverlayProvider container={container ?? null}>
           <TxDialogSurface title={<DialogPrimitive.Title>{title}</DialogPrimitive.Title>}
             footer={footer ?? <DialogPrimitive.Close asChild><TxButton variant="primary" size="sm">{t("Close")}</TxButton></DialogPrimitive.Close>}
+            headProps={drag.headProps} headRef={drag.headRef}
           >{children}</TxDialogSurface>
         </TxOverlayProvider>
       </DialogPrimitive.Content>

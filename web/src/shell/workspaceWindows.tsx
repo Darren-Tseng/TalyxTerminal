@@ -61,7 +61,7 @@ function WorkspaceWindowsBody({ home }: { home: ReactNode }) {
       const url = new URL(location.href); url.searchParams.set("workspaceId", id); url.searchParams.set("workspaceFrame", "1"); url.hash = "";
       return <iframe key={id} ref={frame => controller.frame(id, frame)}
         data-workspace-id={id} title={t("Workspace {name}", { name: view.opened.find(item => item.workspaceId === id)?.name ?? t("Untitled") })}
-        src={url.href} style={{ display: view.active === id ? "block" : "none", width: "100%", height: "100dvh", border: 0 }} />;
+        src={url.href} style={{ display: view.active === id ? "block" : "none", width: "100%", height: "calc(100dvh / var(--tx-ui-scale, 1))", border: 0 }} />;
     })}
   </>;
 }

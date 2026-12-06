@@ -161,3 +161,196 @@ describe("a new drawing starts from the tool's last look", () => {
     expect(styles).toEqual([{ color: "#111111" }, { color: "#222222" }]);
   });
 });
+
+/* An interactive layer stub for drags: it answers the drawing's hit, remembers the preview the controller sets and maps
+   pixels to points and back, so a press, a move and a release can run without a browser. */
+function dragLayer(
+  drawing: Drawing,
+  options: {
+    hit?: { drawing: Drawing; hit: unknown };
+    volumeProfilePoc?: (tool: string, points: Drawing["points"], settings: Drawing["settings"]) => number | null;
+  } = {},
+) {
+  let preview: Drawing | null = null;
+  const layer = {
+    focus: { selected: null, hovered: null, hoveredHandle: null, dragging: false },
+    height: 300,
+    barSpacing: () => 5,
+    toPixel: (point: { price: number }) => ({ x: 20, y: point.price }),
+    fromPixel: (x: number, y: number) => ({ time: 1_000 + Math.round(x), price: y }),
+    barAt: () => null,
+    priceToY: (price: number) => price,
+    setPreview: (next: Drawing | null) => { preview = next; },
+    get previewDrawing() { return preview; },
+    redraw: () => {},
+    drawing: () => undefined,
+    hit: () => options.hit ?? null,
+    volumeProfilePoc: options.volumeProfilePoc ?? (() => null),
+  };
+  return layer as unknown as DrawingLayer;
+}
+
+function dragHarness(layer: DrawingLayer) {
+  const { element, fire } = elementStub();
+  const documentHandlers = new Map<string, (event: Record<string, unknown>) => void>();
+  Object.defineProperty(globalThis, "document", {
+    configurable: true,
+    value: {
+      addEventListener: (type: string, handler: (event: Record<string, unknown>) => void) => { documentHandlers.set(type, handler); },
+      removeEventListener: (type: string) => { documentHandlers.delete(type); },
+    },
+  });
+  const commands: DrawingCommand[] = [];
+  const surface = {
+    element,
+    paneAt: (clientX: number, clientY: number) => ({ pane: 0, paneId: "price", x: clientX, y: clientY }),
+    local: (_pane: number, clientX: number, clientY: number) => ({ pane: 0, paneId: "price", x: clientX, y: clientY }),
+    layer: () => layer,
+    layers: () => [layer],
+  } as unknown as DrawingSurface;
+  const controller = new DrawingController(surface, {
+    commit: async next => { commands.push(...next); return true; },
+    select: () => {}, toolDone: () => {}, open: () => {}, menu: () => {},
+  }, { magnet: "off", weakRange: 30, strongRange: 120, keepDrawing: false });
+  const fireDocument = (type: string, event: Record<string, unknown> = {}) =>
+    documentHandlers.get(type)?.({ buttons: 1, shiftKey: false, stopPropagation: () => {}, preventDefault: () => {}, ...event });
+  const drag = (from: { x: number; y: number }, to: { x: number; y: number }) => {
+    fire("mousedown", { clientX: from.x, clientY: from.y });
+    fireDocument("mousemove", { clientX: to.x, clientY: to.y });
+    fireDocument("mouseup", { button: 0 });
+  };
+  return { controller, fire, fireDocument, drag, commands };
+}
+
+function drawingOf(tool: Drawing["tool"], points: Drawing["points"]): Drawing {
+  return { id: "d1", tool, paneId: "price", points, style: {}, settings: {}, visibility: {}, locked: false, visible: true };
+}
+
+const positionDrawing = () => drawingOf("long_position", [
+  { time: 0, price: 100 }, { time: 1000, price: 120 }, { time: 1000, price: 90 },
+]);
+
+const onlyPoints = (commands: DrawingCommand[]): Drawing["points"] => {
+  const command = commands.find(item => item.type === "drawing.update");
+  if (command?.type !== "drawing.update") throw new Error("no drawing was updated");
+  return command.patch.points;
+};
+
+describe("a position is resized by dragging its edges", () => {
+  it("moves only the target price when the top edge is dragged", () => {
+    const drawing = positionDrawing();
+    const layer = dragLayer(drawing, {
+      hit: { drawing, hit: { kind: "handle", handle: { id: "derived:edge:top", kind: "derived", role: "target edge", edge: "top", point: { x: 160, y: 120 } } } },
+    });
+    const { drag, commands } = dragHarness(layer);
+    drag({ x: 160, y: 120 }, { x: 160, y: 140 });
+    expect(onlyPoints(commands)).toEqual([
+      { time: 0, price: 100 }, { time: 1000, price: 140 }, { time: 1000, price: 90 },
+    ]);
+  });
+
+  it("moves only the stop price when the bottom edge is dragged", () => {
+    const drawing = positionDrawing();
+    const layer = dragLayer(drawing, {
+      hit: { drawing, hit: { kind: "handle", handle: { id: "derived:edge:bottom", kind: "derived", role: "stop edge", edge: "bottom", point: { x: 160, y: 90 } } } },
+    });
+    const { drag, commands } = dragHarness(layer);
+    drag({ x: 160, y: 90 }, { x: 160, y: 70 });
+    expect(onlyPoints(commands)).toEqual([
+      { time: 0, price: 100 }, { time: 1000, price: 120 }, { time: 1000, price: 70 },
+    ]);
+  });
+
+  it("moves only the entry time when the left edge is dragged", () => {
+    const drawing = positionDrawing();
+    const layer = dragLayer(drawing, {
+      hit: { drawing, hit: { kind: "handle", handle: { id: "derived:edge:left", kind: "derived", role: "entry time edge", edge: "left", point: { x: 20, y: 105 } } } },
+    });
+    const { drag, commands } = dragHarness(layer);
+    drag({ x: 20, y: 105 }, { x: 60, y: 105 });
+    expect(onlyPoints(commands)).toEqual([
+      { time: 1060, price: 100 }, { time: 1000, price: 120 }, { time: 1000, price: 90 },
+    ]);
+  });
+
+  it("stretches both the target and the stop time when the right edge is dragged", () => {
+    const drawing = positionDrawing();
+    const layer = dragLayer(drawing, {
+      hit: { drawing, hit: { kind: "handle", handle: { id: "derived:edge:right", kind: "derived", role: "target time edge", edge: "right", point: { x: 220, y: 105 } } } },
+    });
+    const { drag, commands } = dragHarness(layer);
+    drag({ x: 220, y: 105 }, { x: 260, y: 105 });
+    expect(onlyPoints(commands)).toEqual([
+      { time: 0, price: 100 }, { time: 1260, price: 120 }, { time: 1260, price: 90 },
+    ]);
+  });
+
+  it("still moves the whole box when the press is inside it", () => {
+    const drawing = positionDrawing();
+    const layer = dragLayer(drawing, {
+      hit: { drawing, hit: { kind: "geometry", geometry: { figureIndex: 0, figureKey: null, distance: 0 } } },
+    });
+    const { drag, commands } = dragHarness(layer);
+    drag({ x: 100, y: 100 }, { x: 120, y: 100 });
+    // Whole-bar steps sideways: all three points move one 5px bar step for every 5px of pointer travel.
+    expect(onlyPoints(commands)).toEqual([
+      { time: 1040, price: 100 }, { time: 1040, price: 120 }, { time: 1040, price: 90 },
+    ]);
+  });
+});
+
+describe("cancelling a drag restores the layer's idle state", () => {
+  it("clears the dragging flag and the preview without committing when Esc interrupts a drag", () => {
+    const drawing = positionDrawing();
+    const layer = dragLayer(drawing, {
+      hit: { drawing, hit: { kind: "handle", handle: { id: "derived:edge:top", kind: "derived", role: "target edge", edge: "top", point: { x: 160, y: 120 } } } },
+    });
+    const { fire, fireDocument, commands } = dragHarness(layer);
+    fire("mousedown", { clientX: 160, clientY: 120 });
+    fireDocument("mousemove", { clientX: 160, clientY: 140 });
+    expect(layer.focus.dragging).toBe(true);
+    expect(layer.previewDrawing).not.toBeNull();
+    fire("keydown", { key: "Escape" });
+    // A leaked dragging flag would keep a volume profile's handles off its POC line and the cursor grabbing.
+    expect(layer.focus.dragging).toBe(false);
+    expect(layer.previewDrawing).toBeNull();
+    expect(commands).toHaveLength(0);
+  });
+});
+
+describe("a volume profile's two points return to its point of control", () => {
+  it("writes the point of control into both prices when the drawing is finished", () => {
+    const layer = dragLayer(drawingOf("volume_profile", []), { volumeProfilePoc: () => 101.5 });
+    const { controller, fire, commands } = dragHarness(layer);
+    controller.arm("volume_profile");
+    fire("mousedown", { clientX: 20, clientY: 100 });
+    fire("mousedown", { clientX: 20, clientY: 100 });
+    expect(added(commands).points).toEqual([
+      { time: 1020, price: 101.5 }, { time: 1020, price: 101.5 },
+    ]);
+  });
+
+  it("keeps the placed prices when the range has no volume to build a point of control from", () => {
+    const layer = dragLayer(drawingOf("volume_profile", []), { volumeProfilePoc: () => null });
+    const { controller, fire, commands } = dragHarness(layer);
+    controller.arm("volume_profile");
+    fire("mousedown", { clientX: 20, clientY: 100 });
+    fire("mousedown", { clientX: 20, clientY: 100 });
+    expect(added(commands).points).toEqual([
+      { time: 1020, price: 100 }, { time: 1020, price: 100 },
+    ]);
+  });
+
+  it("writes the point of control back into both prices when a handle drag is released", () => {
+    const drawing = drawingOf("volume_profile", [{ time: 0, price: 50 }, { time: 1000, price: 60 }]);
+    const layer = dragLayer(drawing, {
+      hit: { drawing, hit: { kind: "handle", handle: { id: "anchor:0", kind: "anchor", role: "range start", point: { x: 20, y: 50 } } } },
+      volumeProfilePoc: () => 55,
+    });
+    const { drag, commands } = dragHarness(layer);
+    drag({ x: 20, y: 50 }, { x: 20, y: 70 });
+    expect(onlyPoints(commands)).toEqual([
+      { time: 1020, price: 55 }, { time: 1000, price: 55 },
+    ]);
+  });
+});

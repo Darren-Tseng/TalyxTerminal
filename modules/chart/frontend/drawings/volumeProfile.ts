@@ -8,7 +8,7 @@ import type { OverlayPoint, OverlaySettings } from "./types";
 
 export const DEFAULT_VOLUME_PROFILE_BINS = 24;
 export const DEFAULT_VOLUME_PROFILE_VALUE_AREA = 70;
-export const DEFAULT_VOLUME_PROFILE_OPACITY = 0.4;
+export const DEFAULT_VOLUME_PROFILE_OPACITY = 0.62;
 /** The upstream Fixed Range Volume Profile colours, as the nearest drawing-palette tokens: up volume, down volume
     and the point of control. Resolved once through the design tokens, so a module keeps no colour literals. */
 export const DEFAULT_VOLUME_PROFILE_UP_COLOR = tokenValue("--tx-user-palette-11");
@@ -21,7 +21,7 @@ export const MAX_VOLUME_PROFILE_BINS = 10_000;
 export const MIN_VOLUME_PROFILE_VALUE_AREA = 1;
 export const MAX_VOLUME_PROFILE_VALUE_AREA = 100;
 /** Rows outside the value area fade to this share of the histogram opacity, as upstream draws them lighter. */
-export const VALUE_AREA_DIM_FACTOR = 0.45;
+export const VALUE_AREA_DIM_FACTOR = 0.55;
 
 export interface VolumeProfileSettings {
   /** Price bins the range's volume is spread over. */
@@ -148,4 +148,10 @@ export function buildVolumeProfile(points: readonly OverlayPoint[], bars: readon
     valueAreaHigh: price(valueAreaTo + 1),
     valueAreaVolume: volumes.slice(valueAreaFrom, valueAreaTo + 1).reduce((sum, value) => sum + value, 0),
   };
+}
+
+/** The point of control's price for the range between the drawing's two times; null when no bar with volume falls inside
+    it. The drawing controller and layer call this to keep a profile's two anchors on its POC line. */
+export function volumeProfilePocPrice(points: readonly OverlayPoint[], bars: readonly Bar[], settings?: OverlaySettings): number | null {
+  return buildVolumeProfile(points, bars, settings)?.pocPrice ?? null;
 }

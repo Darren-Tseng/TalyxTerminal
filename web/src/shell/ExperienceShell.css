@@ -19,6 +19,11 @@
 @media (prefers-reduced-motion: reduce) {
   #talyx-layout-manager-candidate *,#talyx-layout-manager-candidate *:before,#talyx-layout-manager-candidate *:after { animation-duration:.01ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important }
 }
+/* The dev preview's CSS layout zoom scales the root element; give it the window's size in its own (unscaled) CSS
+   pixels, so nothing overflows and percentage heights still mean the window. */
+html[data-ui-scale] { width: calc(100vw / var(--tx-ui-scale, 1)); height: calc(100dvh / var(--tx-ui-scale, 1)); overflow: hidden; }
+/* In the dev preview's CSS zoom, a dialog sized from the (unscaled) viewport units is bounded by the zoomed root. */
+html[data-ui-scale] .tx-dialog { max-width: calc((100vw / var(--tx-ui-scale, 1)) - var(--tx-space-6) * 2); max-height: calc((100dvh / var(--tx-ui-scale, 1)) - var(--tx-space-6) * 2); }
 html,body,body > #root { width: 100%;
   height: 100%;
   min-width: 320px;
@@ -30,7 +35,7 @@ html,body,body > #root { width: 100%;
 #talyx-layout-manager-candidate[data-screen="workspace"] { height: 100%;
   min-height: 0;
   overflow: hidden; }
-#talyx-layout-manager-candidate:not([data-screen="workspace"]) .product { min-height: 100dvh; }
+#talyx-layout-manager-candidate:not([data-screen="workspace"]) .product { min-height: calc(100dvh / var(--tx-ui-scale, 1)); }
 #talyx-layout-manager-candidate[data-screen="workspace"] .product { display: grid;
   grid-template-rows: auto minmax(0, 1fr);
   height: 100%;

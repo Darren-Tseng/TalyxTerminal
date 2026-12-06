@@ -5,7 +5,7 @@ import { t } from "../i18n";
    commits one command, which goes through the chart document like every other change. Magnet and Shift work in pixels.
    A continuous tool (the brush) commits the whole path the pointer took, not a line between its two ends. */
 import type { DrawingLayer } from "../engine/drawingLayer";
-import { constrainDrawingPointer, positionPixels } from "./interactionGeometry";
+import { constrainDrawingPointer, positionPixels, type OverlayControlHandle, type OverlayEdge } from "./interactionGeometry";
 import { magnetRange, magnetTarget, type Magnet } from "./magnet";
 import { extendStroke, type StrokeSample } from "./stroke";
 import type { DrawingDefaults } from "./defaults";
@@ -54,7 +54,9 @@ export interface DrawingControllerEvents {
     omitted, a new drawing starts with empty style and settings, as before. */
 export interface DrawingOptions { magnet: Magnet; weakRange: number; strongRange: number; keepDrawing: boolean; defaults?: DrawingDefaultsSource }
 
-type Drag = { layer: DrawingLayer; pane: number; id: string; handle: number | null; x0: number; y0: number; original: Drawing; pixels: { x: number; y: number }[]; moved: boolean };
+/** What a press took hold of: a point anchor, one resizable edge of a position tool, or the whole drawing (null). */
+export type DragHandle = { kind: "anchor"; index: number } | { kind: "edge"; edge: OverlayEdge };
+type Drag = { layer: DrawingLayer; pane: number; id: string; handle: DragHandle | null; x0: number; y0: number; original: Drawing; pixels: { x: number; y: number }[]; moved: boolean };
 /** A freehand stroke being made: the pointer samples and the document points they became. */
 type Stroke = { samples: readonly StrokeSample[]; points: Point[] };
 type Making = { layer: DrawingLayer; pane: PaneHit; drawing: Drawing; placed: number; pressed: boolean; stroke: Stroke | null };
@@ -100,11 +102,17 @@ export class DrawingController {
     this.surface.element.style.cursor = tool ? "crosshair" : "";
   }
 
-  /** Esc: a half-made drawing goes away, otherwise the selection does. */
+  /** Esc: a half-made drawing goes away, otherwise the selection does. A cancelled drag also clears the layer's dragging
+      flag, so the layer's own handling (a volume profile's POC-anchored handles, the grabbing cursor) goes back to idle. */
   cancel(): void {
     this.clearAnchor();
     if (this.making) { this.making.layer.setPreview(null); this.making = null; this.stopDocument(); }
-    if (this.drag) { this.drag.layer.setPreview(null); this.drag = null; this.stopDocument(); }
+    if (this.drag) {
+      this.drag.layer.setPreview(null);
+      this.drag.layer.focus.dragging = false;
+      this.drag = null;
+      this.stopDocument();
+    }
   }
 
   select(id: string | null): void {
@@ -164,7 +172,7 @@ export class DrawingController {
     const { drawing } = found;
     if (this.selected !== drawing.id) { this.select(drawing.id); this.events.select(drawing.id); }
     if (drawing.locked) return;
-    const handle = found.hit.kind === "handle" && found.hit.handle.kind === "anchor" ? Number(found.hit.handle.id.split(":")[1]) : null;
+    const handle = found.hit.kind === "handle" ? this.dragHandle(found.hit.handle) : null;
     const pixels = drawing.points.map(point => layer.toPixel(point)!);
     this.drag = { layer, pane: hit.pane, id: drawing.id, handle, x0: hit.x, y0: hit.y, original: drawing, pixels, moved: false };
     layer.focus.dragging = true;
@@ -253,7 +261,7 @@ export class DrawingController {
     const minimum = overlayTool(making.drawing.tool).points.count;
     const points = overlayInteraction(making.drawing.tool) === "multi_click" ? making.drawing.points.slice(0, making.placed) : making.drawing.points;
     if (points.length < minimum) { making.layer.setPreview(null); return; }
-    const drawing = { ...making.drawing, points };
+    const drawing = { ...making.drawing, points: this.pinnedPoints(making.layer, { ...making.drawing, points }) };
     making.layer.setPreview(drawing);
     const added = this.events.commit([{ type: "drawing.add", value: drawing }]);
     // TradingView: a text tool is typed into as soon as it is down.
@@ -288,16 +296,49 @@ export class DrawingController {
         if (!moved) return original.points[index];
         return { time: original.tool === "hline" || original.tool === "horizontal_ray" ? original.points[index].time : moved.time, price: original.tool === "vline" ? original.points[index].price : moved.price };
       });
-    } else {
-      const other = drag.pixels[drag.handle === 0 ? 1 : 0];
+    } else if (drag.handle.kind === "anchor") {
+      const index = drag.handle.index;
+      const other = drag.pixels[index === 0 ? 1 : 0];
       const pointer = constrainDrawingPointer(original.tool, other, { x: hit.x, y: hit.y }, event.shiftKey);
       const snapped = this.snap(layer, pointer.x, pointer.y, event.shiftKey ? "off" : this.options.magnet);
       if (!snapped) return;
-      points = original.points.map((point, index) => index !== drag.handle ? point
+      points = original.points.map((point, at) => at !== index ? point
         : original.tool === "hline" ? { time: point.time, price: snapped.price } : original.tool === "vline" ? { time: snapped.time, price: point.price } : snapped);
+    } else {
+      const resized = this.resizeEdge(drag, drag.handle.edge, hit, event.shiftKey);
+      if (!resized) return;
+      points = resized;
     }
     layer.setPreview({ ...original, points });
   };
+
+  /** A position edge drag: top/bottom take the pointer's snapped price for the target/stop, left takes the pointer's bar
+      for the entry time, and right takes it for both times. Prices follow the magnet and Shift like an anchor drag; times
+      land on the bar the pointer is over. */
+  private resizeEdge(drag: Drag, edge: OverlayEdge, hit: PaneHit, shift: boolean): Point[] | null {
+    const { original, layer } = drag;
+    if (edge === "left" || edge === "right") {
+      const point = layer.fromPixel(hit.x, hit.y);
+      if (!point) return null;
+      return original.points.map((existing, index) =>
+        edge === "left" ? (index === 0 ? { time: point.time, price: existing.price } : existing)
+          : (index === 1 || index === 2 ? { time: point.time, price: existing.price } : existing));
+    }
+    const snapped = this.snap(layer, hit.x, hit.y, shift ? "off" : this.options.magnet);
+    if (!snapped) return null;
+    const target = edge === "top" ? 1 : 2;
+    return original.points.map((existing, index) => index === target ? { time: existing.time, price: snapped.price } : existing);
+  }
+
+  /** A press on a handle: anchors carry their point index, a position's derived edge handles their edge; the centre handle
+      and every other derived handle leave the press moving the whole drawing. */
+  private dragHandle(handle: OverlayControlHandle): DragHandle | null {
+    if (handle.kind === "anchor") {
+      const index = Number(handle.id.split(":")[1]);
+      return Number.isFinite(index) ? { kind: "anchor", index } : null;
+    }
+    return handle.edge ? { kind: "edge", edge: handle.edge } : null;
+  }
 
   private readonly up = () => {
     if (this.making) {
@@ -314,9 +355,19 @@ export class DrawingController {
     this.stopDocument();
     drag.layer.focus.dragging = false;
     const preview = drag.layer.previewDrawing;
-    if (drag.moved && preview) this.events.commit([{ type: "drawing.update", id: drag.id, patch: { points: preview.points } }]);
-    else drag.layer.setPreview(null);
+    if (drag.moved && preview) {
+      // A volume profile's anchors ride its point of control, so a released drag writes the current prices back.
+      this.events.commit([{ type: "drawing.update", id: drag.id, patch: { points: this.pinnedPoints(drag.layer, preview) } }]);
+    } else drag.layer.setPreview(null);
   };
+
+  /** The points a drawing commits with: a volume profile's two anchors return to its point of control for the drawing's
+      time range (null: no volume inside it, so the dragged prices stay). Other tools commit as dragged. */
+  private pinnedPoints(layer: DrawingLayer, drawing: Drawing): Point[] {
+    if (drawing.tool !== "volume_profile") return drawing.points;
+    const poc = layer.volumeProfilePoc(drawing.tool, drawing.points, drawing.settings);
+    return poc === null ? drawing.points : drawing.points.map(point => ({ ...point, price: poc }));
+  }
 
   private draggedApart(making: Making): boolean {
     const [a, b] = making.drawing.points;

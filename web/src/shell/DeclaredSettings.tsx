@@ -3,10 +3,11 @@
    "Reset to global"; global-only settings follow global there and cannot be changed. */
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import {
-  normalizeHexColor, tokenValue, translator, TxButton, TxColorInput, TxInput, TxRow, TxSegmented, TxSelect,
+  normalizeHexColor, tokenValue, translator, TxButton, TxColorInput, TxInput, TxRow, TxSegmented, TxSelect, TxSlider,
   TxSettingsGroup, TxSettingsNote, TxStatus, TxSwitch, TxTooltip, useThemeVersion, type Json, type Platform, type Translate,
 } from "@talyx/sdk";
 import { applyTheme, DEFAULT_THEME, type ThemePolarity } from "../design/theme";
+import { applyLayoutScale, clampLayoutScale, DEFAULT_LAYOUT_SCALE, MAX_LAYOUT_SCALE, MIN_LAYOUT_SCALE } from "../design/layoutScale";
 import { platformRuntime } from "../kernel/runtime";
 import { t } from "./i18n";
 
@@ -208,6 +209,12 @@ export function DeclaredSettings({ moduleId, workspaceId }: { moduleId: string; 
           })}>{t("Restore defaults")}</TxButton>
         </div>
       </TxRow>;
+    }
+    if (moduleId === "platform" && key === "layoutScale") {
+      const scale = typeof current.value === "number" ? clampLayoutScale(current.value) : DEFAULT_LAYOUT_SCALE;
+      return <LayoutScaleRow key={key} title={tipTitle(spec)} label={words(spec.title)} value={scale}
+        inWorkspace={inWorkspace} source={current.source}
+        onCommit={next => void write(key, next)} />;
     }
     if (moduleId === "platform" && key === "themeAccent") return null;
     const own = inWorkspace && current.source === "workspace";
@@ -534,6 +541,34 @@ function ContrastRow({ title, label, value, inWorkspace, own, source, preset, ba
         onBlur={event => commit(Number(event.target.value))}
       />
       <span className="tx-num talyx-contrast-value">{draft}</span>
+    </div>
+  </TxRow>;
+}
+
+/** Layout scale (80..150%): the whole interface is drawn at this size. The slider previews its number while it moves and
+    the window takes the new size when the pointer lets go, so the rail under the pointer never moves mid-drag. */
+function LayoutScaleRow({ title, label, value, inWorkspace, source, onCommit }: {
+  title: ReactNode; label: string; value: number; inWorkspace: boolean; source: string; onCommit: (next: number) => void;
+}) {
+  const [draft, setDraft] = useState(value);
+  const dragging = useRef(false);
+  useEffect(() => { if (!dragging.current) setDraft(value); }, [value]);
+  const commit = (next: number) => {
+    dragging.current = false;
+    const scale = clampLayoutScale(next);
+    // A window a person looks at takes the size at once; a workspace frame inherits it from its window.
+    applyLayoutScale(scale);
+    if (scale !== value) onCommit(scale);
+  };
+  return <TxRow title={title} detail={inWorkspace ? t("Global only") : undefined}>
+    <div className="tx-row tx-nowrap talyx-setting-control talyx-scale-control" data-setting="layoutScale" data-source={source}>
+      <TxSlider aria-label={label} value={draft} min={MIN_LAYOUT_SCALE} max={MAX_LAYOUT_SCALE} suffix="%" disabled={inWorkspace}
+        onValueChange={next => { dragging.current = true; setDraft(next); }}
+        onPointerUp={event => commit(Number((event.target as HTMLInputElement).value))}
+        onPointerCancel={event => commit(Number((event.target as HTMLInputElement).value))}
+        onKeyUp={event => { if (dragging.current) commit(Number((event.target as HTMLInputElement).value)); }}
+        onBlur={event => commit(Number(event.target.value))} />
+      {!inWorkspace && draft !== DEFAULT_LAYOUT_SCALE && <TxButton size="sm" variant="quiet" onClick={() => { setDraft(DEFAULT_LAYOUT_SCALE); commit(DEFAULT_LAYOUT_SCALE); }}>{t("Reset")}</TxButton>}
     </div>
   </TxRow>;
 }

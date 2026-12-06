@@ -405,6 +405,11 @@ const baseCss = `
   display: flex; flex-direction: column;
 }
 .tx-dialog-head { flex: none; padding: var(--tx-space-4) var(--tx-space-4-half) var(--tx-space-1-half); font-size: var(--tx-size-lg); font-weight: var(--tx-weight-strong); letter-spacing: var(--tx-tracking-tight); }
+/* A draggable dialog (TxDialog draggable): the title row is its handle. While it moves, the whole surface shows the
+   closed hand and neither a title nor anything under the pointer is selected. */
+.tx-dialog[data-draggable] .tx-dialog-head { cursor: grab; touch-action: none; }
+.tx-dialog[data-draggable][data-dragging] .tx-dialog-head { cursor: grabbing; }
+.tx-dialog[data-draggable][data-dragging], .tx-dialog[data-draggable][data-dragging] * { cursor: grabbing; user-select: none; }
 .tx-dialog-body { min-width: 0; min-height: 0; overflow: auto; padding: var(--tx-space-1) var(--tx-space-4-half) var(--tx-space-4); color: var(--tx-text-2); font-size: var(--tx-size); line-height: var(--tx-leading-note); }
 .tx-dialog-foot { flex: none; display: flex; justify-content: flex-end; align-items: center; gap: var(--tx-space-2); padding: var(--tx-space-3) var(--tx-space-4-half) var(--tx-space-4); }
 .tx-dialog-foot:empty { display: none; }

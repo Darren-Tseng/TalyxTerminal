@@ -702,6 +702,8 @@ module.setting("themeBackground", Annotated[str, Field(pattern=r"^#(?:[0-9a-fA-F
 module.setting("themeAccent", Annotated[str, Field(pattern=r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")] | None, None,
                title="Custom accent", group="Appearance",
                description="Override the focus and primary action accent color.")
+module.setting("layoutScale", Annotated[int, Field(ge=80, le=150)], 100, title="Layout scale", global_only=True, group="Appearance",
+               description="Scale the whole window's layout from 80% to 150%. 100% is the standard size.")
 module.setting("checkForUpdates", bool, True, title="Tell me when a new version is out", global_only=True, group="Updates",
                description="The desktop app asks GitHub for the latest release when it starts and once a day. Nothing "
                "about you is sent.")

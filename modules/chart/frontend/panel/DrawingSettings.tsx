@@ -129,7 +129,7 @@ export function DrawingSettings({ ctx, panelId, chartId, drawingId, tab: opened 
   const levels = tool.levels ? overlayLevels(drawing.tool, drawing.settings.levels) : [];
   const tabs: { value: Tab; label: string }[] = [{ value: "style", label: t("Style") }, ...(tool.textMode !== "none" && tool.textMode !== "generated" ? [{ value: "text" as const, label: t("Text") }] : []),
     { value: "coordinates", label: t("Coordinates") }, { value: "visibility", label: t("Visibility") }];
-  return <TxDialog open dim={false} onOpenChange={open => { if (!open) cancel(); }} title={tool.label}
+  return <TxDialog open dim={false} onOpenChange={open => { if (!open) cancel(); }} title={tool.label} draggable
     footer={<>
       {/* A drawing template is one tool's look: style and settings, not its points or text. */}
       <TemplateMenu ctx={ctx} chartId={chartId} kind="drawing" matches={template => template.content.tool === drawing.tool}
