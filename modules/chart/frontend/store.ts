@@ -28,6 +28,10 @@ export interface DomBookSnapshot {
 
 export type HeatmapNoteState = "loading" | "ready" | "no_data" | "daily" | "unsupported" | null;
 
+/** Why newer data is being loaded in the background: Market's older bars for a history backfill ("history"), or a series
+    the user switched to whose document the backend has not answered yet ("series"). */
+export type DataLoadingReason = "history" | "series";
+
 export interface ChartEntry {
   chart: ChartState | null;
   status: { state: MarketState; problem: MarketProblem | null; since: number; delayMinutes?: number | null } | null;
@@ -55,6 +59,9 @@ export interface ChartEntry {
   footprintDegraded: "zoom" | "no_trades" | null;
   /** Whether historical tick trades for the visible footprint range are currently being fetched. */
   footprintLoading?: boolean;
+  /** Why newer data is being loaded in the background, or null: the chart keeps its content and stays usable while a quiet
+      pill says data is coming. Never set by live updates. */
+  dataLoading?: DataLoadingReason | null;
   /** Quiet status note for the Liquidity Heatmap legend row. */
   heatmapState: HeatmapNoteState;
   /** Live order-book state for the independent right-hand DOM Ladder panel. */
@@ -244,6 +251,7 @@ function takeChart(chartId: string, chart: ChartState): void {
       footprintDegraded: null,
       footprintLoading: false,
       heatmapState: null,
+      dataLoading: null,
       ...(instrumentChanged ? { domBook: null, exchangeZone: null } : {}),
     }));
     entry.feed.reset(chart.revision);
@@ -274,7 +282,7 @@ export function openChart(ctx: ModuleContext, chartId: string): void {
     closeChart(chartId);
   }
   const feed = new ChartFeed();
-  store.setState(state => ({ charts: { ...state.charts, [chartId]: { chart: null, status: null, indicatorErrors: {}, replay: null, error: null, feed, hover: null, selectedDrawing: null, focus: null, exchangeZone: null, atStart: false, autoScale: true, pricePointer: null, footprintDegraded: null, footprintLoading: false, heatmapState: null, domBook: null } } }));
+  store.setState(state => ({ charts: { ...state.charts, [chartId]: { chart: null, status: null, indicatorErrors: {}, replay: null, error: null, feed, hover: null, selectedDrawing: null, focus: null, exchangeZone: null, atStart: false, autoScale: true, pricePointer: null, footprintDegraded: null, footprintLoading: false, heatmapState: null, domBook: null, dataLoading: null } } }));
   void post(ctx, "/charts/open", { chartId }).then(chart => takeChart(chartId, chart), error => setChart(chartId, () => ({ error: message(error) })));
   openStream(ctx, chartId);
 }
@@ -343,6 +351,19 @@ function receive(chartId: string, item: ChartItem): void {
   }
 }
 
+/** Whether these commands make the chart load a different series (its bars, rows and drawings come again): the chart
+    then says it is loading data while the backend answers. Changing the adjustment anchor changes the series too: the
+    earliest span is part of its identity, and leaving it for the latest one loads that chain again. */
+function loadsAnotherSeries(commands: Command[]): boolean {
+  return commands.some(command => command.type === "selection.set"
+    && (command.instrumentId !== undefined
+      || command.timeframe !== undefined
+      || command.priceBasis !== undefined
+      || command.adjustment !== undefined
+      || command.importId !== undefined
+      || command.adjustmentAnchor !== undefined));
+}
+
 /** One group of commands on the chart's current revision; changes of one chart go one after another. A refused change
     is shown on the chart and resolves false. `field` names a value the user is typing: a change of that field still
     waiting its turn takes the newer value instead of queueing one change per keystroke. */
@@ -356,12 +377,16 @@ export function commit(ctx: ModuleContext, chartId: string, commands: Command[],
     if (slot !== null) waitingCommits.delete(slot);
     const current = chartEntry(chartId)?.chart;
     if (!current) return false;
+    const otherSeries = loadsAnotherSeries(change.commands);
+    if (otherSeries) setDataLoading(chartId, "series");
     try {
       takeChart(chartId, await post(ctx, "/charts/commit", { chartId, baseRevision: current.revision, commands: change.commands }));
       return true;
     } catch (error) {
       reportChartError(chartId, message(error), () => { void commit(ctx, chartId, commands, field); });
       return false;
+    } finally {
+      if (otherSeries) clearDataLoading(chartId, "series");
     }
   });
   if (slot !== null) waitingCommits.set(slot, change);
@@ -434,6 +459,17 @@ export function setFootprintDegraded(chartId: string, footprintDegraded: "zoom" 
 
 export function setFootprintLoading(chartId: string, footprintLoading: boolean): void {
   if (Boolean(chartEntry(chartId)?.footprintLoading) !== footprintLoading) setChart(chartId, () => ({ footprintLoading }));
+}
+
+/** This chart is fetching newer data in the background (a history backfill, or a series the backend has not answered):
+    the chart shows a quiet pill while it stays usable. Live updates never set it. */
+export function setDataLoading(chartId: string, dataLoading: DataLoadingReason | null): void {
+  if ((chartEntry(chartId)?.dataLoading ?? null) !== dataLoading) setChart(chartId, () => ({ dataLoading }));
+}
+
+/** Clears the background-load hint only if it still names this reason: a newer load keeps its own. */
+export function clearDataLoading(chartId: string, reason: DataLoadingReason): void {
+  if (chartEntry(chartId)?.dataLoading === reason) setChart(chartId, () => ({ dataLoading: null }));
 }
 
 export function setHeatmapState(chartId: string, heatmapState: HeatmapNoteState): void {

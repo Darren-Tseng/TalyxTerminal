@@ -5,7 +5,7 @@ import { createClient as marketClient } from "../../../market/public/ts/types";
 import type { ChartView } from "../engine/ChartView";
 import type { FutureBars } from "../engine/timeMap";
 import { post } from "../api";
-import { chartAction, chartEntry, focusChart, message, reportChartError, type Focus } from "../store";
+import { chartAction, chartEntry, clearDataLoading, focusChart, message, reportChartError, setDataLoading, type Focus } from "../store";
 import type { ChartDocument } from "../wire";
 import { timeframeMs } from "./timeframes";
 
@@ -85,6 +85,8 @@ export function fetchOlderHistory(host: HistoryHost, range: { to: number } | { b
   if (!feed.loaded || !feed.current) return;
   host.backfilling = true;
   const seriesId = host.document?.series.seriesId;
+  // The chart keeps what it has and stays usable: a quiet pill says older bars are on their way.
+  setDataLoading(host.chartId, "history");
   post(host.ctx, "/charts/backfill", { chartId: host.chartId, ...range }).then(result => {
     if (host.disposed || feed !== chartEntry(host.chartId)?.feed || seriesId !== host.document?.series.seriesId) return;
     if (!result.loaded) {
@@ -103,7 +105,13 @@ export function fetchOlderHistory(host: HistoryHost, range: { to: number } | { b
     if (!host.disposed && current === feed && current.loaded && seriesId === host.document?.series.seriesId) {
       reportChartError(host.chartId, message(error), () => host.fetchOlder(range));
     }
-  }).finally(() => { host.backfilling = false; });
+  }).finally(() => {
+    host.backfilling = false;
+    // Only our own hint: a series change (or a reopened chart) has already cleared it, and belongs to someone else now.
+    if (!host.disposed && chartEntry(host.chartId)?.feed === feed && seriesId === host.document?.series.seriesId) {
+      clearDataLoading(host.chartId, "history");
+    }
+  });
 }
 
 export interface CalendarLoadResult {

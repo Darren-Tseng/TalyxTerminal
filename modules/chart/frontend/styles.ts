@@ -14,6 +14,14 @@ export const chartStyles = `
 .chart-start-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--tx-space-1-half); padding-top: var(--tx-space-1); }
 .chart-start-hint { margin: 0; font-size: var(--tx-size-xs); line-height: 1.45; }
 .chart-cell > .chart-loading { position: absolute; inset: 0; z-index: 4; background: var(--tx-panel); pointer-events: none; }
+/* Newer data is loading in the background (history backfill, or a series the backend has not answered): a quiet pill
+   says so and the chart stays drawn, usable and click-through. */
+.chart-cell > .chart-data-loading { position: absolute; top: var(--tx-space-2); left: 50%; transform: translateX(-50%); z-index: 3; display: flex; align-items: center; gap: var(--tx-space-1-half); max-width: calc(100% - var(--tx-space-4) * 2); padding: var(--tx-space-half) var(--tx-space-2); border-radius: var(--tx-radius-pill); background: var(--tx-chart-legend); border: var(--tx-hairline) solid var(--tx-line-2); color: var(--tx-text-2); font-size: var(--tx-size-xs); line-height: 1.2; pointer-events: none; animation: chart-data-loading-in 140ms ease 120ms both; }
+/* Delayed and gentle, so a commit answered at once does not flash a pill. */
+@keyframes chart-data-loading-in { from { opacity: 0; } to { opacity: 1; } }
+.chart-cell > .chart-data-loading::before { content: ""; flex: none; width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid var(--tx-line-3); border-top-color: var(--tx-ember); animation: chart-data-spin 800ms linear infinite; }
+@keyframes chart-data-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .chart-cell > .chart-data-loading::before { animation: none; border-top-color: var(--tx-ember); } }
 .chart-cell > .chart-recovery { position: absolute; inset: 0; z-index: 5; display: flex; align-items: center; justify-content: center; padding: var(--tx-space-4); background: var(--tx-panel); pointer-events: auto; }
 
 /* A narrow chart scrolls its bars sideways (wheel, touchpad, or edge chevrons) instead of cutting them off. */

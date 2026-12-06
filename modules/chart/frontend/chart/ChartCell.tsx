@@ -30,6 +30,7 @@ export function ChartCell({ ctx, panelId, chartId, active, showActiveBorder, onA
   const canvas = useRef<HTMLDivElement>(null);
   const ui = useStore(state => state.ui[panelId]);
   const entry = useStore(state => state.charts[chartId]);
+  const dataLoading = useStore(state => state.charts[chartId]?.dataLoading ?? null);
   const locked = useStore(state => Boolean(state.layouts[panelId]?.lockedCharts?.[chartId]));
   const multiPane = useStore(state => (state.layouts[panelId]?.charts.length ?? 1) > 1);
   const overlayOpen = useStore(state => state.overlays[panelId] !== null && state.overlays[panelId] !== undefined);
@@ -117,6 +118,9 @@ export function ChartCell({ ctx, panelId, chartId, active, showActiveBorder, onA
   const emptyLoaded = loaded && barCount === 0 && statusState !== null && statusState !== "connecting" && statusState !== "recovering";
   const showRecovery = (failed && barCount === 0) || emptyLoaded;
   const loading = !showRecovery && (!loaded || (barCount === 0 && (statusState === null || statusState === "connecting" || statusState === "recovering")));
+  // A background load (history backfill, or a series the backend has not answered) gets a quiet pill instead of the
+  // full-screen overlay: the chart keeps drawing and stays usable. Never during live updates, which set no such state.
+  const dataLoadingHint = dataLoading !== null && !loading && !showRecovery;
   const sourceLabel = entry?.chart?.document.instrument.venueName ?? entry?.chart?.document.instrument.venueId ?? "";
   const recoveryMessage = entry?.error
     ?? entry?.status?.problem?.message
@@ -130,6 +134,7 @@ export function ChartCell({ ctx, panelId, chartId, active, showActiveBorder, onA
   return <div className="chart-cell" data-active={visualActive} data-locked={locked || undefined} data-tx-surface={surface} onMouseDownCapture={onActivate}>
     <div ref={canvas} className="chart-canvas" />
     {loading && <div className="chart-loading" role="status" aria-live="polite">{t("Loading chart…")}</div>}
+    {dataLoadingHint && <div className="chart-data-loading" role="status" aria-live="polite">{t("Loading data…")}</div>}
     {showRecovery && <div className="chart-recovery" role="alert">
       <div className="chart-start-card">
         <TxIcon name="alert" className="chart-start-icon" />
