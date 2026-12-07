@@ -193,3 +193,7 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 ## 6. 建議的第一步
 
 先做階段 0 + 階段 1：改好 `pyproject.toml` 的 macOS markers、建立 `.venv`、把後端與前端在瀏覽器跑起來。這一步不需要碰任何原生引擎或桌面殼，卻能回答「這個專案的核心是否真的跨平台」。
+
+### 6.1 用檢索工具查這個專案
+
+Agent 的 `search_knowledge` / `outline_knowledge` / `read_knowledge`（docsq）可以直接檢索本 repo 的 `.md` 與程式碼：先定位 `path:line`，再只讀那一節。移植期間用它查 `docs/`、`host/`、`modules/`，比把整個檔案貼進對話省很多上下文。開發機需把 `DOCSQ_SRC` 指向 docsq repo，細節見 `docs/design/docsq-retrieval.md`。
