@@ -1,7 +1,7 @@
 # docsq 檢索系統：導入與改進評估
 
-> 狀態：Phase 1 完成（本分支）
-> 分支：`feat/docsq-retrieval`，基底 `feat/macos-support` @ `e91097e`
+> 狀態：Phase 1 完成；已帶進 macOS 開發分支並在 macOS（arm64）驗證
+> 分支：`feat/macos-port`，基底 upstream `v0.3.3`（`ce81b0d`）；三個工具與本文件由 `feat/docsq-retrieval` cherry-pick 帶入
 > 目的：讓 Agent 具備確定性檢索；macOS 移植期間可以用同一套工具查本專案的文件與程式碼
 
 ---
@@ -30,6 +30,7 @@ Agent 原本已有 `grep` 與 `read_file`：`grep` 找行、`read_file` 讀行�
 - **掛載沿用 file tools**：`service.files.roots(workspace)` 的 `/workspace/` 與 `/knowledge/<id>/`，路徑在工具進出都是檔案工具認得的形式。
 - **bot 範圍**：bot 沒選的 knowledge mount 完全不搜；只選了部分路徑時，只回傳（也只列出）選到的範圍。workspace 則與現行 file tools 一致，不因 bot 的 knowledge 選擇而受限。
 - **workspace 語料**：`**/*.md`、`**/*.py`、`**/*.ts`、`**/*.tsx`、`**/*.toml`；knowledge 資料夾只收 `**/*.md`、`**/*.txt`。排除 `.obsidian`、`.trash`、`output`、測試快取、lock 檔與 source map。
+- **本機工具與依賴資料夾**：docsq 只剪根層目錄名，巢狀的 `web/node_modules`、`.tools/venv` 會被掃到。Talyx 端多一層 `NOISE` 過濾（`corpus.py` 的 `is_noise`／`_without_noise`），在檔案清單與輸出列兩個地方擋掉這些資料夾；macOS 開發機的 `.tools`、`.cache` 另外寫進 `EXCLUDE`。
 - **不處理二進位**：docsqq 只讀文字，PDF/圖片仍由附件工具處理。
 
 ### 2.3 三個工具
@@ -59,14 +60,15 @@ Agent 原本已有 `grep` 與 `read_file`：`grep` 找行、`read_file` 讀行�
 
 ### 2.5 依賴與啟用方式
 
-- 目前 docsqq **不是**宣告的依賴（pyproject / uv.lock 都沒有）。
+- 目前 docsqq **不是**宣告的依賴（pyproject / uv.lock 都沒有）；本機 checkout 是 `../docsq`，版本 3.0.0，未上 PyPI、repo 也沒有 LICENSE。
 - 載入順序：已安裝的 `docsq` 優先；否則讀 `DOCSQ_SRC`（指向 docsqq repo 根目錄，載入其 `src`）。
 - 兩者都沒有時：`retrieval_tools()` 回傳空清單，工具不存在，Agent 其餘行為完全不變。
 - `DOCSQ_SRC` 在模組 import 時讀取一次，所以開發時設定它之後要重啟 Agent 行程。
+- macOS 開發機現況：`.venv` 已是完整 uv 環境，`DOCSQ_SRC=../docsq .venv/bin/python -m pytest tests/unit/test_agent_retrieval.py` 可直接跑（14 passed）。
 
 ### 2.6 i18n
 
-新增的 6 條使用者可見字串（錯誤訊息）已補進 `modules/agent/locales/zh-CN.json`。docsqq 自己的輸出仍是固定中文（見 §3 第 2 項），目前直接透傳給模型。
+新增的 7 條使用者可見字串（錯誤訊息）已補進 `modules/agent/locales/zh-CN.json`。docsqq 自己的輸出仍是固定中文（見 §3 第 2 項），目前直接透傳給模型。
 
 ## 3. docsqq 需要改進的地方
 
@@ -85,6 +87,18 @@ Agent 原本已有 `grep` 與 `read_file`：`grep` 找行、`read_file` 讀行�
 
 其中 P1 兩項建議先在 docsqq repo 做：Talyx 這邊的解析層就會從「靠字串」變成「靠資料」，之後再改 UI 或加功能都安全。
 
+### 3.1 2026-12-09 獨立稽核補充（macOS，docsqq 3.0.0）
+
+| 級別 | 發現 | 狀態 |
+| --- | --- | --- |
+| P1 | workspace 語料被本機工具汙染：`.tools/venv` 411 檔進 corpus（搜尋前幾筆全是 pip vendor）；巢狀 `web/node_modules` 也掃進來（docsq 只剪根層目錄） | **已修**（Talyx 端 `NOISE` 過濾＋`.tools`/`.cache`/`web/node_modules` 寫進 EXCLUDE；上游目錄剪枝仍待修） |
+| P1 | bot 部分選取「先截斷後過濾」：docsq 先取前 N 筆／字元預算，才依選取 drop，導致選取的檔案可能完全不出現（實測 120 檔 vault 只有 1 檔被選時 search 回 no matches、outline 空白） | **未修**（需 docsqq 支援 scope/filter 參數；目前選取範圍小又分散時會漏） |
+| P2 | 選取邊界可被 fuzzy `resolve()` 繞過：路徑檢查用「像不像選取」，resolve 後可能指到別處（實測讀到未選取的 `Other/Projects/Mine.md`） | **已修**（`locate()` 對 resolve 後的實際 rel 再驗一次 selection） |
+| P2 | 續讀提示工具名錯：docsq 產生 `read <file> offset=`，Agent 的工具叫 `read_file` | **已修**（改寫成 `read_file`） |
+| P2 | 與 CLI 文字格式強耦合（HIT/MODE regex、` · ` 分隔、方法名與位置參數） | 未修，等 docsqq 結構化 API（§3 P1） |
+| P2 | 輸出固定中文（截斷、無命中、下一節提示） | 未修，等 docsqq i18n（§3 P1） |
+| P3 | heading 內含 `]` 會讓 HIT regex 截錯；case-insensitive substring 讓 `port` 命中 `support`；`outline(path)` 無結尾斜線行為不一致；docsq 官方測試在 macOS 2 failed（`/var`→`/private/var` symlink 斷言，runtime 不受影響） | 已知，低優先 |
+
 ## 4. 本分支改了什麼（Phase 1）
 
 新增：
@@ -93,7 +107,7 @@ Agent 原本已有 `grep` 與 `read_file`：`grep` 找行、`read_file` 讀行�
 - `modules/agent/backend/retrieval/service.py`：掛載、bot 範圍、search／outline／read
 - `modules/agent/backend/retrieval/tools.py`：三個 LangChain 工具；docsqq 不存在時回傳空清單
 - `modules/agent/backend/retrieval/__init__.py`
-- `tests/unit/test_agent_retrieval.py`：12 個測試（含命名遮蔽回歸、無 docsqq 時工具消失、bot 範圍、路徑逃逸）
+- `tests/unit/test_agent_retrieval.py`：14 個測試（含命名遮蔽回歸、無 docsqq 時工具消失、bot 範圍、路徑逃逸、依賴資料夾不進 corpus、fuzzy resolve 不能逃出選取）
 - `modules/agent/locales/zh-CN.json`：6 條新字串
 - 本文件
 
@@ -110,21 +124,26 @@ Agent 原本已有 `grep` 與 `read_file`：`grep` 找行、`read_file` 讀行�
 
 ## 5. 驗證
 
-本機是 macOS 的 checkout，沒有 `.venv`、`uv` 與 node_modules，因此只跑檢索相關的單元測試（其餘需要完整依賴）：
+macOS 開發機（`.venv` 由 uv 建立、Homebrew Python 3.13.2）：
 
-```powershell
-$env:PYTHONPATH = "sdk:.;../docsq/src"
-$env:DOCSQ_SRC = "../docsq"
-python -m pytest tests/unit/test_agent_retrieval.py -q
+```bash
+cd <repo>
+export DOCSQ_SRC=../docsq   # 或在 .venv 安裝 docsq
+.venv/bin/python -m pytest tests/unit/test_agent_retrieval.py -q
+# 14 passed
 ```
 
-- 有 docsqq：10 passed、2 skipped（工具建立／消失的兩個測試需要 `langchain_core`，在正式的 uv 環境會執行）。
+- 有 docsqq（DOCSQ_SRC 或已安裝）：14 passed。
+- 實測（本 repo，1632 個納入檔案）：建立 engine＋掃描約 22 ms、第一次 search 約 0.5 s、之後的 search 約 50–70 ms、toc < 1 ms。
 - 未設 `DOCSQ_SRC` 且未安裝 docsqq：所有 docsqq 測試 skip，非 docsqq 測試通過；`retrieval_tools()` 回傳空清單。
-- 完整驗證（未執行，環境限制）：`uv sync` 後跑 `pytest tests -n 4`、開 app 實際對話一次、確認工具出現在 Agent 的工具清單。
+- 完整測試套件（2026-12-09，`pytest tests -n 4 -m "not timing"`）：2653 passed／97 failed／444 skipped；失敗與 docsq 無關（81 個是 Chart 的 PyneCore 未安裝，其餘是 Windows-only 或原生引擎）。
+
+未做的驗證：開 app 實際對話一次、確認三個工具出現在模型的工具清單（需要在 UI 裡設定模型 API key；工具建立本身已由單元測試覆蓋）。
 
 ## 6. 後續：與 macOS 移植的關係
 
-- 移植開工前：`brew install uv`、`uv sync --python 3.13`，設定 `DOCSQ_SRC`（或等 docsqq 套件化後改為安裝依賴）。
-- 移植期間可以直接請 Agent：「用 search_knowledge 找 host/desktop 的 Win32 呼叫」「outline docs/design/macos-port.md，讀第 3 節」，不必整檔貼進上下文。
-- Phase 2（依賴定案）：docsqq 補 LICENSE／API／i18n 後，Talyx 宣告依賴或在 installer 內 vendored，並在開發文件寫明 `DOCSQ_SRC` 的設定方式。
+- 移植環境已就緒：uv 0.13.13（工作區本地 `.tools/bin`）、`.venv`（Python 3.13.2）、`npm ci` 完成；`DOCSQ_SRC=../docsq` 即可讓 Agent 拿到三個檢索工具。
+- 移植期間可以直接請 Agent：「用 search_knowledge 找 host/desktop 的 Win32 呼叫」「outline docs/design/macos-port.md，讀第 3 節」，不必整檔貼進上下文。實測本 repo：搜 `SetWindowLongPtrW` 會在 `host/desktop/frame.py`、`capture.py` 回 path:line，再 `read_knowledge` 讀那一節。
+- 目前邊界：docsqq 未宣告為依賴，安裝版 App 不會有工具；bot 部分選取在「命中分散」時會漏（§3.1 P1）；輸出固定中文。
+- Phase 2（依賴定案）：docsqq 補 LICENSE／結構化 API／i18n 後，Talyx 宣告依賴或在 installer 內 vendored，並在 `docs/development.md` 寫明 `DOCSQ_SRC` 的設定方式。
 - Phase 3（可選）：Knowledge 設定頁顯示「檢索可用性」與索引狀態；語意搜尋需另案，先不動 docsqq 的設計邊界。

@@ -1,179 +1,238 @@
 # macOS 移植計畫
 
-> 狀態：草稿（尚未開始實作）
-> 分支：`feat/macos-support`，基底為 `feat/round-3-market-chart` @ `78ea08c`
+> 狀態：階段 0 與階段 1 已在 macOS 驗證通過（2026-12-09）；桌面殼與原生引擎尚未移植
+> 分支：`feat/macos-port`，基底為 upstream `v0.3.3`（`ce81b0d`）＋本地 commit（macOS 計畫、docsq、階段 0/1 環境與驗證）
 > 目標：讓 TalyxTerminal 在 macOS（Apple Silicon）上以同等功能執行，並能打包成可安裝的 `.app` / DMG。
 
 TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出移植風險，並把工作切成可獨立驗收的階段。每個階段都能單獨合併，不必等整個移植完成。
+
+> **驗證基準**：2026-12-09 於 `feat/macos-port`（`v0.3.3` 基底＋本地 commits）重跑本盤點；行數用 `wc -l`／python 逐檔計算，Win32 綁定用 grep 樣式統計（樣式與總數見 §1.6），native wheel 的 macOS 可用性查 PyPI JSON。舊版以 0.3.1 為基底，其基底、檔案清單與行數已全部作廢。
 
 ---
 
 ## 1. 現況盤點
 
-專案是「Python 後端 + React 前端 + pywebview 桌面殼」。前端（web/、modules/*/frontend）本身與平台無關，主要綁定在桌面殼、SDK 的系統呼叫與原生引擎。
+專案是「Python 後端 + React 前端 + pywebview 桌面殼」。前端（web/、modules/*/frontend）與平台無關，主要綁定在桌面殼、SDK 的系統呼叫與原生引擎。
 
-### 1.1 桌面殼（host/desktop）
+### 1.1 桌面殼（host/desktop，11 個 .py 共 2,011 行）
 
-| 檔案 | 行數 | Windows 綁定 | macOS 替代方案 |
+| 檔案 | 行數 | 現在的 Windows 綁定 | macOS 替代方案 |
 | --- | --- | --- | --- |
-| `frame.py` | 247 | 全部是 Win32：`user32`、`WM_NCCALCSIZE`、`SetWindowLongPtrW`、DPI | 以 Cocoa（pyobjc）重寫，或改用 pywebview 原生標題列 |
-| `app.py` | 555 | `ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID`（:541）、kernel32 Mutex（:545）、`gui="edgechromium"`（:573）、`CREATE_NO_WINDOW`（:267）、`os.startfile`（:155）、`uxtheme`（:65）、CoreWebView2（:108, :376） | `gui="cocoa"`、`open`/NSWorkspace、移除 Win32 呼叫 |
-| `instance.py` | 211 | kernel32 Mutex / Event / WaitForSingleObject | `fcntl.flock` 檔案鎖或 `NSDistributedLock` |
-| `settings.py` | 97 | `winreg` Run key（開機啟動） | `~/Library/LaunchAgents/*.plist` |
-| `dpi.py` | 35 | 已有 `sys.platform != "win32"` 早退 | 多半不需修改 |
-| `capture.py` | 172 | `user32`、CoreWebView2 | macOS 螢幕擷取 API |
-| `install.py` | 88 | `CREATE_NO_WINDOW`、執行 `.exe` 安裝器 | 新的更新機制（見階段 6） |
-| `login.py` | 48 | 登入項目 | LaunchAgent |
+| `frame.py` | 268 | 全部 Win32：`user32` 16 個函式（`LoadImageW`、`DestroyIcon`、`SetWindowLongPtrW`、`CallWindowProcW`、`SendMessageW`、`SetWindowPos`、`IsZoomed`、`IsIconic`、`IsWindowVisible`、`GetWindowRect`、`ShowWindow`、`SetForegroundWindow`、`GetDpiForWindow`、`GetSystemMetricsForDpi`、`GetCursorPos`、`ReleaseCapture`）、11 個 `WM_*`、`NCCALCSIZE_PARAMS`/`MINMAXINFO`。**模組層就執行 `ctypes.windll.user32`（:16），macOS import 即 `AttributeError`** | 以 Cocoa（pyobjc）NSWindow/NSView 重寫：full-size content view、自繪標題列、保留 traffic lights；不需要 WndProc |
+| `app.py` | 744 | `pywebview gui="edgechromium"`（:698）、pythonnet/WinForms + `CoreWebView2`（:124/:386/:482/:539、`native.Invoke(Action)` :568）、`pystray` 托盤（:20、:682-691）、`uxtheme` 序號 135/136（:79-82）、`shell32` AUMID（:666）、`kernel32` Mutex（:670/:727）、`CREATE_NO_WINDOW`（:337）、`os.startfile`（:174）、`python.exe`（:334） | `gui="cocoa"` + WKWebView（`native` 物件完全不同，COM 呼叫全部要換）；NSStatusItem（或 `rumps`）托盤；`NSWorkspace` 開檔；AUMID/mutex 移除（改 `instance.py`） |
+| `instance.py` | 211 | `kernel32`：`CreateMutexW`/`OpenMutexW`/`ReleaseMutex`/`CreateEventW`/`OpenEventW`/`SetEvent`/`WaitForSingleObject`/`CloseHandle`；`user32.AllowSetForegroundWindow`（:204）。模組層 `ctypes.WinDLL("kernel32")`（:25） | `fcntl.flock` 檔案鎖 + UNIX socket/pipe 喚醒（或 `NSDistributedLock` + DistributedNotificationCenter） |
+| `settings.py` | 97 | `import winreg`（:14，macOS 直接 `ModuleNotFoundError`）、Run key 開機啟動（:24、:47-57）、`kernel32.SetThreadExecutionState`（:63-66）、`pythonw.exe`（:35） | `~/Library/LaunchAgents/*.plist`；`IOPMAssertionCreateWithName`（或 `caffeinate`） |
+| `dpi.py` | 35 | 僅 `sys.platform == "win32"` 時動作（:14 早退） | 不需修改 |
+| `capture.py` | 196 | `user32`：`GetWindowLongPtrW`/`SetWindowLongPtrW`/`IsIconic`/`ShowWindow`/`SetLayeredWindowAttributes`（:31-43）；`CoreWebView2.CapturePreviewAsync`（:167-168） | WKWebView `takeSnapshot`（或 CGWindowListCreateImage）；視窗隱藏/還原只為 Windows 的 layered window 行為 |
+| `install.py` | 103 | 更新安裝 helper：PowerShell `-EncodedCommand`（:94-96）、`Get-CimInstance Win32_Process`（:64）、`CREATE_NO_WINDOW`/`CREATE_NEW_PROCESS_GROUP`/`CREATE_BREAKAWAY_FROM_JOB`（:97-101）、`pythonw.exe`（:27）、Inno `/SILENT`（:77） | 隨更新機制重寫（Sparkle，或下載 DMG + 重啟 helper） |
+| `login.py` | 48 | 無直接 Win32；docstring 仍假設 Windows 啟動工作目錄；需要 `--node` | 可沿用，僅改註解與啟動參數 |
+| `bridge.py` | 192 | 無（`/ws/bridge` websockets 二進位框架） | 直接沿用 |
+| `__main__.py` | 116 | `CREATE_NO_WINDOW` 啟動 Vite（:88）；其餘平台中立 | 去掉 `creationflags`；node 路徑由 --node 傳入 |
+| `__init__.py` | 1 | 無 | - |
+
+**重點：桌面殼在 macOS 連 import 都會失敗**，有三個獨立原因：pyproject 把 `pywebview`/`pystray` 標成 win32-only；`frame.py:16` 在模組層使用 `ctypes.windll`（macOS 沒有）；`settings.py:14` import `winreg`（macOS 沒有）。因此「先跑後端、不碰桌面殼」（階段 1）是唯一低風險起點。
 
 ### 1.2 SDK（sdk/talyx_sdk）
 
-| 檔案 | Windows 綁定 | 說明 |
+| 檔案 | 行數 | 現在的平台分支 |
 | --- | --- | --- |
-| `jobs.py` | Job Object、`NtResumeProcess`、`CREATE_NEW_PROCESS_GROUP` | 需要 process group + `killpg` + `SIGSTOP/SIGCONT` |
-| `atomic.py` | `msvcrt`、`CreateFileW`、`SetFileInformationByHandle` | 已有 POSIX 分支，需確認 macOS 走對路徑 |
-| `process.py` | `WindowsProactorEventLoopPolicy` | macOS 不需設定事件迴圈 |
-| `uv.py` | `kernel32.OpenProcess/GetExitCodeProcess`、`Scripts/python.exe` | 已有部分 `os.name` 判斷 |
-| `rest_queue.py` | `kernel32.OpenProcess` | 同上 |
-| `network.py` | `winreg` 讀代理設定 | `SystemConfiguration` |
-| `network_changes.py` | `iphlpapi.dll` | `SCNetworkReachability` |
-| `recycle.py` | 檔案註解指向 Windows IFileOperation | 已有非 Windows 分支，需確認是 macOS Trash |
-| `proxy_windows.py` | `winhttp` | 僅 Windows，macOS 不需載入 |
+| `jobs.py` | 206 | Win32 Job Object（`CreateJobObjectW`/`AssignProcessToJobObject`/`TerminateJobObject`/`QueryInformationJobObject`/`OpenProcess`/`WaitForSingleObject`）+ `ntdll.NtResumeProcess`（:18-53）；`CREATE_SUSPENDED` 建立程序（:173-181）。**POSIX 分支已存在**：`start_new_session=True`、`os.killpg(pgid, SIGKILL)`（:123-127）、detached 用 `start_new_session`（:200-205）；但 suspend/resume 只有 Win32 實作，POSIX 沒有 `SIGSTOP/SIGCONT` |
+| `atomic.py` | 277 | 非 win32 走 `os.replace`（:148）；win32 才用 `msvcrt`、`CreateFileW`、`SetFileInformationByHandle`（POSIX rename 語意，:39-128）、`FILE_SHARE_DELETE` 讀取（:242-266）。**macOS 應已可直接用** |
+| `process.py` | 895 | 只有 `WindowsProactorEventLoopPolicy`（:893-894）；其餘平台中立 |
+| `uv.py` | 396 | win32 用 `OpenProcess`/`GetExitCodeProcess` 判斷 pid 存活（:72-98）、`Scripts/python.exe`（:158/:347）；非 nt 用 `os.kill(pid, 0)`、`bin/python` |
+| `rest_queue.py` | 388 | 同一組 win32 pid 存活檢查（:53-79），非 win32 有 `os.kill(pid, 0)` fallback |
+| `network.py` | 793 | `_windows_proxy_settings()` 讀 winreg Internet Settings + `DefaultConnectionSettings` 二進位旗標（:49-85）；**非 win32 回空 dict，等於 macOS 沒有系統代理設定**。PAC 才 import `proxy_windows`（:353） |
+| `network_changes.py` | 85 | `iphlpapi.dll` 的 `NotifyRouteChange2`/`NotifyIpInterfaceChange`/`NotifyUnicastIpAddressChange`（:21-39）；**非 win32 直接 return，observation = "unavailable"，沒有路由變更偵測** |
+| `recycle.py` | 247 | Windows Shell `IFileOperation`（ole32/shell32，:160-223）。**非 Windows 直接拋 `OSError("... requires Windows")`（:160-161、:227-228）——macOS Trash 尚未實作**（舊版文件說「已有非 Windows 分支，需確認」是錯的） |
+| `proxy_windows.py` | 110 | 純 WinHTTP PAC resolver（`WinHttpOpen`/`WinHttpCreateProxyResolver`/`WinHttpGetProxyForUrlEx`…，:35-50）；僅 Windows；macOS 需自己的 PAC 解析或只支援直連 |
+
+**已有 POSIX 路徑、macOS 只需驗證**：`atomic.py`（`os.replace`）、`uv.py`／`rest_queue.py`（`os.kill(pid, 0)` fallback）、`process.py`（除事件迴圈設定外平台中立）、`jobs.py` 的「結束整棵樹」路徑（`killpg`）。**需要新寫**：`recycle.py`（macOS Trash）、`network.py`（系統代理）、`network_changes.py`（路由變更）、`proxy_windows.py`（PAC）；`jobs.py` 的 suspend/resume 只有 Win32。
 
 ### 1.3 Host 系統整合
 
-| 檔案 | 現況 | macOS 做法 |
-| --- | --- | --- |
-| `host/secrets.py` | Windows Credential Manager；其他平台使用 `MemorySecrets`（**重啟即遺失**） | macOS Keychain（`Security` framework 或 `keyring`） |
-| `host/notifications.py` | `windows_toasts`（:166） | UserNotifications（pyobjc）或 `terminal-notifier` |
-| `host/__main__.py` | Proactor event loop policy（:46） | 不需設定 |
+| 檔案／目錄 | 行數 | Windows 限定的部分 | macOS 做法 |
+| --- | --- | --- | --- |
+| `host/secrets.py` | 98 | `Advapi32` Credential Manager（`CredWriteW`/`CredReadW`/`CredDeleteW`/`CredFree`，:49-54）；`sys.platform == "win32"` 才用，否則 `MemorySecrets`（**重啟即遺失**，:88-89） | Keychain（Security framework 或 `keyring`），需含讀/寫/刪與測試 |
+| `host/notifications/` | 79+573+61+499+146 = 1,358 | 只有兩個檔是 Windows：`toast.py`（146 行，`windows_toasts.InteractableWindowsToaster` 在 :61-76）、`aumid.py`（:8-11、:42-58，HKCU `AppUserModelId`）。`adapters.py`（Telegram/Feishu/Discord/DingTalk/Webhook）與 `service.py`（持久化投遞）平台中立。**v0.3.1 這裡是單一檔 `host/notifications.py`（469 行），v0.3.3 才拆成套件** | UserNotifications（pyobjc）或 `terminal-notifier`；toast 失敗時 `host/app.py:1246-1250` 已有 in-app banner fallback，因此 macOS 不會壞、只是沒有系統通知 |
+| `host/updates.py` | 412 | 整個更新流程綁 Windows installer：`TALYX-Setup-x64.exe`（:46）、`TALYX-Update-x64-<fp>.exe`（:48）、`.part` 檔名（:50）、下載到 `TALYX-{kind}-{version}.exe`（:344）、讀 `install.json` 與 Inno 退出碼；`platform.updates.*` 的宣告也以「有 Windows installer」為前提（`host/platform/declarations.py`:787） | 重新設計 macOS 更新（Sparkle 或 DMG/zip 下載 + 校驗 + 重啟），並改 platform 宣告 |
+| `host/settings.py` | 139 | 無 Windows 呼叫（module/workspace 設定的儲存與驗證） | 直接沿用 |
+| `host/platform/` | 0+1,349+3 | 本身無 Win32；但 `declarations.py` 是整個 platform 的 public actions/streams（視窗、panel、workspace、settings、secrets、updates、notifications），其中 updates/installer/toast 的語意是 Windows 的 | 行為改寫，非綁定改寫 |
+| `host/desktop_effects.py` | 56 | 無 Win32；把 General settings（開機啟動、保持清醒）套到桌面 | 改接 LaunchAgent / 電源 assertion |
+| `host/__main__.py` | 66 | `WindowsProactorEventLoopPolicy`（:46-47）；main 只在 win32 建立 `HostInstance`（:50-54） | 移除事件迴圈設定；HostInstance 換平台單例 |
+| `host/app.py`、`host/supervisor.py` | 1,271 / 317 | 平台中立（只有 Windows 檔案鎖註解與 toast fallback） | 直接沿用 |
 
 ### 1.4 原生引擎與平台限定模組
 
-| 項目 | 位置 | 問題 |
-| --- | --- | --- |
-| PyneCore（Chart 的 Pine 引擎） | `modules/chart/backend/engine_materials/pynesys_pynecore-6.10.7-8talyx-cp313-cp313-win_amd64.whl` | 客製版只有 win_amd64，需重建 macOS arm64 wheel |
-| Qlib（Quant） | `modules/quant/runtime/wheels/pyqlib-0.9.8-1talyx-cp312-cp312-win_amd64.whl` | 客製版 win_amd64，且為 cp312（與 Python 3.13 不相容） |
-| NautilusTrader | `modules/quant/runtime/wheels/`（release 附件） | 需 macOS wheel |
-| MT5 交易源 | `modules/market/backend/sources/mt5_worker.py` | MetaTrader 5 只有 Windows，macOS 應以功能旗標隱藏 |
-| futu-api | `pyproject.toml` | 需確認是否有 macOS wheel |
+| 項目 | 位置與證據 | v0.3.3 現況 | macOS 風險 |
+| --- | --- | --- | --- |
+| Python 依賴解析 | `pyproject.toml`：`pywebview`/`pystray`/`Pillow`/`windows-toasts`/`MetaTrader5` 全標 win32；`[tool.uv] environments = ["sys_platform == 'win32' and python_version == '3.13'"]`；`[tool.uv.sources]` 的 pynesys-pynecore 指到 win_amd64 wheel | `uv.lock`（3,222 行、208 packages）有 257 處 `win_amd64`、**0 處 `darwin`**、僅 7 行 `sys_platform` marker（本分支重新 lock 後已加入 darwin 解析，見階段 0）；`installer/build.py` 另外下載 win_amd64 的 `uv-0.12.21` wheel | 加 darwin environment 與平台 markers、pynesys 改依平台選 wheel，再重新 `uv lock`——這是階段 0 的硬門檻 |
+| PyneCore（Chart 的 Pine 引擎） | `modules/chart/backend/engine_materials/pynesys_pynecore-6.10.7-8talyx-cp313-cp313-win_amd64.whl`（1,982,976 B） | `[tool.uv.sources]` 直接指向這顆客製 wheel；客製 patch 用 `scripts/build_chart_engine.py` 對 **PyPI 上游 wheel** 套用（只改 `.py` 與 `WHEEL`/`RECORD`，另有兩個上游原生 `.pyd`） | **可解**：PyPI 的 6.10.7 有 `cp313-cp313-macosx_11_0_arm64.whl`，改 build 腳本的 `UPSTREAM_URL`/`UPSTREAM_SHA256`/`WHEEL_NAME` 重建即可（patch 目標是 Python 檔，與平台無關） |
+| Qlib（Quant research） | `modules/quant/runtime/wheels/pyqlib-0.9.8-1talyx-cp312-cp312-win_amd64.whl`（698,446 B）＋ `upstream/qlib-v0.9.8.tar.gz` | research 環境固定 Python 3.12（`modules/quant/runtime/README.md`），所以 **cp312 是刻意的、不是與 3.13 不相容**（舊版文件寫錯）。建置腳本 `build_qlib_upstream.py` 用 MSVC + Windows SDK（`microsoft.windows.sdk.cpp`、`cl.exe`） | 需從 vendored sdist 以 clang/Cython 重建（PyPI 查無 pyqlib 0.9.8）；另需驗證研究環境的原生相依（SCIP、QuantLib 等）在 arm64 可編 |
+| NautilusTrader（Quant strategy） | `modules/quant/runtime/strategy.identity.json`：`nautilus_trader-2.0.0rc8+talyx.21-cp313-cp313-win_amd64.whl`（76,008,199 B）＋ source archive（13,107,894 B） | 上游 rc8 有 `cp313-macosx_11_0_arm64` wheel，但 `+talyx.21` 客製（dYdX 移除、fee/交易條件 patch）必須自行重建；`modules/quant/runtime/build/nautilus.py` 硬編 MSVC/Windows SDK、`cmake.exe`/`nasm.exe`/`cargo.exe`/`maturin.exe`，Rust 1.99.1 + CMake + NASM + maturin | **最高風險**：76 MB 原生輪、Windows-only 工具鏈；要 macOS arm64 重建整條 Rust/C++ 供應鏈並重跑驗收 |
+| Deep learning runtimes | `modules/quant/runtime/deep-cpu.lock`、`deep-cuda.lock`（各 4,765 行，0 個 `macosx`；`build_deep_locks.py` 直接找 Windows wheel） | 只有 Windows cp312 的 lock | 需為 macOS 重建 lock（PyTorch 2.15 CPU arm64；CUDA 不適用） |
+| MT5 交易源 | `modules/market/backend/sources/mt5_worker.py`（473 行，`ctypes.wintypes`/`kernel32`）；pyproject 的 `MetaTrader5` 已標 win32-only | Windows 限定 | 功能旗標隱藏（或遠端 Windows 連線） |
+| Qlib kernel 中斷 | `modules/quant/backend/kernels.py`（699 行，:38-51）、`modules/quant/native/kernel_launch.py`（92 行，:24-32/:58） | Windows named event（`SetEvent`/`WaitForSingleObject`）中斷 notebook cell | macOS 需 signal/IPC 方案 |
+| Screener worker pool | `modules/market/backend/screener_parts/worker_pool.py`（第 3-4 行自述 Windows Job Object） | 透過 `talyx_sdk.jobs`；POSIX 走 `killpg`，**可用** | 低（確認 tree kill 行為即可） |
+| 程序記憶體回報 | `modules/quant/native/process_memory.py` | Windows `K32GetProcessMemoryInfo`，但有 `psutil` / `resource.getrusage` fallback（:29-43） | 低 |
+| Chart 警示音 | `modules/chart/backend/alert_sound.py`（629 行） | `winmm.waveOut*`（:383-409）；`sys.platform != "win32"` 時 `_load_winmm()` 回 `(None, None)`（:380-381）→ **macOS 目前靜音** | 加 AVAudioPlayer/CoreAudio；否則警報無聲 |
+| Quant 套件解析 | `modules/quant/backend/packages.py:422` | `uv pip compile --python-platform windows` | 改成目前平台（或每平台各一份 lock） |
+| Quant 程序環境 | `modules/quant/backend/native_environment.py:113`、`research_process.py`、`object_runs.py` | 只挑 Windows 環境變數（`SystemRoot`/`LOCALAPPDATA`…） | 改挑 macOS 的（`HOME`/`TMPDIR`/`PATH`），確認子程序可啟動 |
+| Agent／Developer 檔案整合 | `modules/agent/backend/files.py:106`、`bots/api.py:471-473`（`explorer.exe /select`）、`settings_pages.py`（`os.startfile`）；`experience_md.py` 有 msvcrt/fcntl 雙分支；`modules/developer/backend/projects/service.py` 走 Windows Recycle Bin | Windows 檔案總管／資源回收筒 | `open`/`NSWorkspace`、Finder reveal、macOS Trash（搭配 `recycle.py`） |
+| futu-api | pyproject `futu-api>=10,<11` | 純 Python client，但需 OpenD gateway | 需確認 macOS OpenD 版本與 arm64 可用性 |
 
 ### 1.5 建置與打包
 
 | 項目 | 現況 | macOS |
 | --- | --- | --- |
-| `installer/setup.iss` | Inno Setup | `.app` bundle + DMG |
-| `installer/build.py` | 下載 Inno Setup、WebView2、win_amd64 uv | 改為 `py2app`/`PyInstaller` 或自製 bundle 腳本 |
-| `installer/launch.py` | `LOCALAPPDATA`、`pythonw.exe`、`node.exe`、`.venv/Scripts` | macOS 啟動器 |
-| `docs/development.md` | 全部是 PowerShell 指令 | 增加 macOS（zsh）章節 |
-| CI | 無 GitHub Actions | 建議加 `macos-14` runner |
+| `installer/setup.iss`（205 行） | Inno Setup：`AppMutex=TALYX.Desktop`（:7-8）、`{localappdata}`（:9）、`pythonw.exe`/`launch.py` 捷徑（:53-60）、WebView2 bootstrap（:49、:190-191）、更新包依賴指紋檢查 | `.app` bundle + DMG + `Info.plist`（托盤模式需 `LSUIElement`） |
+| `installer/build.py`（225 行） | `git archive` → 複製 managed python 成 `app/python/python.exe`（:98/:126-132）、`uv sync --locked`（:133）、`nodejs_wheel/node.exe`（:139）、`npm.cmd`/`node`（:142-145）、下載 win_amd64 `uv-0.12.21` wheel（:36-39）、下載 Inno（:33）與 WebView2（:35/:175-181），輸出兩顆 `.exe`＋Nautilus 附件 | 改為 `py2app`/`PyInstaller` 或自製 bundle 腳本；Python 直譯器、node、uv、原生 wheel 都改 arm64 |
+| `installer/launch.py`（127 行） | `LOCALAPPDATA`（:20）、`node.exe`（:12）、`pythonw.exe`（:95）、`user32.MessageBoxW`（:56/:58） | macOS 啟動器（`open`/`NSAlert`/`osascript`） |
+| `installer/frontend.mjs`（35 行） | 平台中立（web bundle） | 沿用 |
+| CI `.github/workflows/release-installers.yml` | **已有**（v0.3.2 起）：`runs-on: windows-latest`、45 分鐘、managed Python 3.13.14、pwsh 抓 Nautilus 附件、`installer/build.py`、上傳並驗 SHA-256 後發布 | 舊版文件「CI：無 GitHub Actions」已過時；需加 `macos-14`（arm64）job 與 `macos` 發佈流程 |
+| `scripts/` 建置工具 | `build_chart_engine.py`（147 行，硬編 win_amd64 上游 URL/wheel 名）、`build_research_runtime.py`（215 行，`--python-platform windows`）、`build_qlib_upstream.py`、`build/nautilus.py`、`build_deep_locks.py` 全部 Windows 工具鏈；`scripts/perf*.py` 讀 Windows 程序事實（`perf.py:788-789` 非 win32 直接結束） | macOS 版：改 URL/平台參數、以 clang/Cargo 重建 |
+| `docs/development.md`（148 行） | 全部 PowerShell／Windows（WebView2、winget、`.venv\Scripts`、`npm.cmd`、260 字元路徑限制） | 增加 macOS（zsh）章節 |
 
-總計約 25 個 Python 檔、223 行直接呼叫 Win32 API。
+### 1.6 統計基準（本次重算）
+
+以兩個 grep 樣式統計「含 Win32 呼叫／綁定」的 Python 行數，排除 `.venv`、`.tools`、`node_modules`、`output`：
+
+- **嚴格樣式**（`ctypes.windll|WinDLL|oledll`、`winreg.*`、`msvcrt.`、`wintypes`、`windows_toasts`、`CoreWebView2`）：產品程式（host/、sdk/、modules/、installer/、scripts/）**27 檔 / 199 行**；含 tests/ 為 31 檔 / 228 行。
+- **較寬樣式**（再加 `CREATE_NO_WINDOW`、`CREATE_BREAKAWAY_FROM_JOB`、`os.startfile`、`SetThreadExecutionState`、`CreateFileW`、`WinHttp`、`iphlpapi`、`SetWindowLongPtr`、`GetDpiForWindow`、`MessageBoxW`、`pythonw.exe`、`powershell.exe`）：產品程式 **33 檔 / 261 行**；含 tests/ 為 39 檔 / 304 行。
+- 分佈（嚴格）：host/ 9 檔 87 行、sdk/ 8 檔 64 行、installer/ 1 檔 2 行、scripts/ 2 檔 21 行、modules/ 7 檔 25 行、tests/ 4 檔 29 行。
+- `host/desktop` 11 個 `.py` 共 **2,011 行**，其中嚴格樣式 70 行（frame 32、instance 19、settings 6、app 5、dpi 4、capture 4）。
 
 ---
 
 ## 2. 主要風險
 
-1. **原生 wheel 能否重建（最高風險）。** PyneCore 與 Qlib 是客製版（`8talyx` / `1talyx`），只有 Windows 二進位。需要可建置的原始碼與 macOS 編譯環境；NautilusTrader 也需要 macOS wheel。
-2. **桌面殼不是「換一行」而是重寫。** `frame.py` 是完整的 Win32 無邊框視窗實作，macOS 需要 Cocoa 版本。
-3. **pywebview / pystray 在 macOS 的執行緒模型。** pystray 在 macOS 必須跑在主執行緒，而 pywebview 的 `start()` 也會佔用主執行緒，需要重新設計。
-4. **憑證儲存。** 目前非 Windows 平台是記憶體儲存，API key 重啟就消失；Keychain 是移植的必要條件。
-5. **更新機制。** 現有更新流程依賴 Inno Setup 安裝器，macOS 需重新設計（或改用 Sparkle）。
-6. **測試覆蓋。** `tests/platform/` 需要可在 macOS 上跑；目前沒有 CI 把關。
+1. **NautilusTrader 客製 wheel 重建（最高風險）。** `+talyx.21` 只有 win_amd64、76 MB；上游雖有 macOS arm64 wheel，但客製 patch 必須以 Rust/CMake/NASM/maturin 在 macOS 重建，且 `build/nautilus.py` 目前寫死 Windows 工具鏈。Quant strategy 沒有它就完全不能用。
+2. **桌面殼不是「換一行」而是重寫。** `frame.py`（268 行）是完整的 Win32 WndProc 無邊框視窗；`app.py`（744 行）直接依賴 pythonnet/WinForms 與 `CoreWebView2` COM。pywebview 在 macOS 的 cocoa backend 物件模型完全不同，沒有可共用的 native 層。
+3. **桌面殼在 macOS 連 import 都會失敗。** 三個獨立原因（pyproject markers、`frame.py` 模組層 `ctypes.windll`、`settings.py` import winreg）。任何測試若 import `host.desktop.app`（例如 `tests/unit/platform/test_desktop_lifecycle.py`）在 macOS 會直接 collection error，需先補 skip。
+4. **憑證儲存。** 非 Windows 是 `MemorySecrets`，API key 重啟就消失（`host/secrets.py:88-89`）；Keychain 是階段 4 的必要條件，否則 Agent／Market／通知憑證都要每次重填。
+5. **更新機制。** `host/updates.py`（412 行）與 `host/desktop/install.py`（103 行）整條流程是 Inno Setup + PowerShell helper + `install.json`；macOS 需重做下載／校驗／替換／重啟，並改 platform 宣告（`platform.updates.*`）。
+6. **網路語意。** 系統代理（winreg）、PAC（WinHTTP）、路由變更偵測（iphlpapi）三者在 macOS 都回空/不可用；不補的話「跟隨系統代理」會靜默變成直連。
+7. **原生 runtime 供應鏈。** Qlib 從 sdist 重建（MSVC-only 腳本）、Deep 學習 locks 全部 Windows、Quant 套件解析寫死 `--python-platform windows`；這些不影響「後端先跑起來」，但會卡住階段 5。
+8. **測試覆蓋。** `tests/platform/` 22 個 test 檔＋harness、98 個 test；其中 `test_desktop.py` 整個模組（7 個 test）已 win32-gated。另有 WinHTTP 6、Windows 回收筒 4、COM 1、named-event 1 個 test 已 gate，但 `test_desktop_lifecycle.py` 沒有 gate（見風險 3）。
+9. **環境頻寬。** 開發機 PyPI 實測每連線約 50–90 KB/s；`uv.lock` 有 208 個 package，全量 `uv sync` 可能數小時，需 mirror 或分批。
 
 ---
 
 ## 3. 分階段工作
 
-### 階段 0：環境與依賴
+### 階段 0：環境與依賴（2026-12-09 完成）
 
-- [ ] `pyproject.toml`：`[tool.uv] environments` 加入 `sys_platform == 'darwin' and python_version == '3.13'`
-- [ ] 平台 markers：`pywebview`/`pystray`/`Pillow` 改為 `win32 or darwin`；`windows-toasts` 保持 win32
-- [ ] 新增 darwin 依賴：`pyobjc-framework-Cocoa`、`-WebKit`、`-Security`、`-UserNotifications`、`-SystemConfiguration`
-- [ ] `pynesys-pynecore` 改為依平台選擇 wheel
-- [ ] `uv lock` + `uv sync` 在 macOS 成功
-- [ ] `docs/development.md` 增加 macOS 章節
+- [x] 安裝 uv：**工作區本地** `.tools/bin/uv`（0.13.13，aarch64-apple-darwin，由 PyPI wheel 解出，不動系統 PATH）；PyPI 設阿里雲 mirror（`UV_DEFAULT_INDEX=https://mirrors.aliyun.com/pypi/simple/`）。實測 mirror 約 300 KB/s，預設線路只有 5–90 KB/s，13 秒 vs 數小時
+- [x] `pyproject.toml`：`[tool.uv] environments` 加入 `sys_platform == 'darwin' and python_version == '3.13'`
+- [x] `Pillow` 改為 `win32 or darwin`（Agent 模組需要 PIL；未改前 agent 模組起不來）；`pywebview`/`pystray`/`windows-toasts`/`MetaTrader5` 維持 win32（階段 3 再處理）
+- [x] `pynesys-pynecore` 依平台：先標 `sys_platform == 'win32'`，macOS 暫不安裝（階段 5 重建 arm64 客製 wheel；上游 PyPI 已有 `cp313-macosx_11_0_arm64` 可套客製 patch）
+- [x] `uv lock` 成功（209 packages，含 darwin 解析 fork）＋ `uv sync` 完成：`.venv` 使用 Homebrew Python 3.13.2，`import host` 與 agent 依賴（langchain 1.8.3、deepagents）都可載入
+- [x] `.gitignore` 加入 `/.tools/`、`/.cache/`（本地 uv、pip/npm cache）
+- [x] `docs/development.md` 增加 macOS 章節（安裝、mirror、執行、已知限制）
 
-**驗收：** `uv sync` 完成，`python -c "import host"` 不因平台錯誤而失敗。
+**驗收：** 已達成——`uv sync` 在 macOS 完成，`python -c "import host"` 不因平台錯誤失敗，`uv.lock` 含 darwin 解析結果。
 
-### 階段 1：後端先跑起來（最高價值）
+> 尚未做（屬階段 3/4）：darwin 的 `pyobjc` 依賴與 `pywebview`/`pystray` marker 放寬——桌面殼在 macOS 仍 import 失敗，瀏覽器模式不受影響。
+
+### 階段 1：後端先跑起來（最高價值，2026-12-09 主要路徑通過）
 
 目標是**不碰桌面殼**，用瀏覽器驗證核心功能。
 
-- [ ] `python -m host` 在 macOS 啟動
-- [ ] `npm --prefix web ci && npm --prefix web run dev`
-- [ ] 瀏覽器開啟 UI，確認 Market / Chart / Agent 基本流程
-- [ ] `pytest tests -n 4 -m "not timing"` 跑得起來，並記錄失敗清單
-- [ ] `scripts/dev_host.py` 可用
+- [x] `python -m host` 在 macOS 啟動（`host/__main__.py` 的 win32 分支已有 guard，不會碰桌面模組）：5 個模組全部 ready
+- [x] `npm --prefix web ci && npm --prefix web run dev`：Node 23.10.0 / npm 11.19.0，`vite build` 1.04s 成功
+- [x] 瀏覽器開啟 UI：Home 畫面完整渲染（時鐘、時區、Workspaces、Community「5 installed」）；截圖 `output/evidence/talyx-macos-home.png`
+- [ ] 實際開一個 workspace 操作 Market / Chart / Agent（尚未做；下面「下一步」）
+- [x] `pytest tests -n 4 -m "not timing"` 跑完並記錄失敗清單：97 failed / 2653 passed / 444 skipped / 1 error，20m40s（分類見下）
+- [ ] `scripts/dev_host.py` 可用（尚未測）
 
-**驗收：** 能用瀏覽器操作一個 workspace，且測試失敗清單已分類（平台相關 / 真 bug）。
+**驗收：** 後端與前端在 macOS 可執行、瀏覽器可開 UI、測試失敗清單已分類——已達成前半；「實際操作 workspace」尚未驗收。
+
+#### 階段 1 驗證結果（2026-12-09）
+
+環境：macOS arm64、Homebrew Python 3.13.2（`.venv`）、uv 0.13.13（工作區本地）、阿里雲 PyPI mirror。指令：`python -m pytest tests -n 4 -m "not timing"`。
+
+| 類別 | 數量 | 證據／原因 | 處置 |
+| --- | --- | --- | --- |
+| Chart：PyneCore 未安裝 | **81** | 49 個 `JSONDecodeError`（chart 模組子行程起不來，回應為空）＋16 個模組 `TimeoutError`／pytest 300s timeout＋6 個 `ModuleNotFoundError: pynecore`；集中在 test_pine_engine(20)、test_chart_flow(12)、test_pine_requests(8)、test_pine_resilience(8)、test_visible_range(7) 等 | 階段 5：用上游 `cp313-macosx_11_0_arm64` PyneCore 重建客製 wheel（只改 .py patch），重新 sync 後應轉綠 |
+| Windows-only 路徑 | 5 | `ctypes.WinDLL`（2）、`winreg`（desktop settings）、`ntpath._getfinalpathname`、AUMID；`test_desktop_lifecycle.py` 整個 collection error | 階段 2/3 gating 或 macOS 分支 |
+| 開發工具不在 PATH | 2 | `test_proxy_transports` 直接呼叫 `uv`；本機 uv 在工作區 `.tools/bin` | 測試前 `PATH="$PWD/.tools/bin:$PATH"`，或在 macOS 章節說明 |
+| Quant／Qlib 未安裝 | 2+ | `test_every_qlib_operator_is_offered`、factor run 失敗（Qlib 只有 win_amd64 wheel） | 階段 5 |
+| 其他待查（可能平台相關） | ~7 | job object／process tree（test_foundation、test_workspaces）、market 日期（test_market_read_benchmark）、updates 安裝 helper、notifications aumid、agent 資料夾競態 | 逐一 triage，多數預期屬階段 2/4 |
 
 > 這階段決定「核心邏輯是否真的跨平台」，風險最低、資訊量最大，建議先做。
 
 ### 階段 2：SDK 可攜性
 
-- [ ] `atomic.py`：確認 macOS 走 POSIX 分支，補測試
-- [ ] `jobs.py`：以 process group 取代 Job Object（`setpgid`、`killpg`、`SIGSTOP/SIGCONT`）
-- [ ] `process.py`：移除 macOS 不必要的事件迴圈設定
-- [ ] `uv.py`、`rest_queue.py`：以 `os.kill(pid, 0)` / `waitpid` 取代 OpenProcess
-- [ ] `recycle.py`：macOS 移到 Trash
-- [ ] `network.py`、`network_changes.py`：SystemConfiguration
+- [ ] `atomic.py`：確認 macOS 走 POSIX `os.replace` 分支，補測試
+- [ ] `jobs.py`：POSIX 分支已有 `start_new_session`/`killpg`；補 `SIGSTOP/SIGCONT`（suspend/resume）與邊界測試
+- [ ] `process.py`：移除 macOS 不需要的事件迴圈設定
+- [ ] `uv.py`、`rest_queue.py`：確認 `os.kill(pid, 0)` fallback 在 macOS 正確
+- [ ] `recycle.py`：**補 macOS Trash**（目前非 Windows 直接拋錯）
+- [ ] `network.py`、`network_changes.py`：SystemConfiguration / `scutil` / `SCDynamicStore`；PAC 另做 resolver
 - [ ] 每個項目補一個 macOS 單元測試
 
-**驗收：** `pytest tests/unit` 在 macOS 全綠（或只剩已知的平台限定測試）。
+**驗收：** `pytest tests/unit` 在 macOS 全綠（或只剩已明確 gate 的平台限定測試）。
 
 ### 階段 3：桌面外殼
 
-- [ ] `frame.py`：Cocoa 版視窗（標題列、縮放、DPI）
-- [ ] `instance.py`：檔案鎖單一實例
-- [ ] `app.py`：`gui="cocoa"`、托盤與 webview 的主執行緒安排、移除 Win32 呼叫
-- [ ] `capture.py`：螢幕擷取
+- [ ] `frame.py`：Cocoa 版視窗（自繪標題列、traffic lights、full-size content view、縮放）
+- [ ] `app.py`：`gui="cocoa"`、WKWebView（取代 CoreWebView2/pythonnet）、托盤與 webview 主執行緒安排、移除 AUMID/uxtheme/startfile
+- [ ] `instance.py`：檔案鎖或 NSDistributedLock 單一實例 + 喚醒
+- [ ] `capture.py`：WKWebView `takeSnapshot`
 - [ ] `dpi.py`：確認早退行為
-- [ ] `login.py`、`settings.py`：LaunchAgent
+- [ ] `login.py`、`settings.py`：LaunchAgent 開機啟動、電源 assertion
+- [ ] `install.py`：新更新流程的 helper
 
 **驗收：** `python -m host.desktop` 能開出視窗、關閉乾淨、第二次啟動會喚醒既有實例。
 
 ### 階段 4：系統整合
 
 - [ ] `host/secrets.py`：Keychain（含讀寫刪除與測試）
-- [ ] `host/notifications.py`：原生通知
+- [ ] `host/notifications/`：原生通知（toast.py/aumid.py 的 macOS 版）
 - [ ] 代理設定讀寫
-- [ ] 開機啟動
+- [ ] 開機啟動（`desktop_effects.py` 串接）
 
-**驗收：** API key 重啟後仍存在；通知能送達。
+**驗收：** API key 重啟後仍存在；通知能送達（或明確回報不可用並走 in-app banner）。
 
 ### 階段 5：原生引擎
 
-- [ ] PyneCore macOS arm64 wheel
-- [ ] Qlib macOS wheel（並處理 cp312/cp313 差異）
-- [ ] NautilusTrader macOS runtime
+- [ ] PyneCore macOS arm64 客製 wheel（上游已有 `cp313-macosx_11_0_arm64`）
+- [ ] Qlib macOS wheel（從 vendored sdist，clang/Cython）
+- [ ] NautilusTrader macOS arm64 runtime（Rust/CMake/NASM/maturin 重建 + 驗收）
+- [ ] Deep learning locks 重建（CPU arm64）
 - [ ] MT5 功能旗標
+- [ ] Chart 警示音（AVAudioPlayer/CoreAudio）
 
-**驗收：** Chart 指標與 Quant 回測在 macOS 可執行。
+**驗收：** Chart 指標、Quant 回測與策略在 macOS 可執行。
 
 ### 階段 6：打包與發佈
 
-- [ ] 建立 `.app` bundle（含啟動器與資源）
+- [ ] 建立 `.app` bundle（含啟動器與資源，`Info.plist` 含 `LSUIElement`）
 - [ ] DMG 打包
 - [ ] `codesign` + `notarytool` 公證（需 Apple Developer 帳號）
 - [ ] 更新機制（取代 Inno 更新包）
+- [ ] `installer/build.py` / `launch.py` 的 macOS 版
 
 **驗收：** 全新 Mac 可從 DMG 安裝並啟動。
 
 ### 階段 7：CI
 
-- [ ] GitHub Actions `macos-14`（arm64）：pytest、web build、web test
-- [ ] 與 Windows job 並行
+- [ ] `.github/workflows/release-installers.yml`（現為 windows-latest）：拆成 Windows / macOS 兩個 job
+- [ ] 新增 `macos-14`（arm64）測試 job：pytest、web build、web test
+- [ ] macOS 發佈 job：build + codesign + notarize + 上傳 assets
 
 ---
 
 ## 4. 待決策
 
-1. **CPU 架構**：只支援 Apple Silicon，還是也要 Intel？（arm64-only 可少一半原生建置）
-2. **最低 macOS 版本**：影響 pyobjc 與 WebKit API 選擇。
+1. **CPU 架構**：只支援 Apple Silicon，還是也要 Intel？（arm64-only 可少一半原生建置；上游 wheel 已有 arm64）
+2. **最低 macOS 版本**：影響 pyobjc、WKWebView API 與 wheel tag（目前上游是 `macosx_11_0_arm64`）。
 3. **程式碼簽章 / 公證**：需要 Apple Developer 帳號（$99/年）；不簽章使用者需手動放行。
 4. **MT5 交易源**：macOS 要隱藏，還是保留遠端 Windows 連線？
-5. **PyneCore / Qlib 原始碼**：是否可取得？這決定移植能否完成。
-6. **文件語言**：本文件目前為繁體中文；若要貢獻回上游，需另出英文版。
+5. **Packaging 工具**：py2app、PyInstaller 或自製 bundle 腳本？會影響 `installer/build.py` 重寫量。
+6. **更新機制**：Sparkle 還是自製（DMG/zip + 校驗 + 重啟）？
+7. **PyneCore / Qlib / Nautilus 原始碼**：Qlib 與 Nautilus 有 vendored source；PyneCore 用上游 macOS wheel 重建。需確認客製 patch 在 arm64 的行為驗收方式。
+8. **通知方式**：UserNotifications（pyobjc）或 `terminal-notifier`？
+9. **文件語言**：本文件目前為繁體中文；若要貢獻回上游，需另出英文版。
 
 ---
 
@@ -181,18 +240,30 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 
 | 工具 | 狀態 |
 | --- | --- |
-| macOS | 已確認為 Apple Silicon（`arm64`） |
-| Xcode | 已安裝（`/Applications/Xcode.app`） |
-| Python | 3.13.5 |
+| macOS | Apple Silicon（`arm64`）；`sw_vers` 27.2.1 |
+| Xcode | 已安裝（Xcode 27.2，Build 27B52，`/Applications/Xcode.app`） |
+| Python | `python3` 3.13.5（Anaconda）＋ Homebrew 3.13.2（`.venv` 用） |
 | Node / npm | 23.10.0 / 11.19.0（官方測 LTS 24） |
-| uv | **未安裝**（`brew install uv`） |
-| ripgrep | 未安裝（可選，`brew install ripgrep`） |
+| Homebrew | 已安裝（7.0.19） |
+| uv | **已安裝**：工作區本地 `.tools/bin/uv` 0.13.13（aarch64），不進系統 PATH |
+| `.venv` | 已建立（uv sync，Python 3.13.2，209 packages resolved；`pynesys-pynecore` 在 macOS 暫不安裝） |
+| `web/node_modules` | 已安裝（`npm ci`，Node 23.10.0） |
+| ripgrep | 已安裝（`rg` 14.1.1，`/opt/homebrew/bin/rg`；舊版記載為未安裝） |
+| PyPI | 預設線路 5–90 KB/s（很慢，13 秒只抓到 <1 MB）；**阿里雲 mirror 約 300 KB/s 可用**，`UV_DEFAULT_INDEX=https://mirrors.aliyun.com/pypi/simple/` |
+| 驗證產物 | `output/evidence/talyx-macos-home.png`（UI 截圖）；`output/trial/dev`（測試用 data-dir） |
 
 ---
 
 ## 6. 建議的第一步
 
-先做階段 0 + 階段 1：改好 `pyproject.toml` 的 macOS markers、建立 `.venv`、把後端與前端在瀏覽器跑起來。這一步不需要碰任何原生引擎或桌面殼，卻能回答「這個專案的核心是否真的跨平台」。
+階段 0 + 階段 1 已完成：`pyproject.toml` 的 darwin environment、mirror 安裝 uv、`.venv`、後端與前端在瀏覽器都跑起來了——「核心是否真的跨平台」的答案目前是**大部分是**：Host、五個官方模組、前端 UI 都在 macOS 正常運作，卡住的集中在原生引擎（PyneCore/Qlib）與 Windows-only 桌面殼。
+
+下一步建議的順序：
+
+1. **重建 PyneCore macOS wheel**（投入小、回報最大）：上游 PyPI 6.10.7 有 `cp313-macosx_11_0_arm64`，客製 patch 只動 `.py`；改 `scripts/build_chart_engine.py` 的上游 URL／wheel 名，產出 arm64 客製 wheel，接進 `uv.sources` 後重跑測試——預期 81 個 chart 失敗轉綠。
+2. **修測試環境的兩類噪音**：測試前把 `.tools/bin` 放進 PATH（`uv` 測試）；把 `tests/unit/platform/test_desktop_lifecycle.py` 與 desktop settings 測試在 macOS gate 掉（或等階段 3）。
+3. **實際開 workspace 走一遍** Market / Chart / Agent 的瀏覽器流程，確認不只是 Home 畫面。
+4. 之後才進階段 2（SDK 可攜性）；階段 3 的桌面殼重寫與階段 5 的 Qlib／Nautilus 重建是最大工程量。
 
 ### 6.1 用檢索工具查這個專案
 

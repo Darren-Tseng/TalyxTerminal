@@ -30,6 +30,36 @@ npm.cmd --prefix web ci
 
 Chart's PyneCore and Quant's Qlib wheels ship in the repository. To run Quant strategies, download the NautilusTrader `.whl` from the same release on the Releases page into `modules/quant/runtime/wheels/`. The expected file name and SHA-256 are in `modules/quant/runtime/strategy.identity.json`; the runtime files are described in [modules/quant/runtime](../modules/quant/runtime/README.md).
 
+## macOS (port in progress)
+
+The backend and the browser UI run on Apple Silicon today; the desktop shell, the native engines and the Windows-only integrations are not ported yet. Work is tracked in [design/macos-port.md](design/macos-port.md).
+
+Requirements: macOS on Apple Silicon, Xcode Command Line Tools, Homebrew, [uv](https://docs.astral.sh/uv/), Node.js LTS. On a slow network, point uv at a mirror first (here 5-90 KB/s against PyPI vs ~300 KB/s through the mirror):
+
+```bash
+export UV_DEFAULT_INDEX=https://mirrors.aliyun.com/pypi/simple/
+export UV_CACHE_DIR="$PWD/.cache/uv"      # keep caches inside the checkout
+```
+
+Install and run in a new terminal at the repository root:
+
+```bash
+uv sync --python 3.13
+npm --prefix web ci
+
+python -m host --data-dir output/trial/dev --port 8123   # the backend
+npm --prefix web run dev -- --port 5173                  # the frontend; open http://127.0.0.1:5173/
+```
+
+The Host checks the browser's Origin against its UI URL (5173 by default in a source checkout). Keep the Vite port at 5173, or pass `--ui-url http://127.0.0.1:<port>/` to the Host.
+
+Known gaps on macOS:
+
+- `pynesys-pynecore` (Chart's Pine engine) is a Windows-only wheel in `pyproject.toml` for now, so Pine indicators and the chart tests that need them fail until an arm64 wheel is built; see [design/macos-port.md](design/macos-port.md) phase 5.
+- The desktop shell (`host/desktop`) imports Win32 and `winreg`; `python -m host.desktop` does not start on macOS yet.
+- Windows-only features report unavailable instead of failing: Credential Manager falls back to memory, system proxy/PAC is empty, notifications use the in-app banner.
+- Retrieval tools: `export DOCSQ_SRC=../docsq` before starting the Host to give the Agent `search_knowledge`/`outline_knowledge`/`read_knowledge` from a docsq checkout.
+
 ## Run
 
 The desktop app starts the backend, the frontend and the window, with a tray icon:
