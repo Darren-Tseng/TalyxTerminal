@@ -1,7 +1,7 @@
 # macOS 移植計畫
 
-> 狀態：階段 0 與階段 1 已在 macOS 驗證通過（2026-12-09）；桌面殼與原生引擎尚未移植
-> 分支：`feat/macos-port`，基底為 upstream `v0.3.3`（`ce81b0d`）＋本地 commit（macOS 計畫、docsq、階段 0/1 環境與驗證）
+> 狀態：階段 0 與階段 1 已在 macOS 驗證通過（2026-12-09）；Chart 的 PyneCore 引擎與警示音已在 Apple Silicon 落地（`feat/macos-chart`）；桌面殼與其餘原生引擎尚未移植
+> 分支：`feat/macos-chart`（Chart 支援）← `feat/macos-port`（基底為 upstream `v0.3.3`（`ce81b0d`）＋本地 commit：macOS 計畫、docsq、階段 0/1 環境與驗證）
 > 目標：讓 TalyxTerminal 在 macOS（Apple Silicon）上以同等功能執行，並能打包成可安裝的 `.app` / DMG。
 
 TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出移植風險，並把工作切成可獨立驗收的階段。每個階段都能單獨合併，不必等整個移植完成。
@@ -66,7 +66,7 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 | 項目 | 位置與證據 | v0.3.3 現況 | macOS 風險 |
 | --- | --- | --- | --- |
 | Python 依賴解析 | `pyproject.toml`：`pywebview`/`pystray`/`Pillow`/`windows-toasts`/`MetaTrader5` 全標 win32；`[tool.uv] environments = ["sys_platform == 'win32' and python_version == '3.13'"]`；`[tool.uv.sources]` 的 pynesys-pynecore 指到 win_amd64 wheel | `uv.lock`（3,222 行、208 packages）有 257 處 `win_amd64`、**0 處 `darwin`**、僅 7 行 `sys_platform` marker（本分支重新 lock 後已加入 darwin 解析，見階段 0）；`installer/build.py` 另外下載 win_amd64 的 `uv-0.12.21` wheel | 加 darwin environment 與平台 markers、pynesys 改依平台選 wheel，再重新 `uv lock`——這是階段 0 的硬門檻 |
-| PyneCore（Chart 的 Pine 引擎） | `modules/chart/backend/engine_materials/pynesys_pynecore-6.10.7-8talyx-cp313-cp313-win_amd64.whl`（1,982,976 B） | `[tool.uv.sources]` 直接指向這顆客製 wheel；客製 patch 用 `scripts/build_chart_engine.py` 對 **PyPI 上游 wheel** 套用（只改 `.py` 與 `WHEEL`/`RECORD`，另有兩個上游原生 `.pyd`） | **可解**：PyPI 的 6.10.7 有 `cp313-cp313-macosx_11_0_arm64.whl`，改 build 腳本的 `UPSTREAM_URL`/`UPSTREAM_SHA256`/`WHEEL_NAME` 重建即可（patch 目標是 Python 檔，與平台無關） |
+| PyneCore（Chart 的 Pine 引擎） | 兩顆客製 wheel：`...win_amd64.whl`（1,982,976 B）與 `...macosx_11_0_arm64.whl`（1,979,896 B），位於 `modules/chart/backend/engine_materials/` | `scripts/build_chart_engine.py` 對 **PyPI 上游 wheel** 套用同一組客製 patch（只改 `.py` 與 `WHEEL`/`RECORD`，平台原生 `.pyd`/`.so` 原樣保留）；`identity.json` 以 `platforms` 分組記錄兩顆 wheel 的雜湊與上游來源 | **已解決（arm64）**：`uv.sources` 依 `sys_platform == 'win32'` 或 `darwin and platform_machine == 'arm64'` 選 wheel，`uv.lock` 同時含兩個平台解析；Intel macOS 暫無 wheel |
 | Qlib（Quant research） | `modules/quant/runtime/wheels/pyqlib-0.9.8-1talyx-cp312-cp312-win_amd64.whl`（698,446 B）＋ `upstream/qlib-v0.9.8.tar.gz` | research 環境固定 Python 3.12（`modules/quant/runtime/README.md`），所以 **cp312 是刻意的、不是與 3.13 不相容**（舊版文件寫錯）。建置腳本 `build_qlib_upstream.py` 用 MSVC + Windows SDK（`microsoft.windows.sdk.cpp`、`cl.exe`） | 需從 vendored sdist 以 clang/Cython 重建（PyPI 查無 pyqlib 0.9.8）；另需驗證研究環境的原生相依（SCIP、QuantLib 等）在 arm64 可編 |
 | NautilusTrader（Quant strategy） | `modules/quant/runtime/strategy.identity.json`：`nautilus_trader-2.0.0rc8+talyx.21-cp313-cp313-win_amd64.whl`（76,008,199 B）＋ source archive（13,107,894 B） | 上游 rc8 有 `cp313-macosx_11_0_arm64` wheel，但 `+talyx.21` 客製（dYdX 移除、fee/交易條件 patch）必須自行重建；`modules/quant/runtime/build/nautilus.py` 硬編 MSVC/Windows SDK、`cmake.exe`/`nasm.exe`/`cargo.exe`/`maturin.exe`，Rust 1.99.1 + CMake + NASM + maturin | **最高風險**：76 MB 原生輪、Windows-only 工具鏈；要 macOS arm64 重建整條 Rust/C++ 供應鏈並重跑驗收 |
 | Deep learning runtimes | `modules/quant/runtime/deep-cpu.lock`、`deep-cuda.lock`（各 4,765 行，0 個 `macosx`；`build_deep_locks.py` 直接找 Windows wheel） | 只有 Windows cp312 的 lock | 需為 macOS 重建 lock（PyTorch 2.15 CPU arm64；CUDA 不適用） |
@@ -74,7 +74,7 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 | Qlib kernel 中斷 | `modules/quant/backend/kernels.py`（699 行，:38-51）、`modules/quant/native/kernel_launch.py`（92 行，:24-32/:58） | Windows named event（`SetEvent`/`WaitForSingleObject`）中斷 notebook cell | macOS 需 signal/IPC 方案 |
 | Screener worker pool | `modules/market/backend/screener_parts/worker_pool.py`（第 3-4 行自述 Windows Job Object） | 透過 `talyx_sdk.jobs`；POSIX 走 `killpg`，**可用** | 低（確認 tree kill 行為即可） |
 | 程序記憶體回報 | `modules/quant/native/process_memory.py` | Windows `K32GetProcessMemoryInfo`，但有 `psutil` / `resource.getrusage` fallback（:29-43） | 低 |
-| Chart 警示音 | `modules/chart/backend/alert_sound.py`（629 行） | `winmm.waveOut*`（:383-409）；`sys.platform != "win32"` 時 `_load_winmm()` 回 `(None, None)`（:380-381）→ **macOS 目前靜音** | 加 AVAudioPlayer/CoreAudio；否則警報無聲 |
+| Chart 警示音 | `modules/chart/backend/alert_sound.py`（約 700 行） | 播放前先渲染成 16-bit PCM；Windows 走 `winmm.waveOut*`，macOS 走系統內建 `afplay`（`afplay_play`：寫暫存 WAV、`stop_event` 15 ms 內中止並刪檔）；其他平台明確靜音（`silent_play`） | **已完成**：零額外依賴；若之後要更低延遲或裝置選擇，再換 CoreAudio/AVAudioPlayer |
 | Quant 套件解析 | `modules/quant/backend/packages.py:422` | `uv pip compile --python-platform windows` | 改成目前平台（或每平台各一份 lock） |
 | Quant 程序環境 | `modules/quant/backend/native_environment.py:113`、`research_process.py`、`object_runs.py` | 只挑 Windows 環境變數（`SystemRoot`/`LOCALAPPDATA`…） | 改挑 macOS 的（`HOME`/`TMPDIR`/`PATH`），確認子程序可啟動 |
 | Agent／Developer 檔案整合 | `modules/agent/backend/files.py:106`、`bots/api.py:471-473`（`explorer.exe /select`）、`settings_pages.py`（`os.startfile`）；`experience_md.py` 有 msvcrt/fcntl 雙分支；`modules/developer/backend/projects/service.py` 走 Windows Recycle Bin | Windows 檔案總管／資源回收筒 | `open`/`NSWorkspace`、Finder reveal、macOS Trash（搭配 `recycle.py`） |
@@ -124,7 +124,7 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 - [x] 安裝 uv：**工作區本地** `.tools/bin/uv`（0.13.13，aarch64-apple-darwin，由 PyPI wheel 解出，不動系統 PATH）；PyPI 設阿里雲 mirror（`UV_DEFAULT_INDEX=https://mirrors.aliyun.com/pypi/simple/`）。實測 mirror 約 300 KB/s，預設線路只有 5–90 KB/s，13 秒 vs 數小時
 - [x] `pyproject.toml`：`[tool.uv] environments` 加入 `sys_platform == 'darwin' and python_version == '3.13'`
 - [x] `Pillow` 改為 `win32 or darwin`（Agent 模組需要 PIL；未改前 agent 模組起不來）；`pywebview`/`pystray`/`windows-toasts`/`MetaTrader5` 維持 win32（階段 3 再處理）
-- [x] `pynesys-pynecore` 依平台：先標 `sys_platform == 'win32'`，macOS 暫不安裝（階段 5 重建 arm64 客製 wheel；上游 PyPI 已有 `cp313-macosx_11_0_arm64` 可套客製 patch）
+- [x] `pynesys-pynecore` 依平台：`sys_platform == 'win32'` 或 `darwin and platform_machine == 'arm64'`；macOS 的 arm64 客製 wheel 已於階段 5-1 建好並納入 `uv.lock`
 - [x] `uv lock` 成功（209 packages，含 darwin 解析 fork）＋ `uv sync` 完成：`.venv` 使用 Homebrew Python 3.13.2，`import host` 與 agent 依賴（langchain 1.8.3、deepagents）都可載入
 - [x] `.gitignore` 加入 `/.tools/`、`/.cache/`（本地 uv、pip/npm cache）
 - [x] `docs/development.md` 增加 macOS 章節（安裝、mirror、執行、已知限制）
@@ -152,7 +152,7 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 
 | 類別 | 數量 | 證據／原因 | 處置 |
 | --- | --- | --- | --- |
-| Chart：PyneCore 未安裝 | **81** | 49 個 `JSONDecodeError`（chart 模組子行程起不來，回應為空）＋16 個模組 `TimeoutError`／pytest 300s timeout＋6 個 `ModuleNotFoundError: pynecore`；集中在 test_pine_engine(20)、test_chart_flow(12)、test_pine_requests(8)、test_pine_resilience(8)、test_visible_range(7) 等 | 階段 5：用上游 `cp313-macosx_11_0_arm64` PyneCore 重建客製 wheel（只改 .py patch），重新 sync 後應轉綠 |
+| Chart：PyneCore 未安裝 | **81** | 49 個 `JSONDecodeError`（chart 模組子行程起不來，回應為空）＋16 個模組 `TimeoutError`／pytest 300s timeout＋6 個 `ModuleNotFoundError: pynecore`；集中在 test_pine_engine(20)、test_chart_flow(12)、test_pine_requests(8)、test_pine_resilience(8)、test_visible_range(7) 等 | **已修復（階段 5-1）**：arm64 客製 wheel 進 `uv.sources` 後，`tests/unit/chart` 全部通過（223 passed） |
 | Windows-only 路徑 | 5 | `ctypes.WinDLL`（2）、`winreg`（desktop settings）、`ntpath._getfinalpathname`、AUMID；`test_desktop_lifecycle.py` 整個 collection error | 階段 2/3 gating 或 macOS 分支 |
 | 開發工具不在 PATH | 2 | `test_proxy_transports` 直接呼叫 `uv`；本機 uv 在工作區 `.tools/bin` | 測試前 `PATH="$PWD/.tools/bin:$PATH"`，或在 macOS 章節說明 |
 | Quant／Qlib 未安裝 | 2+ | `test_every_qlib_operator_is_offered`、factor run 失敗（Qlib 只有 win_amd64 wheel） | 階段 5 |
@@ -193,16 +193,16 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 
 **驗收：** API key 重啟後仍存在；通知能送達（或明確回報不可用並走 in-app banner）。
 
-### 階段 5：原生引擎
+### 階段 5：原生引擎（進行中）
 
-- [ ] PyneCore macOS arm64 客製 wheel（上游已有 `cp313-macosx_11_0_arm64`）
+- [x] PyneCore macOS arm64 客製 wheel：同一組 patch、上游 `cp313-macosx_11_0_arm64` wheel；`scripts/build_chart_engine.py` 已平台化（keep line endings、`identity.json` 以 `platforms` 分組）
 - [ ] Qlib macOS wheel（從 vendored sdist，clang/Cython）
 - [ ] NautilusTrader macOS arm64 runtime（Rust/CMake/NASM/maturin 重建 + 驗收）
 - [ ] Deep learning locks 重建（CPU arm64）
 - [ ] MT5 功能旗標
-- [ ] Chart 警示音（AVAudioPlayer/CoreAudio）
+- [x] Chart 警示音（macOS 走系統 `afplay`，Windows 維持 `winmm`；`afplay` 不可用時明確靜音）
 
-**驗收：** Chart 指標、Quant 回測與策略在 macOS 可執行。
+**驗收：** Chart 指標與警示音已在 macOS（arm64）可執行（`tests/unit/chart` 223 passed）；Quant 回測與策略待 Qlib／Nautilus 重建。
 
 ### 階段 6：打包與發佈
 
@@ -256,11 +256,11 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 
 ## 6. 建議的第一步
 
-階段 0 + 階段 1 已完成：`pyproject.toml` 的 darwin environment、mirror 安裝 uv、`.venv`、後端與前端在瀏覽器都跑起來了——「核心是否真的跨平台」的答案目前是**大部分是**：Host、五個官方模組、前端 UI 都在 macOS 正常運作，卡住的集中在原生引擎（PyneCore/Qlib）與 Windows-only 桌面殼。
+階段 0 + 階段 1 已完成：`pyproject.toml` 的 darwin environment、mirror 安裝 uv、`.venv`、後端與前端在瀏覽器都跑起來了——「核心是否真的跨平台」的答案目前是**大部分是**：Host、五個官方模組、前端 UI 都在 macOS 正常運作，卡住的集中在原生引擎（Qlib／Nautilus）與 Windows-only 桌面殼。
 
 下一步建議的順序：
 
-1. **重建 PyneCore macOS wheel**（投入小、回報最大）：上游 PyPI 6.10.7 有 `cp313-macosx_11_0_arm64`，客製 patch 只動 `.py`；改 `scripts/build_chart_engine.py` 的上游 URL／wheel 名，產出 arm64 客製 wheel，接進 `uv.sources` 後重跑測試——預期 81 個 chart 失敗轉綠。
+1. **Chart 的 macOS 支援（已完成，`feat/macos-chart`）**：上游 PyPI 6.10.7 的 `cp313-macosx_11_0_arm64` 套同一組客製 patch，產出 arm64 wheel 並接進 `uv.sources`；`tests/unit/chart` 由 81 個失敗轉為 223 passed，Chart 警示音同時補上 `afplay` driver。之後要更低延遲或裝置選擇再換 CoreAudio。
 2. **修測試環境的兩類噪音**：測試前把 `.tools/bin` 放進 PATH（`uv` 測試）；把 `tests/unit/platform/test_desktop_lifecycle.py` 與 desktop settings 測試在 macOS gate 掉（或等階段 3）。
 3. **實際開 workspace 走一遍** Market / Chart / Agent 的瀏覽器流程，確認不只是 Home 畫面。
 4. 之後才進階段 2（SDK 可攜性）；階段 3 的桌面殼重寫與階段 5 的 Qlib／Nautilus 重建是最大工程量。
