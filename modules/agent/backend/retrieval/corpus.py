@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import copy
 import os
+import re
 import sys
 import threading
 import time
@@ -31,7 +32,23 @@ KNOWLEDGE_INCLUDE = ["**/*.md", "**/*.txt"]
 # A bound folder belongs to the user: nothing is written there, and a tool's cache is not corpus.
 EXCLUDE = [".obsidian/**", ".trash/**", "output/**", ".pytest_cache/**", ".mypy_cache/**",
            ".ruff_cache/**", "**/*.lock", "**/package-lock.json", "**/pnpm-lock.yaml",
-           "**/uv.lock", "**/*.min.js", "**/*.map"]
+           "**/uv.lock", "**/*.min.js", "**/*.map",
+           # Local tool and dependency folders: a macOS checkout keeps uv here, and npm keeps
+           # node_modules under web/. docsq prunes only root-level names, so name them explicitly.
+           ".tools/**", ".cache/**", "data/**", "node_modules/**", "web/node_modules/**",
+           "web/dist/**"]
+# A folder name that is never corpus, wherever it sits: docsq prunes only root-level directories,
+# so a nested node_modules or .venv would otherwise fill search with third-party files.
+NOISE = {"node_modules", ".venv", "venv", ".tools", ".cache", "__pycache__", ".git",
+         ".pytest_cache", ".mypy_cache", ".ruff_cache", "dist", "build"}
+
+
+def is_noise(rel):
+    return any(part in NOISE for part in Path(rel).parts)
+
+
+# A search hit starts with its corpus path, then ":<line> ".
+HIT_PATH = re.compile(r"^(\S+?):\d+ ")
 
 
 def _import():
@@ -110,16 +127,38 @@ class Corpus:
 
     def files(self):
         with self._lock:
-            return self._engine_for().all_files()
+            return [rel for rel in self._engine_for().all_files() if not is_noise(rel)]
 
     def resolve(self, query):
         return self._run("resolve", query)
 
     def search(self, terms, limit, max_chars):
-        return self._run("cmd_search", terms, "all", limit, 2, False, False, False, max_chars)
+        text = self._run("cmd_search", terms, "all", limit, 2, False, False, False, max_chars)
+        return self._without_noise(text)
 
     def listing(self, max_chars):
-        return self._run("cmd_list", "all", False, max_chars)
+        text = self._run("cmd_list", "all", False, max_chars)
+        return self._without_noise(text)
+
+    def _without_noise(self, text):
+        """Drop the rows docsq found under a dependency or tool folder.
+
+        docsq prunes a folder name only at the corpus root, so a nested node_modules or .venv is
+        scanned; the rows it returns are filtered here rather than handed to the model.
+        """
+        rows = []
+        for line in text.splitlines():
+            matched = HIT_PATH.match(line)
+            if matched:
+                if not is_noise(matched.group(1)):
+                    rows.append(line)
+                continue
+            if line.startswith("#"):
+                rows.append(line)
+                continue
+            if not is_noise(line.split(" ", 1)[0]):
+                rows.append(line)
+        return "\n".join(rows)
 
     def toc(self, rel, depth, max_chars):
         return self._run("cmd_toc", rel, depth, max_chars)

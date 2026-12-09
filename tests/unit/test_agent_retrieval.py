@@ -192,6 +192,51 @@ def test_virtualize_drops_files_outside_the_selection():
         "/k/a/b.md:1 [doc] x"]
 
 
+@needs_docsq
+def test_dependency_folders_are_not_corpus(tmp_path):
+    """A checkout keeps uv and npm dependencies in tree; they are never what the model searched."""
+    workspace = tmp_path / "workspace"
+    (workspace / "src").mkdir(parents=True)
+    (workspace / "src" / "app.ts").write_text("export const port = 8080;\n", encoding="utf-8")
+    (workspace / "web" / "node_modules" / "pkg").mkdir(parents=True)
+    (workspace / "web" / "node_modules" / "pkg" / "index.ts").write_text(
+        "export const needle = 1;\n", encoding="utf-8")
+    (workspace / ".tools" / "venv").mkdir(parents=True)
+    (workspace / ".tools" / "venv" / "tool.py").write_text("needle = 1\n", encoding="utf-8")
+    knowledge = make(workspace, [])
+
+    async def scenario():
+        listing = await knowledge.outline()
+        assert "src/app.ts" in listing
+        assert "node_modules" not in listing and ".tools" not in listing
+        assert "needle" not in await knowledge.search("needle")
+        assert "src/app.ts" in await knowledge.search("port")
+
+    asyncio.run(scenario())
+
+
+@needs_docsq
+def test_a_loose_name_cannot_escape_a_bots_selection(tmp_path):
+    """docsq resolves a name by suffix; a file it lands on outside the selection is refused."""
+    vault = tmp_path / "vault"
+    (vault / "Other" / "Projects").mkdir(parents=True)
+    (vault / "Other" / "Projects" / "Mine.md").write_text(
+        "# Mine\n\n## Secret\n\nOnlyOther\n", encoding="utf-8")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "AGENTS.md").write_text("# Rules\n", encoding="utf-8")
+    bot = make(workspace, [{"id": "k1", "path": str(vault)}],
+               {"knowledge": ["/knowledge/k1/Projects/"]})
+
+    async def scenario():
+        with pytest.raises(ContractError):
+            await bot.read("/knowledge/k1/Projects/Mine.md", "Secret")
+        with pytest.raises(ContractError):
+            await bot.outline("/knowledge/k1/Projects/Mine.md")
+
+    asyncio.run(scenario())
+
+
 def test_the_agent_knowledge_module_is_not_shadowed():
     """A package named knowledge/ would hide knowledge.py and break the Agent at import time."""
     from modules.agent.backend import knowledge

@@ -120,8 +120,15 @@ class KnowledgeRetrieval:
         for prefix, root, kind, selection in await self.mounts():
             if virtual.startswith(prefix) and len(virtual) > len(prefix):
                 relative = virtual[len(prefix):]
-                if selection is None or _under(relative, selection):
-                    return prefix, self.corpus(root, kind), relative
+                if selection is not None and not _under(relative, selection):
+                    continue
+                corpus = self.corpus(root, kind)
+                # docsq resolves a name loosely (a suffix or a substring), so the file it picks can
+                # sit outside the paths this bot chose; check the resolved path, not the argument.
+                rel = await asyncio.to_thread(corpus.resolve, relative)
+                if selection is not None and not _under(rel, selection):
+                    continue
+                return prefix, corpus, rel
         raise ContractError("not_found", t(CHOOSE))
 
     async def search(self, query, folder=None, limit=8):
@@ -150,11 +157,11 @@ class KnowledgeRetrieval:
         if not hits:
             return ("# no matches; try the English identifiers or synonyms the files would use, "
                     "or outline_knowledge to see what exists")
-        rows = ["# knowledge · %d hits%s" % (len(hits[:limit]),
-                                             " · mode=" + "|".join(modes) if modes else "")]
+        mode = " · mode=" + "|".join(modes) if modes else ""
+        rows = [f"# knowledge · {len(hits[:limit])} hits{mode}"]
         for hit in hits[:limit]:
             heading = " [" + hit["heading"] + "]" if hit.get("heading") else ""
-            rows.append("%s:%d%s %s" % (hit["path"], hit["line"], heading, hit["snippet"][:220]))
+            rows.append(f"{hit['path']}:{hit['line']}{heading} {hit['snippet'][:220]}")
         return "\n".join(rows)
 
     async def outline(self, path=None, depth=2):
@@ -171,11 +178,10 @@ class KnowledgeRetrieval:
                 corpus = self.corpus(root, kind)
                 rels = await asyncio.to_thread(corpus.files)
                 return await self._listing(prefix, corpus, _allowed(rels, selection, narrow))
-            prefix, corpus, relative = await self.locate(path)
-            rel = await asyncio.to_thread(corpus.resolve, relative)
+            prefix, corpus, rel = await self.locate(path)
             if not rel.lower().endswith(".md"):
-                return ("# %s%s has no Markdown headings; search its words and read the hit's "
-                        "line with read_file" % (prefix, rel))
+                return (f"# {prefix}{rel} has no Markdown headings; search its words and read "
+                        "the hit's line with read_file")
             text = await asyncio.to_thread(corpus.toc, rel, depth, OUTLINE_CHARS)
             return virtualize(text, await asyncio.to_thread(corpus.files), prefix)
         rows = []
@@ -199,11 +205,10 @@ class KnowledgeRetrieval:
     async def read(self, path, heading=None):
         if not isinstance(heading, str) or not heading.strip():
             raise ContractError("invalid_input", t("Give a Markdown heading to read"))
-        prefix, corpus, relative = await self.locate(path)
-        rel = await asyncio.to_thread(corpus.resolve, relative)
+        prefix, corpus, rel = await self.locate(path)
         if not rel.lower().endswith(".md"):
             raise ContractError("invalid_input",
                                 t("Only Markdown files have sections; use read_file for other files"))
         text = await asyncio.to_thread(corpus.section, rel, heading, SECTION_CHARS)
         virtual = virtualize(text, await asyncio.to_thread(corpus.files), prefix)
-        return virtual.replace("read " + rel + " offset=", "read " + prefix + rel + " offset=")
+        return virtual.replace("read " + rel + " offset=", "read_file " + prefix + rel + " offset=")
