@@ -19,7 +19,8 @@ dependencies = [
     "jsonschema>=4.23",
     "pyarrow>=17",
     "semantic-version>=2.10,<3",
-    "pynesys-pynecore==6.10.7",
+    # Chart's Pine engine ships as a Windows-built wheel only; macOS needs its own build first.
+    "pynesys-pynecore==6.10.7; sys_platform == 'win32'",
     "yfinance>=0.2.65,<1",
     "akshare>=1.17,<2",
     "baostock>=0.8.9,<1",
@@ -28,7 +29,7 @@ dependencies = [
     "debugpy==1.8.22",
     "pywebview==6.2.1; sys_platform == 'win32'",
     "pystray==0.19.5; sys_platform == 'win32'",
-    "Pillow==13.0.0; sys_platform == 'win32'",
+    "Pillow==13.0.0; sys_platform == 'win32' or sys_platform == 'darwin'",
     "deepagents==0.7.39",
     "langchain==1.5.0",
     "langchain-core==1.8.3",
@@ -70,7 +71,10 @@ dev = [
 ]
 
 [tool.uv]
-environments = ["sys_platform == 'win32' and python_version == '3.13'"]
+environments = [
+    "sys_platform == 'win32' and python_version == '3.13'",
+    "sys_platform == 'darwin' and python_version == '3.13'",
+]
 # The generator uses the existing Ruff formatter. Its unused Black/isort
 # defaults would pull pathspec (MPL-2.0), outside the approved license set.
 # databento's pip-system-certs makes every Python process verify each new TLS connection with Windows' certificate
