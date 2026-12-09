@@ -2290,7 +2290,38 @@ wheels = [
 [[package]]
 name = "pynesys-pynecore"
 version = "6.10.7"
+source = { path = "modules/chart/backend/engine_materials/pynesys_pynecore-6.10.7-8talyx-cp313-cp313-macosx_11_0_arm64.whl" }
+resolution-markers = [
+    "python_full_version == '3.13.*' and sys_platform == 'darwin'",
+]
+wheels = [
+    { filename = "pynesys_pynecore-6.10.7-8talyx-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:24ab365021595f9ff845b722fa87a81e3f5a15852cb563b7051527e34870ada7" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "ccxt", marker = "extra == 'all'" },
+    { name = "ccxt", marker = "extra == 'ccxt'" },
+    { name = "ccxt", marker = "extra == 'providers'" },
+    { name = "cython", marker = "extra == 'dev'", specifier = ">=3.0" },
+    { name = "pytest", marker = "extra == 'dev'" },
+    { name = "pytest-spec", marker = "extra == 'dev'" },
+    { name = "rich", marker = "extra == 'all'" },
+    { name = "rich", marker = "extra == 'cli'" },
+    { name = "typer", marker = "extra == 'all'", specifier = ">=0.16" },
+    { name = "typer", marker = "extra == 'cli'", specifier = ">=0.16" },
+    { name = "tzdata", marker = "extra == 'all'" },
+    { name = "tzdata", marker = "extra == 'cli'" },
+]
+provides-extras = ["cli", "all", "dev", "providers", "ccxt"]
+
+[[package]]
+name = "pynesys-pynecore"
+version = "6.10.7"
 source = { path = "modules/chart/backend/engine_materials/pynesys_pynecore-6.10.7-8talyx-cp313-cp313-win_amd64.whl" }
+resolution-markers = [
+    "python_full_version == '3.13.*' and sys_platform == 'win32'",
+]
 wheels = [
     { filename = "pynesys_pynecore-6.10.7-8talyx-cp313-cp313-win_amd64.whl", hash = "sha256:09bb9f6e748d678550ef68e613ca07e69871a2aebd2d5063728fcfdb3a135286" },
 ]
@@ -2945,7 +2976,8 @@ dependencies = [
     { name = "pandas" },
     { name = "pillow" },
     { name = "pyarrow" },
-    { name = "pynesys-pynecore", marker = "sys_platform == 'win32'" },
+    { name = "pynesys-pynecore", version = "6.10.7", source = { path = "modules/chart/backend/engine_materials/pynesys_pynecore-6.10.7-8talyx-cp313-cp313-macosx_11_0_arm64.whl" }, marker = "platform_machine == 'arm64' and sys_platform != 'win32'" },
+    { name = "pynesys-pynecore", version = "6.10.7", source = { path = "modules/chart/backend/engine_materials/pynesys_pynecore-6.10.7-8talyx-cp313-cp313-win_amd64.whl" }, marker = "sys_platform == 'win32'" },
     { name = "pypdf" },
     { name = "pysocks" },
     { name = "pystray", marker = "sys_platform == 'win32'" },
@@ -3008,6 +3040,7 @@ requires-dist = [
     { name = "pandas", specifier = ">=2.2" },
     { name = "pillow", marker = "sys_platform == 'darwin' or sys_platform == 'win32'", specifier = "==13.0.0" },
     { name = "pyarrow", specifier = ">=17" },
+    { name = "pynesys-pynecore", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", path = "modules/chart/backend/engine_materials/pynesys_pynecore-6.10.7-8talyx-cp313-cp313-macosx_11_0_arm64.whl" },
     { name = "pynesys-pynecore", marker = "sys_platform == 'win32'", path = "modules/chart/backend/engine_materials/pynesys_pynecore-6.10.7-8talyx-cp313-cp313-win_amd64.whl" },
     { name = "pypdf", specifier = ">=6,<8" },
     { name = "pysocks", specifier = "==1.7.1" },
