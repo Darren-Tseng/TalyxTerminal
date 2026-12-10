@@ -98,7 +98,10 @@ class Job:
                 raise
 
     def alive(self) -> bool:
-        """Whether any process of the tree still runs."""
+        """Whether any process of the tree still runs.
+
+        On POSIX this watches the direct process: once it exits, children it left behind are not observed
+        (``terminate`` still SIGKILLs the group they share)."""
         if sys.platform == "win32":
             if self._still_ending():
                 return True
@@ -157,6 +160,7 @@ class Job:
         return bool(running)
 
     def close(self) -> None:
+        """Release the Windows job handle; on POSIX there is nothing to release (``terminate`` ends the group)."""
         if sys.platform == "win32":
             for handle in self.ending:
                 _kernel.CloseHandle(handle)
