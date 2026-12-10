@@ -320,7 +320,7 @@ class Worker:
             ]
             if stuck:
                 self.stuck = stuck
-                self.process.kill()
+                await self.process.kill()
                 return
 
     def ensure_series(self, key: str) -> None:
@@ -750,7 +750,7 @@ class PineEngine:
         except TimeoutError:
             if worker.state()[0] == "ok":
                 worker.silent_restart = True
-                worker.process.kill()
+                await worker.process.kill()
             return {"error": t("The indicator took too long to load"), "line": None}
         except (WorkerGone, OSError, AssertionError, ValueError) as error:
             return {"error": str(error) or t("The indicator process stopped while loading"), "line": None}
@@ -785,8 +785,8 @@ class PineEngine:
         """The default environment's processes: its pool, and its visible-range process once started."""
         return [*range(pool_size(())), *([view_index(())] if ((), view_index(())) in self.workers else [])]
 
-    def restart_pool(self) -> None:
-        """Every default process anew (the health item's restart): a running one is killed (its
+    async def restart_pool(self) -> None:
+        """Every default process anew (the health item's restart): a running one is stopped (its
         instances say so and start again, as after a crash); one that could not start is
         started again. Previously stuck default-pool instances are revived too."""
         revive = [inst for inst in list(self.abandoned)
@@ -807,7 +807,7 @@ class PineEngine:
             if worker is None:
                 self.worker((), index, restarted=True)
             elif worker.started.done() and worker.state()[0] == "ok":
-                worker.process.kill()  # restart() follows when it has exited
+                await worker.process.kill()  # restart() follows when it has exited
             elif worker.started.done():  # down: nothing runs in it
                 del self.workers[worker.key]
                 worker.watchdog.cancel()

@@ -2,8 +2,10 @@
 
 Each test starts a real process tree so the POSIX contract is exercised end to end: ``spawn`` starts the child in
 a new session (it is its own process-group leader), ``terminate`` SIGKILLs that whole group, ``ended`` waits for it,
-and ``spawn_detached`` starts a process outside the caller's group so it survives another job's termination. The
-Windows Job Object branch is covered by the platform tests and stays import-safe here.
+and ``spawn_detached`` starts a process outside the caller's group so it survives another job's termination.
+``stop`` ends the group with SIGTERM first, so CPython's multiprocessing resource tracker (which ignores SIGTERM)
+unlinks the named semaphores and shared memory its children registered; a plain SIGKILL would kill the tracker too.
+The Windows Job Object branch is covered by the platform tests and stays import-safe here.
 """
 
 from __future__ import annotations
@@ -232,3 +234,84 @@ def test_close_does_not_end_a_running_posix_job():
             await _cleanup_job(process, job)
 
     asyncio.run(scenario())
+
+
+def test_stop_lets_the_resource_tracker_unlink_what_the_tree_registered():
+    """stop() SIGTERMs the tree first: the multiprocessing resource tracker survives the signal, sees EOF and
+    unlinks the names the children registered. SIGKILL (terminate) would kill the tracker too and macOS keeps the
+    names until reboot, which is what exhausts kern.posix.sem.max over repeated chart test runs."""
+    _posixshmem = pytest.importorskip("_posixshmem")
+    code = (
+        "import time\n"
+        "from multiprocessing import shared_memory\n"
+        "memory = shared_memory.SharedMemory(create=True, size=4096)\n"
+        "print(memory.name, flush=True)\n"
+        "time.sleep(30)\n"
+    )
+    def canonical(name: str) -> str:
+        """macOS's SharedMemory.name carries no leading slash; shm_open needs one."""
+        return name if name.startswith("/") else "/" + name
+
+    def exists(name: str) -> bool:
+        """Whether the name is still registered with the shared-memory namespace."""
+        try:
+            descriptor = _posixshmem.shm_open(canonical(name), os.O_RDONLY, 0o600)
+        except FileNotFoundError:
+            return False
+        os.close(descriptor)
+        return True
+
+    async def scenario():
+        process = job = None
+        name = None
+        try:
+            process, job = await spawn([sys.executable, "-c", code], stdout=asyncio.subprocess.PIPE)
+            name = (await asyncio.wait_for(process.stdout.readline(), timeout=5)).decode().strip()
+            assert name and exists(name), "the child must have registered the segment before the stop"
+            await job.stop(seconds=5)
+            assert await job.ended(seconds=1)
+            assert not exists(name), "soft stop must leave the resource tracker able to unlink the segment"
+        finally:
+            await _cleanup_job(process, job)
+            if name is not None and exists(name):
+                _posixshmem.shm_unlink(canonical(name))
+
+    asyncio.run(scenario())
+
+
+def test_stop_escalates_to_sigkill_when_the_tree_ignores_sigterm():
+    """stop() ends a tree that ignores SIGTERM with SIGKILL once its grace period runs out."""
+    code = (
+        "import signal, time\n"
+        "signal.signal(signal.SIGTERM, lambda *_: None)\n"
+        "print('up', flush=True)\n"
+        "time.sleep(30)\n"
+    )
+
+    async def scenario():
+        process = job = None
+        try:
+            process, job = await spawn([sys.executable, "-c", code], stdout=asyncio.subprocess.PIPE)
+            await asyncio.wait_for(process.stdout.readline(), timeout=5)
+            started = time.monotonic()
+            await job.stop(seconds=0.3)
+            assert await asyncio.wait_for(process.wait(), timeout=5) == -signal.SIGKILL
+            assert time.monotonic() - started >= 0.3, "the grace period must pass before the SIGKILL"
+        finally:
+            await _cleanup_job(process, job)
+
+    asyncio.run(scenario())
+
+
+def test_stop_is_safe_after_the_tree_exited():
+    """stop() on a reaped process group is a no-op, like terminate()."""
+    async def scenario():
+        process, job = await spawn([sys.executable, "-c", "pass"])
+        assert await process.wait() == 0
+        await job.stop(seconds=0.5)
+        assert not job.alive()
+        assert await job.ended(seconds=1)
+        job.close()
+
+    asyncio.run(scenario())
+
