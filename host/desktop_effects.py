@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import sys
 from pathlib import Path
 
 log = logging.getLogger("talyx.desktop")
@@ -27,8 +26,6 @@ class DesktopEffects:
         return self.host.settings.read("platform", "global", [key])["values"][key]["value"]
 
     def _apply_startup(self) -> None:
-        if sys.platform != "win32":
-            return   # phase 3c: launchd LaunchAgent; the platform setting is a no-op until then
         try:
             self.startup.configure(self._value("launchOnLogin"))
         except OSError:

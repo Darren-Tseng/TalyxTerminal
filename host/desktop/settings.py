@@ -6,10 +6,12 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import os
+import plistlib
 import queue
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 from concurrent.futures import Future
 from pathlib import Path
@@ -31,13 +33,28 @@ SYSTEM_REQUIRED = 0x00000001
 
 
 class LoginStartup:
-    def __init__(self, data_root):
+    def __init__(self, data_root, agents_dir=None):
         self.data_root = Path(data_root).resolve()
         self.name = "TALYX-" + identity(data_root)[:16]
+        self.label = "com.talyx.desktop." + identity(data_root)[:16]
+        self.agents_dir = Path(agents_dir) if agents_dir is not None else Path.home() / "Library" / "LaunchAgents"
+        self.path = self.agents_dir / f"{self.label}.plist"
 
     def command(self):
+        if sys.platform == "darwin":
+            node = shutil.which("node")
+            arguments = [sys.executable, "-B", "-X", "utf8"]
+            if launcher := os.environ.get("TALYX_RELEASE_LAUNCHER"):
+                arguments += [launcher, "--start-in-tray"]
+            else:
+                if not Path(sys.executable).is_file() or node is None:
+                    raise ContractError("unavailable", t("The desktop Python or Node executable is missing"))
+                arguments += ["-m", "host.desktop", "--start-in-tray"]
+            if node is not None:
+                arguments += ["--node", str(Path(node).resolve())]
+            return arguments
         if winreg is None:
-            raise OSError("Starting TALYX at sign-in is not supported on macOS yet")
+            raise OSError("Starting TALYX at sign-in is not supported on this platform")
         interpreter = Path(sys.executable).with_name("pythonw.exe")   # this environment's, without a console
         tray_args = ["--start-in-tray", "--data-root", str(self.data_root)]
         if launcher := os.environ.get("TALYX_RELEASE_LAUNCHER"):
@@ -49,6 +66,12 @@ class LoginStartup:
                                         *tray_args, "--node", Path(node).resolve()])
 
     def read(self):
+        if sys.platform == "darwin":
+            try:
+                data = self.path.read_bytes()
+            except FileNotFoundError:
+                return None
+            return plistlib.loads(data)
         if winreg is None:
             return None
         try:
@@ -58,8 +81,36 @@ class LoginStartup:
             return None
 
     def configure(self, enabled):
+        if sys.platform == "darwin":
+            if not enabled:
+                self.path.unlink(missing_ok=True)
+                return
+            plist = {
+                "Label": self.label,
+                "ProgramArguments": self.command(),
+                "RunAtLoad": True,
+                "WorkingDirectory": str(ROOT),
+                "StandardOutPath": str(self.data_root / "desktop.log"),
+                "StandardErrorPath": str(self.data_root / "desktop.log"),
+            }
+            if self.data_root != (ROOT / "data/store").resolve():
+                plist["EnvironmentVariables"] = {"TALYX_DATA_DIR": str(self.data_root)}
+            self.agents_dir.mkdir(parents=True, exist_ok=True)
+            content = plistlib.dumps(plist, fmt=plistlib.FMT_XML)
+            handle, temporary = tempfile.mkstemp(dir=self.agents_dir, prefix=f".{self.label}.", suffix=".tmp")
+            try:
+                with os.fdopen(handle, "wb") as stream:
+                    stream.write(content)
+                os.replace(temporary, self.path)
+            except BaseException:
+                try:
+                    os.unlink(temporary)
+                except OSError:
+                    pass
+                raise
+            return
         if winreg is None:
-            raise OSError("Starting TALYX at sign-in is not supported on macOS yet")
+            raise OSError("Starting TALYX at sign-in is not supported on this platform")
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
             if enabled:
                 winreg.SetValueEx(key, self.name, 0, winreg.REG_SZ, self.command())
@@ -86,11 +137,11 @@ class PowerRequest:
         self.thread.start()
 
     def _caffeinate(self, flags):
-        """Start or stop one `caffeinate` child that keeps the display and system awake while it runs."""
+        """Start or stop one `caffeinate` child that keeps the system awake but lets the display sleep."""
         wanted = bool(flags & SYSTEM_REQUIRED)
         if wanted and self.process is None:
             self.process = subprocess.Popen(
-                ["caffeinate", "-dimsu", "-w", str(os.getpid())],
+                ["caffeinate", "-i", "-w", str(os.getpid())],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
