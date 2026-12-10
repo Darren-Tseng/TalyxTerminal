@@ -1,5 +1,5 @@
 """Cocoa (AppKit) pieces of the macOS desktop shell: the unified title bar, WKWebView page zoom, the system's own
-zoom (maximize), the app delegate that routes Quit and Dock clicks through the desktop, and the menu bar icon.
+zoom (maximize), the app delegate that routes Quit and Dock clicks through the desktop, and the app's icons.
 
 AppKit is imported inside the functions, so this module imports on every platform (the tests and the Windows build
 never touch it); everything that must run on the AppKit main thread goes through :func:`call_on_main`.
@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from pathlib import Path
 
 log = logging.getLogger("talyx.desktop")
 
@@ -17,7 +18,10 @@ MAIN_THREAD_TIMEOUT = 5.0
 # The menu bar badge is 18 points; its image is drawn at 2x so it stays sharp on Retina screens.
 TRAY_IMAGE_SIZE = 18
 TRAY_IMAGE_SCALE = 2
-# The Dock icon is drawn large (Retina Dock sizes) and the system scales it down.
+# The Dock image follows the macOS icon grid (rounded tile inset in a square canvas, see scripts/build_app_icon.py);
+# the system scales it down to the Dock, the app switcher and the About panel.
+APP_ICON = Path(__file__).with_name("talyx-macos.png")
+# Only a fallback when the generated PNG is missing: the square .ico badge is drawn large and the system scales it.
 DOCK_ICON_SIZE = 512
 
 
@@ -167,7 +171,11 @@ def install_app_delegate(desktop):
 
 
 def icon_png(path, size) -> bytes:
-    """A square, transparent PNG of the app badge at `size` pixels (the menu bar and Dock icons both start from it)."""
+    """A square, transparent PNG of the app badge at `size` pixels.
+
+    The menu bar item uses this as-is (a status item draws its image unmodified); the Dock uses the shaped
+    `APP_ICON` PNG instead, and only falls back to this when that file is missing.
+    """
     import io
 
     from PIL import Image

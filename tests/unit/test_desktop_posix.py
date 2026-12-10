@@ -138,8 +138,7 @@ def test_adapter_script_tells_the_interface_the_shells_platform():
     assert 'nativeTitleBar: platform === "darwin"' in rest
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="AppKit is macOS-only")
-def test_the_dock_and_menu_bar_icons_are_square_pngs():
+def test_the_menu_bar_icon_is_a_square_png():
     from io import BytesIO
 
     from PIL import Image
@@ -151,6 +150,30 @@ def test_the_dock_and_menu_bar_icons_are_square_pngs():
         assert image.format == "PNG"
         assert image.size == (32, 32)
         assert image.mode == "RGBA"
+
+
+def test_the_dock_icon_follows_the_macos_icon_grid():
+    """The Dock gets a rounded 824-of-1024 tile with a transparent margin, not the square Windows .ico."""
+    from PIL import Image
+
+    assert cocoa.APP_ICON.is_file(), "run scripts/build_app_icon.py to regenerate the Dock image"
+    with Image.open(cocoa.APP_ICON) as image:
+        assert image.format == "PNG"
+        assert image.size == (1024, 1024)
+        assert image.mode == "RGBA"
+        alpha = image.getchannel("A")
+        assert [alpha.getpixel(corner) for corner in ((0, 0), (1023, 0), (0, 1023), (1023, 1023))] == [0, 0, 0, 0]
+        assert alpha.getpixel((512, 512)) == 255
+        assert alpha.point(lambda value: 255 if value > 250 else 0).getbbox() == (100, 100, 924, 924)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="AppKit is macOS-only")
+def test_the_dock_icon_loads_as_an_nsimage():
+    from AppKit import NSImage
+
+    image = NSImage.alloc().initByReferencingFile_(str(cocoa.APP_ICON))
+    assert image is not None
+    assert tuple(image.size()) == (1024.0, 1024.0)
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="AppKit is macOS-only")

@@ -697,11 +697,17 @@ class Desktop:
         threading.Thread(target=self.request_exit, name="talyx-exit-request", daemon=True).start()
 
     def _app_icon(self):
-        """A PNG copy of the app badge for the Dock (NSImage cannot read the Windows .ico)."""
-        path = Path(self.profile) / "talyx.png"
+        """The Dock image: the macOS-shaped PNG (rounded tile in the system's grid), not the Windows .ico.
+
+        The pre-shaped file is used as-is, so the Dock, the app switcher and the About panel all get the same rounded
+        icon; the square .ico conversion is only a fallback for a checkout where the generated PNG is missing.
+        """
+        if cocoa.APP_ICON.is_file():
+            return str(cocoa.APP_ICON)
+        log.warning("The macOS app icon is missing; the Dock falls back to the square .ico badge")
+        path = Path(self.profile) / "talyx-fallback.png"
         path.parent.mkdir(parents=True, exist_ok=True)
-        if not path.is_file():
-            path.write_bytes(cocoa.icon_png(ICON, cocoa.DOCK_ICON_SIZE))
+        path.write_bytes(cocoa.icon_png(ICON, cocoa.DOCK_ICON_SIZE))
         return str(path)
 
     def delivery(self, state):
