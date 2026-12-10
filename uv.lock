@@ -2432,6 +2432,26 @@ wheels = [
 ]
 
 [[package]]
+name = "pyobjc-framework-usernotifications"
+version = "13.1"
+source = { registry = "https://mirrors.aliyun.com/pypi/simple/" }
+dependencies = [
+    { name = "pyobjc-core" },
+    { name = "pyobjc-framework-cocoa" },
+]
+sdist = { url = "https://mirrors.aliyun.com/pypi/packages/c1/c7/b0e1505be0ee6a73b8d84cf2fe0320ae4f3caaa69712f6fff9df6fcd31a4/pyobjc_framework_usernotifications-13.1.tar.gz", hash = "sha256:defbc3094358d48c471f47aded1d7df1946e99c6da843340bbab1c67ca4bca1f" }
+wheels = [
+    { url = "https://mirrors.aliyun.com/pypi/packages/aa/84/04c743dd2f8c5883e5e31199cd774b1c8c7f0133bd6835087d564d508f2f/pyobjc_framework_usernotifications-13.1-cp311-cp311-macosx_10_9_universal2.whl", hash = "sha256:72bd2ef9e9439c1d234c11f226817760475889c41c51d921cac695a642d4f4c9" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/be/aa/fd8534a88d919f9600cbcd5c96afeae738615406c0ab797ba673f0fa3e0a/pyobjc_framework_usernotifications-13.1-cp312-cp312-macosx_10_13_universal2.whl", hash = "sha256:a38c3584352450515b90b49217b348f16e9b54fb94d4184ee5c3de90d74eee44" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/3a/2a/0e41651d3a890c114d5262988e18f884ac59033a215b287c2f4b813f6a0d/pyobjc_framework_usernotifications-13.1-cp313-cp313-macosx_10_13_universal2.whl", hash = "sha256:a7d5d9e6d40c283443e7c3da3c05487c7bc6633e010b9c3aa17ed5962b6f6558" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/f4/bf/c10acda42f502370ddfbe2c07afb389aac910dc9f1fb9bd036d7b8c2bc42/pyobjc_framework_usernotifications-13.1-cp313-cp313t-macosx_10_13_universal2.whl", hash = "sha256:b8e0273715b23950fdeaa197c2f19b08175d4a7eb74be24fed3d9b78ce95f122" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/e8/59/bf756b44d31a2f41630710710980b3578c51b899bf119c7a01abef0c9977/pyobjc_framework_usernotifications-13.1-cp314-cp314-macosx_10_15_universal2.whl", hash = "sha256:b94562b8e905375d96eff497c0aea42b9590a166639be14b7a97e88981fecdee" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/9c/ba/18a9e21eca68335744742885a170e3bdd790bcd4c354c32059d6c30b2d94/pyobjc_framework_usernotifications-13.1-cp314-cp314t-macosx_10_15_universal2.whl", hash = "sha256:86409a356a2c64d8a058e595f67e5b2ddcac4bd3fea1fd706cd464318d2d7b11" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/b3/cb/056ff9e96996c8423045b91ee17d3f4886e5a7c6179d6f5404b6bc71bf45/pyobjc_framework_usernotifications-13.1-cp315-cp315-macosx_10_15_universal2.whl", hash = "sha256:a71a9bee7c015dfcf20e2e165a752646d0c410f907d46b9e960b0c5c42c80a58" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/1e/be/8a81e570def5d21be9475e040008fb64dc2651518dafbff9369c999ccbbe/pyobjc_framework_usernotifications-13.1-cp315-cp315t-macosx_10_15_universal2.whl", hash = "sha256:ddef38f2057fe522e9125b73d414312d94627419cf8c4c0d905abecd80a58f20" },
+]
+
+[[package]]
 name = "pyobjc-framework-webkit"
 version = "13.1"
 source = { registry = "https://mirrors.aliyun.com/pypi/simple/" }
@@ -3093,6 +3113,8 @@ dependencies = [
     { name = "pyarrow" },
     { name = "pynesys-pynecore", version = "6.10.7", source = { path = "modules/chart/backend/engine_materials/pynesys_pynecore-6.10.7-8talyx-cp313-cp313-macosx_11_0_arm64.whl" }, marker = "platform_machine == 'arm64' and sys_platform != 'win32'" },
     { name = "pynesys-pynecore", version = "6.10.7", source = { path = "modules/chart/backend/engine_materials/pynesys_pynecore-6.10.7-8talyx-cp313-cp313-win_amd64.whl" }, marker = "sys_platform == 'win32'" },
+    { name = "pyobjc-framework-security", marker = "sys_platform != 'win32'" },
+    { name = "pyobjc-framework-usernotifications", marker = "sys_platform != 'win32'" },
     { name = "pypdf" },
     { name = "pysocks" },
     { name = "pystray" },
@@ -3157,6 +3179,8 @@ requires-dist = [
     { name = "pyarrow", specifier = ">=17" },
     { name = "pynesys-pynecore", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", path = "modules/chart/backend/engine_materials/pynesys_pynecore-6.10.7-8talyx-cp313-cp313-macosx_11_0_arm64.whl" },
     { name = "pynesys-pynecore", marker = "sys_platform == 'win32'", path = "modules/chart/backend/engine_materials/pynesys_pynecore-6.10.7-8talyx-cp313-cp313-win_amd64.whl" },
+    { name = "pyobjc-framework-security", marker = "sys_platform == 'darwin'", specifier = "==13.1" },
+    { name = "pyobjc-framework-usernotifications", marker = "sys_platform == 'darwin'", specifier = "==13.1" },
     { name = "pypdf", specifier = ">=6,<8" },
     { name = "pysocks", specifier = "==1.7.1" },
     { name = "pystray", marker = "sys_platform == 'darwin' or sys_platform == 'win32'", specifier = "==0.19.5" },

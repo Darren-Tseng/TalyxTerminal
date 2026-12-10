@@ -543,7 +543,7 @@
    ]
   },
   "notifications.toast": {
-   "description": "Show a Windows toast and, when enabled, an in-app notification banner.",
+   "description": "Show a system notification (a Windows toast, or a macOS notification) and, when enabled, an in-app banner.",
    "effects": [
     "write"
    ],

@@ -1037,7 +1037,7 @@ async def notifications_read_delivery(input: NotificationId, call) -> Delivery:
 
 @module.action("notifications.toast", effects=["write"], examples=[{"title": "Daily report", "message": "Your report is ready."}])  # i18n: ignore (AI contract)
 async def notifications_toast(input: Toast, call) -> Empty:
-    """Show a Windows toast and, when enabled, an in-app notification banner."""
+    """Show a system notification (a Windows toast, or a macOS notification) and, when enabled, an in-app banner."""
     await s.HOST.toast(call.caller, input.model_dump(exclude_none=True))
     return {}
 

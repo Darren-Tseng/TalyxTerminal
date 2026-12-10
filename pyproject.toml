@@ -30,6 +30,9 @@ dependencies = [
     "pywebview==6.2.1; sys_platform == 'win32' or sys_platform == 'darwin'",
     "pystray==0.19.5; sys_platform == 'win32' or sys_platform == 'darwin'",
     "Pillow==13.0.0; sys_platform == 'win32' or sys_platform == 'darwin'",
+    # The macOS shell stores secrets in the Keychain and shows native notifications through UserNotifications.
+    "pyobjc-framework-Security==13.1; sys_platform == 'darwin'",
+    "pyobjc-framework-UserNotifications==13.1; sys_platform == 'darwin'",
     "deepagents==0.7.39",
     "langchain==1.5.0",
     "langchain-core==1.8.3",

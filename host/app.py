@@ -1246,7 +1246,7 @@ class Host:
             await self.toasts.show(value["title"], value["message"], activate=activate, silent=bool(value.get("silent", False)))
         except ContractError as exc:
             if banner_delivered:
-                log.warning("Windows toast unavailable (%s); delivered via in-app banner", exc.message)
+                log.warning("System notification unavailable (%s); delivered via in-app banner", exc.message)
                 return
             raise
 

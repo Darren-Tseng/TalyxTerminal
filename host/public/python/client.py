@@ -115,7 +115,7 @@ class PlatformClient:
         return await self.ctx.call("platform.notifications.test", input, workspace=workspace)
 
     async def notifications_toast(self, input: dict, *, workspace: str | None = None) -> Any:
-        """Show a Windows toast and, when enabled, an in-app notification banner. Returns the result."""
+        """Show a system notification (a Windows toast, or a macOS notification) and, when enabled, an in-app banner. Returns the result."""
         return await self.ctx.call("platform.notifications.toast", input, workspace=workspace)
 
     async def panels_activate(self, input: dict, *, workspace: str | None = None) -> Any:
