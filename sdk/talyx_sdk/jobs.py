@@ -162,6 +162,8 @@ class Job:
                 os.killpg(self.process.pid, 0)
             except ProcessLookupError:
                 return
+            except PermissionError:
+                pass  # a member is exiting: signal 0 is refused until it is gone, and then ESRCH follows
             await asyncio.sleep(0.005)
         self.terminate()
 

@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 
 import pytest
-from talyx_sdk.jobs import spawn, spawn_detached
+from talyx_sdk.jobs import Job, spawn, spawn_detached
 
 BASH = shutil.which("bash")
 
@@ -314,4 +314,30 @@ def test_stop_is_safe_after_the_tree_exited():
         job.close()
 
     asyncio.run(scenario())
+
+
+
+def test_stop_tolerates_a_group_member_exiting_while_it_polls(monkeypatch):
+    """killpg(pid, 0) can answer EPERM for a moment while a member of the group exits; stop must keep waiting
+    instead of failing the shutdown (this raced in the chart request tests)."""
+    class FakeProcess:
+        pid = 424242
+
+        async def wait(self):
+            return 0
+
+    calls = []
+
+    def flaky_killpg(pgid, number):
+        calls.append(number)
+        if number != 0:
+            return None
+        if calls.count(0) < 3:
+            raise PermissionError(1, "Operation not permitted")
+        raise ProcessLookupError
+
+    monkeypatch.setattr("talyx_sdk.jobs.os.killpg", flaky_killpg)
+    asyncio.run(Job(FakeProcess()).stop(seconds=1))
+    assert calls[0] == signal.SIGTERM
+    assert calls.count(0) == 3
 
