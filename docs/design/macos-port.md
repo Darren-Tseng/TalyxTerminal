@@ -1,6 +1,6 @@
 # macOS 移植計畫
 
-> 狀態：階段 0、1、2 已在 macOS 驗證通過（2026-12-10）；Chart 的 PyneCore 引擎與警示音已在 Apple Silicon 落地（階段 5-1）；桌面殼階段 3a／3b／3c 完成（Cocoa 視窗、托盤、原生標題列、page zoom、截圖、LaunchAgent、單一實例喚醒），其餘原生引擎（Qlib／Nautilus）與打包仍未移植
+> 狀態：階段 0、1、2 已在 macOS 驗證通過（2026-12-10）；Chart 的 PyneCore 引擎與警示音已在 Apple Silicon 落地（階段 5-1）；桌面殼階段 3a／3b／3c 完成（Cocoa 視窗、托盤、原生標題列、page zoom、截圖、LaunchAgent、單一實例喚醒，Dock 圖示為 macOS 圓角＋玻璃光澤）；階段 4 完成（Keychain、macOS 原生通知 backend、代理設定讀寫；未打包時系統通知被 macOS 拒絕，走 in-app banner），其餘原生引擎（Qlib／Nautilus）與打包仍未移植
 > 分支：`feat/macos-integration` ＝ `feat/macos-chart`（階段 5-1）＋`feat/macos-sdk`（階段 2）＋`fix/macos-pine-soft-kill`（Pine worker 軟停止）；三條都基於 `feat/macos-port`（基底為 upstream `v0.3.3`（`ce81b0d`）＋本地 commit：macOS 計畫、docsq、階段 0/1 環境與驗證）
 > 目標：讓 TalyxTerminal 在 macOS（Apple Silicon）上以同等功能執行，並能打包成可安裝的 `.app` / DMG。
 
@@ -52,8 +52,8 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 
 | 檔案／目錄 | 行數 | Windows 限定的部分 | macOS 做法 |
 | --- | --- | --- | --- |
-| `host/secrets.py` | 98 | `Advapi32` Credential Manager（`CredWriteW`/`CredReadW`/`CredDeleteW`/`CredFree`，:49-54）；`sys.platform == "win32"` 才用，否則 `MemorySecrets`（**重啟即遺失**，:88-89） | Keychain（Security framework 或 `keyring`），需含讀/寫/刪與測試 |
-| `host/notifications/` | 79+573+61+499+146 = 1,358 | 只有兩個檔是 Windows：`toast.py`（146 行，`windows_toasts.InteractableWindowsToaster` 在 :61-76）、`aumid.py`（:8-11、:42-58，HKCU `AppUserModelId`）。`adapters.py`（Telegram/Feishu/Discord/DingTalk/Webhook）與 `service.py`（持久化投遞）平台中立。**v0.3.1 這裡是單一檔 `host/notifications.py`（469 行），v0.3.3 才拆成套件** | UserNotifications（pyobjc）或 `terminal-notifier`；toast 失敗時 `host/app.py:1246-1250` 已有 in-app banner fallback，因此 macOS 不會壞、只是沒有系統通知 |
+| `host/secrets.py` | 227 | `Advapi32` Credential Manager（`CredWriteW`/`CredReadW`/`CredDeleteW`/`CredFree`）；`sys.platform == "win32"` 用，darwin 現在用 Keychain，其他平台／取用被拒時才 `MemorySecrets` | **已完成（階段 4）**：`KeychainSecrets`（Security framework generic-password，service `TALYX`、account＝`Secrets.target()`、UTF-8、1..2560 bytes；update→add→update 處理競爭）；darwin 啟動時探測 Keychain，不可用才 warning＋`MemorySecrets`；Windows 路徑逐位元組未改（`tests/unit/test_secrets_keychain.py` 22 個測試，含真 Keychain 跨實例持久化） |
+| `host/notifications/` | 79+573+61+499+146+418 = 1,776 | 只有兩個檔是 Windows：`toast.py`（`windows_toasts.InteractableWindowsToaster`）、`aumid.py`（HKCU `AppUserModelId`）。`adapters.py`（Telegram/Feishu/Discord/DingTalk/Webhook）與 `service.py`（持久化投遞）平台中立。**v0.3.1 這裡是單一檔 `host/notifications.py`（469 行），v0.3.3 才拆成套件** | **已完成（階段 4）**：`host/notifications/macos.py` 的 `MacToasts`（UserNotifications／pyobjc：授權檢查與請求、`UNMutableNotificationContent`＋`UNNotificationRequest`、點擊 delegate、所有等待 5 秒上限）；`Toasts` 在 darwin 轉給它，Windows 路徑未改。未打包的 Python.app 沒有 LaunchServices 身分，macOS 直接拒絕授權 → 明確回 `ContractError("unavailable")`，`host/app.py` 的 in-app banner fallback 接手（`tests/unit/test_notifications_macos.py` 21 個測試，全部 fake framework） |
 | `host/updates.py` | 412 | 整個更新流程綁 Windows installer：`TALYX-Setup-x64.exe`（:46）、`TALYX-Update-x64-<fp>.exe`（:48）、`.part` 檔名（:50）、下載到 `TALYX-{kind}-{version}.exe`（:344）、讀 `install.json` 與 Inno 退出碼；`platform.updates.*` 的宣告也以「有 Windows installer」為前提（`host/platform/declarations.py`:787） | 重新設計 macOS 更新（Sparkle 或 DMG/zip 下載 + 校驗 + 重啟），並改 platform 宣告 |
 | `host/settings.py` | 139 | 無 Windows 呼叫（module/workspace 設定的儲存與驗證） | 直接沿用 |
 | `host/platform/` | 0+1,349+3 | 本身無 Win32；但 `declarations.py` 是整個 platform 的 public actions/streams（視窗、panel、workspace、settings、secrets、updates、notifications），其中 updates/installer/toast 的語意是 Windows 的 | 行為改寫，非綁定改寫 |
@@ -108,7 +108,7 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 1. **NautilusTrader 客製 wheel 重建（最高風險）。** `+talyx.21` 只有 win_amd64、76 MB；上游雖有 macOS arm64 wheel，但客製 patch 必須以 Rust/CMake/NASM/maturin 在 macOS 重建，且 `build/nautilus.py` 目前寫死 Windows 工具鏈。Quant strategy 沒有它就完全不能用。
 2. **桌面殼不是「換一行」而是重寫。** `frame.py`（268 行）是完整的 Win32 WndProc 無邊框視窗；`app.py`（744 行）直接依賴 pythonnet/WinForms 與 `CoreWebView2` COM。pywebview 在 macOS 的 cocoa backend 物件模型完全不同，沒有可共用的 native 層。
 3. **桌面殼在 macOS 連 import 都會失敗。** 三個獨立原因（pyproject markers、`frame.py` 模組層 `ctypes.windll`、`settings.py` import winreg）。任何測試若 import `host.desktop.app`（例如 `tests/unit/platform/test_desktop_lifecycle.py`）在 macOS 會直接 collection error，需先補 skip。
-4. **憑證儲存。** 非 Windows 是 `MemorySecrets`，API key 重啟就消失（`host/secrets.py:88-89`）；Keychain 是階段 4 的必要條件，否則 Agent／Market／通知憑證都要每次重填。
+4. **憑證儲存（階段 4 已補）。** 非 Windows 原本是 `MemorySecrets`（API key 重啟就消失）；階段 4 的 `KeychainSecrets` 讓 darwin 的 Agent／Market／代理密碼／通知憑證跨重啟保留（實測跨 process 與 Host 重開都讀得回來）。Windows Credential Manager 路徑未動。
 5. **更新機制。** `host/updates.py`（412 行）與 `host/desktop/install.py`（103 行）整條流程是 Inno Setup + PowerShell helper + `install.json`；macOS 需重做下載／校驗／替換／重啟，並改 platform 宣告（`platform.updates.*`）。
 6. **網路語意（階段 2 已補一半）。** macOS 現在會讀 `scutil --proxy` 的系統代理與例外清單，路由變更改成 3 秒輪詢 `getifaddrs`；但 PAC/WPAD 仍沒有 macOS resolver（目前 fail closed，回 `network_pac_unsupported`），而且輪詢偵測不到「介面與位址不變、只有路由表／閘道改變」的變化。
 7. **原生 runtime 供應鏈。** Qlib 從 sdist 重建（MSVC-only 腳本）、Deep 學習 locks 全部 Windows、Quant 套件解析寫死 `--python-platform windows`；這些不影響「後端先跑起來」，但會卡住階段 5。
@@ -193,7 +193,7 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 - [x] 隱藏時停渲染（3b）：不需程式碼——實測 WKWebView 在視窗 `orderOut`（或被完全遮住）時把 `document.visibilityState` 轉為 `hidden`，頁面動畫／計時器依此暫停，視窗回來再轉 `visible`；Windows 要手動隱藏 WebView2 控制項才拿到的行為，macOS 由系統自己給
 - [x] `capture.py`（3b）：WKWebView `takeSnapshotWithConfiguration`（AppKit 主執行緒、`AppHelper.callAfter`）→ `NSBitmapImageRep` 記憶體轉 PNG，沿用同一段 panel rect JS 與 `crop_box`；Windows 的 WebView2 路徑保持不變。隱藏視窗快照會回最後一張畫面（不懸掛），整張空白則明確報錯
 - [x] `settings.py`／`desktop_effects.py`（3c）：`launchOnLogin` 在 macOS 寫 `~/Library/LaunchAgents/com.talyx.desktop.<identity>.plist`（`RunAtLoad`、`--start-in-tray`、`TALYX_DATA_DIR`、WorkingDirectory、日誌路徑；原子寫入、關閉時刪除）。不在啟用時呼叫 `launchctl bootstrap`，避免立刻多開一個實例（等同 Windows Run key 下次登入才生效）；`caffeinate` 參數收斂為 `-i`（只防系統閒置睡眠，對齊 Windows `SYSTEM_REQUIRED` 不防螢幕睡眠）
-- [x] Dock 圖示（3b；形狀於 3b 追加修正）：選單列項目仍用 `.ico` 的方形徽章（status item 原樣畫圖）；Dock／Cmd+Tab／About 改用依 macOS Big Sur 圖示格線產生的 `host/desktop/talyx-macos.png`——1024 畫布、824 的圓角磚置中、圓角為磚寬的 22.5%、磚下帶系統式陰影，由 `scripts/build_app_icon.py` 從 `.github/assets/logo.png` 產生（重跑即可更新；階段 6 的 `AppIcon.icns` 直接由同一張 PNG 出）。`app.py` 的 `_app_icon()` 直接交這張 PNG 給 pywebview（`cocoa.APP_ICON`）；`.ico` 轉方形 PNG 只在缺檔時當備援（`DOCK_ICON_SIZE`）。之前把 `.ico` 直接轉 PNG，Dock 顯示成正方形、與其他 App 不一致
+- [x] Dock 圖示（3b；形狀與光澤於 3b 追加修正）：選單列項目仍用 `.ico` 的方形徽章（status item 原樣畫圖）；Dock／Cmd+Tab／About 改用依 macOS Big Sur 圖示格線產生的 `host/desktop/talyx-macos.png`——1024 畫布、824 的圓角磚置中、圓角為磚寬的 22.5%、磚下帶系統式陰影，再加上 macOS 圖示的玻璃光澤（頂部柔光、頂端亮帶、磚上方橢圓高光、下半部漸暗、上緣 2 px 反光），由 `scripts/build_app_icon.py` 從 `.github/assets/logo.png` 產生（重跑即可更新；階段 6 的 `AppIcon.icns` 直接由同一張 PNG 出）。`app.py` 的 `_app_icon()` 直接交這張 PNG 給 pywebview（`cocoa.APP_ICON`）；`.ico` 轉方形 PNG 只在缺檔時當備援（`DOCK_ICON_SIZE`）。之前把 `.ico` 直接轉 PNG，Dock 顯示成正方形、與其他 App 不一致
 - [ ] `install.py`：新更新流程的 helper（與階段 6 一起）
 
 **3a 驗收（2026-12-10 實測）：** `python -m host.desktop` 在 macOS 開出視窗，Host（:8000）與 Vite（:5173）都起來，WKWebView 載入 UI 後前端已呼叫桌面 JS API（`window_maximized`／`listen_exit`），log 沒有 traceback；`tests/unit/test_desktop_posix.py` 8 個測試通過（host／desktop 單一實例、第二次啟動喚醒、喚醒 socket 清理、`caffeinate` keep-awake、Frame stub、套件在非 win32 可 import）。`pyproject.toml` 的 `pywebview`／`pystray` 改為 `win32 or darwin`，`uv.lock` 帶進 pyobjc 13.1（Cocoa／WebKit／Quartz／Security／UniformTypeIdentifiers）。
@@ -202,14 +202,20 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 
 **已知限制（3b／3c）：** 選單列項目維持方形彩色徽章（沒有做 stock template 圖示的模板／深色模式自動反白，點擊區就是那塊 18pt 徽章）。從終端機 `Ctrl+C` 不會讓 Cocoa app 結束（主執行緒被 AppKit runloop 佔住，SIGINT 只會被忽略；強制 SIGTERM 會直接結束行程、留下 Vite 子程序）。正式關閉請用托盤 Quit、Cmd+Q 或視窗的關閉鈕（關窗是隱藏，托盤／Dock 圖示可叫回），這條路徑已驗證乾淨。未打包時 Dock 圖示下方與選單列顯示的是 Python 的名稱（圖示本身已是 TALYX 的），`Info.plist`／`.app` bundle 屬階段 6。自繪標題列沒有做（理由見上）；`frame.py` 的 Cocoa 分支維持 stub。`install.py` 仍是 Windows PowerShell helper，等階段 6 的 macOS 更新流程。
 
-### 階段 4：系統整合
+### 階段 4：系統整合（2026-12-11 完成）
 
-- [ ] `host/secrets.py`：Keychain（含讀寫刪除與測試）
-- [ ] `host/notifications/`：原生通知（toast.py/aumid.py 的 macOS 版）
-- [ ] 代理設定讀寫
+- [x] `host/secrets.py`：Keychain——`KeychainSecrets` 以 Security framework 的 generic-password 存取（service `TALYX`、account＝既有的 `Secrets.target()`＝data root hash／module／key，不同 data root 或 key 永不碰撞）；UTF-8、1..2560 bytes、read／write／`write(None)` 刪除；寫入先 update，`errSecItemNotFound` 才 add，add 遇 duplicate 再 update（競爭安全）。darwin 建構時探測一次 Keychain，`Security` 缺失或 OS 拒絕（-25308／-25243／-34018）才 warning＋`MemorySecrets`；之後存取被拒則明確 `ContractError("secret_store_failed")`，不靜默降級。Windows `CredentialSecrets` 逐位元組未改（測試檔 22 個，含真 Keychain 的跨實例 roundtrip；測試後 service `TALYX` 0 筆殘留）
+- [x] `host/notifications/`：macOS 原生通知 backend——新檔 `host/notifications/macos.py`（`MacToasts`）用 UserNotifications／pyobjc：`getNotificationSettings` 讀授權、必要時 `requestAuthorization`、`UNMutableNotificationContent`＋`UNNotificationRequest`（無 trigger、silent 可關聲音）、process 級 delegate 把通知 identifier 映射回 `activate` callback（點擊只觸發一次；上限 256 筆）。所有 callback 等待都有 5 秒上限，Host 不會被通知卡住。`Toasts` 在 darwin 轉給 `MacToasts`，Windows 路徑未改；框架缺失或未打包時的拒絕都回 `ContractError("unavailable")`，由 `host/app.py` 既有的 in-app banner fallback 接手（測試檔 21 個，全部注入 fake framework，不碰真的通知服務）
+- [x] 代理設定讀寫：`proxyMode／proxyProtocol／proxyHost／proxyPort／proxyUsername` 的讀寫與驗證沿用既有 platform 實作（`tests/unit/platform/test_proxy_policy.py`）；macOS 系統代理仍由 `network.py` 讀 `scutil --proxy`（階段 2）。代理密碼改存 Keychain：實測 `configure_proxy` 寫入後重開 Host，`read_proxy_settings` 的 `passwordConfigured` 仍為 true 且讀回原值，`clearPassword` 後恢復 false
 - [x] 開機啟動（3c 完成：LaunchAgent，`desktop_effects.py` 已串接）
 
-**驗收：** API key 重啟後仍存在；通知能送達（或明確回報不可用並走 in-app banner）。
+**驗收（2026-12-11 實測，`feat/macos-integration`）：**
+- **Keychain 跨 process 持久化**：process A 用 `Secrets(<data root>)`（store 實測為 `KeychainSecrets`）寫入代理密碼與 API key（含中文／emoji）→ process B（新 interpreter）讀回相同值 → 清除後兩個 process 都讀到 `None`；`security find-generic-password -s TALYX` 回 not found（0 筆殘留）。
+- **代理設定**：真 Host 上 `configure_proxy`（custom、http、127.0.0.1:7890、含密碼）→ **重開一個新的 Host**（同 data root）→ `read_proxy_settings` 仍是 custom／同一 host:port／`passwordConfigured=true`、Keychain 讀回原密碼；`clearPassword` 後再重開為 `None`。系統代理讀取實測回 `{'ProxyOverride': '*.local;169.254/16'}`（本機未設代理，scutil 解析正常）。
+- **通知（本機未打包，預期不可用）**：真 Host 的 backend 實測為 `Toasts`／`MacToasts`；`UNUserNotificationCenter` 回報權限已關閉，44 ms 內以 `ContractError("unavailable", "macOS notification permission is turned off for TALYX; allow notifications for TALYX in System Settings > Notifications and try again")` 結束；Host log 出現「System notification unavailable (...); delivered via in-app banner」，banner 實際入列、`toast()` 沒有向外拋。`NSUserNotification`（已棄用）與 AppleScript 都**不用**來假造送達。
+- **測試**：`pytest tests/unit -n 4 -m "not timing"` → **2,747 passed／69 skipped／0 failed**；`timing` marker 依規定單獨跑 `pytest tests/unit -m timing` → **20 passed／4 skipped**（`--collect-only` 2,832 tests）。 `ruff check .` 乾淨、`scripts/checks/check_i18n.py --strict` 乾淨（platform：0 shown untranslated、0 missing）、`uv lock --check` 通過、`uv sync` 後環境一致；測試前後 `scripts/check_semaphores.py` 都是 9,892 個可用名字。
+
+**已知限制（階段 4）：** ① 未打包的 `Python.app` 沒有 LaunchServices 身分，macOS 一律拒絕 `UNUserNotificationCenter` 授權（連授權提示都不會出現）——所以 trial 版的系統通知不可用，走 in-app banner；階段 6 的 `.app` 打包後才能真實驗證送達與點擊。② 點擊 callback 需要 process 有 application run loop，Host 是 headless，目前是 best-effort；等桌面殼持有 `.app` 身分後才可能可靠。③ Keychain item 的 ACL 綁定「建立它的 binary」（目前是 `.venv/bin/python`）；換成 `.app` 身分後第一次存取可能跳一次「允許取用鑰匙串」視窗，要完全無提示需要穩定簽章／access group（階段 6）。④ data root 刪除後 Keychain item 不會自動清除（account 含 hash，不會碰撞，但目前沒有清理指令）。⑤ 通知權限若在 Host 啟動時尚未決定且請求被拒，該次會明確報 unavailable；不會在背景重試。⑥ PAC／WPAD 仍只支援 Windows resolver（macOS 回 `network_pac_unsupported`，階段 2 已知）。
 
 ### 階段 5：原生引擎（進行中）
 
@@ -224,7 +230,8 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 
 ### 階段 6：打包與發佈
 
-- [ ] 建立 `.app` bundle（含啟動器與資源，`Info.plist` 含 `LSUIElement`）
+- [ ] 建立 `.app` bundle（含啟動器與資源，`Info.plist` 含 `LSUIElement`；`AppIcon.icns` 由 `host/desktop/talyx-macos.png` 用 `iconutil` 產生）
+- [ ] 打包後驗證系統通知（UNUserNotificationCenter 需要 LaunchServices 身分）與 Keychain ACL（第一次存取可能跳「允許取用鑰匙串」）
 - [ ] DMG 打包
 - [ ] `codesign` + `notarytool` 公證（需 Apple Developer 帳號）
 - [ ] 更新機制（取代 Inno 更新包）
@@ -249,7 +256,7 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 5. **Packaging 工具**：py2app、PyInstaller 或自製 bundle 腳本？會影響 `installer/build.py` 重寫量。
 6. **更新機制**：Sparkle 還是自製（DMG/zip + 校驗 + 重啟）？
 7. **PyneCore / Qlib / Nautilus 原始碼**：Qlib 與 Nautilus 有 vendored source；PyneCore 用上游 macOS wheel 重建。需確認客製 patch 在 arm64 的行為驗收方式。
-8. **通知方式**：UserNotifications（pyobjc）或 `terminal-notifier`？
+8. **通知方式（已定）**：用 pyobjc 的 UserNotifications（`host/notifications/macos.py`），不引入 `terminal-notifier`；未打包的 Python.app 沒有通知身分，階段 6 的 `.app` 才能真的送達。
 9. **文件語言**：本文件目前為繁體中文；若要貢獻回上游，需另出英文版。
 
 ---
@@ -280,8 +287,8 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 
 1. **整合驗收（`feat/macos-integration`）**：`feat/macos-chart`（階段 5-1）＋`feat/macos-sdk`（階段 2）＋`fix/macos-pine-soft-kill` 合併後，`pyproject.toml`／`uv.lock` 依平台選 PyneCore wheel，Chart 223 個測試與 SDK 測試在同一棵樹上一起綠，`uv sync` 之後的環境也可重現。
 2. **階段 3：桌面外殼（已完成）**——原本 `host/desktop` 連 import 都會失敗（pyproject markers、模組層 `ctypes.windll`、`winreg`）。已換成 pywebview 的 Cocoa 後端：Cocoa 視窗與原生標題列（traffic lights，不自繪）、選單列托盤、單一實例喚醒、`takeSnapshot` 截圖、LaunchAgent 開機啟動；這是階段 4（Keychain、原生通知）與階段 6（打包）的前提。
-3. **測試環境噪音**：測試前把 `.tools/bin` 放進 PATH（`uv` 測試）；把 `tests/unit/platform/test_desktop_lifecycle.py` 與 desktop settings 測試在 macOS gate 掉（階段 3 完成後再解）。
-4. 之後才是階段 4 與階段 5 剩下的 Qlib／Nautilus 重建（最大工程量）。
+3. **測試環境噪音**：測試前把 `.tools/bin` 放進 PATH（`uv` 測試）；desktop settings／lifecycle 的 win32-only 測試在階段 3 已用 `skipif` gate。`timing` marker 的測試要單獨跑（並行時會因負載超過 20 ms 預算）。
+4. 階段 4（Keychain、原生通知 backend、代理設定讀寫）已完成；剩下階段 5 的 Qlib／Nautilus 重建（最大工程量）與階段 6 打包（系統通知與 Keychain 身分要等 `.app` 才完整）。
 
 ### 6.1 用檢索工具查這個專案
 
