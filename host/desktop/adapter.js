@@ -1,6 +1,11 @@
 (() => {
   const api = window.pywebview.api;
+  const platform = document.documentElement.dataset.desktopPlatform || "win32";
   window.talyxDesktop = Object.freeze({
+    // The shell's platform: "win32" on Windows, "darwin" on macOS.
+    platform,
+    // macOS keeps its native title bar and traffic lights: the interface shows no window buttons and drags no window.
+    nativeTitleBar: platform === "darwin",
     openWorkspaceWindow: workspaceId => api.open_workspace(workspaceId),
     onWorkspaceRequested: callback => {
       const listener = event => callback(event.detail);

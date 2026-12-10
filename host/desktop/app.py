@@ -1,4 +1,4 @@
-"""WebView2 windows, a Windows tray loop and the owned backend process."""
+"""The desktop shell: its windows (WebView2 on Windows, WKWebView on macOS), its tray and the owned backend."""
 
 import contextlib
 import ctypes
@@ -27,15 +27,23 @@ from host.files import default_data_dir, platform_locale_files
 from host.notifications.aumid import APP_USER_MODEL_ID
 from host.updates import update_folder
 
-from . import install
+from . import cocoa, install
 from .bridge import Bridge
 from .dpi import enable_per_monitor_dpi
 from .frame import ICON, Frame
 from .instance import DesktopActivation
+from .tray import Tray
 
 ROOT = Path(__file__).resolve().parents[2]
 log = logging.getLogger("talyx.desktop")
 ADAPTER = Path(__file__).with_name("adapter.js").read_text(encoding="utf8")
+
+
+def _adapter_script():
+    """adapter.js plus the shell platform, so the interface knows macOS has its own title bar and window buttons."""
+    return "document.documentElement.dataset.desktopPlatform = " + json.dumps(sys.platform) + ";\n" + ADAPTER
+
+
 # Below this the top bar and a workspace of a few panels no longer fit.
 MIN_SIZE = (960, 600)
 DARK_BACKGROUND = "#050506"
@@ -122,8 +130,13 @@ class WindowAPI:
         if not math.isfinite(value) or not 0.5 <= value <= 2.5:
             raise ValueError("Zoom factor must be between 0.5 and 2.5")
 
+        if sys.platform == "darwin":
+            if cocoa.set_page_zoom(self._state.window, value):
+                self._desktop.zoom_factor = value
+                log.info("Page zoom set: %s", value)
+            return
         if sys.platform != "win32":
-            self._desktop.zoom_factor = value   # phase 3b: apply WKWebView page zoom
+            self._desktop.zoom_factor = value   # other POSIX systems have no page zoom API
             return
 
         def work():
@@ -148,6 +161,11 @@ class WindowAPI:
 
     def toggle_maximize_window(self):
         self._trusted()
+        if sys.platform == "darwin":
+            maximized = cocoa.toggle_zoom(self._state.window)
+            self._state.posix_maximized = maximized
+            self._state.notify_maximized(maximized)
+            return
         if sys.platform != "win32":
             if getattr(self._state, "posix_maximized", False):
                 self._state.posix_maximized = False
@@ -168,6 +186,10 @@ class WindowAPI:
 
     def window_maximized(self):
         self._trusted()
+        if sys.platform == "darwin":
+            maximized = cocoa.is_zoomed(self._state.window)
+            self._state.posix_maximized = maximized
+            return maximized
         if sys.platform != "win32":
             return bool(getattr(self._state, "posix_maximized", False))
         return bool(self._on_ui(self._state.frame.maximized))
@@ -300,8 +322,9 @@ class Desktop:
         self.backend_port = backend_port
         self.data_root = Path(data_root) if data_root else default_data_dir()
         self.profile = Path(profile) if profile else self.data_root / "desktop"
-        # The tray is Windows-only until phase 3b: starting hidden without it would strand the window.
-        self.start_in_tray = start_in_tray and sys.platform == "win32"
+        # Both trays exist now (pystray on Windows, the menu bar item on macOS); elsewhere starting hidden would
+        # strand the window with nothing to bring it back.
+        self.start_in_tray = start_in_tray and sys.platform in ("win32", "darwin")
         self.attach = attach
         self.activation = None
         self.windows = []
@@ -321,6 +344,7 @@ class Desktop:
         self.theme_polarity = "dark"
         self.zoom_factor = DEFAULT_LAYOUT_SCALE / 100.0
         self.backend = self.bridge = self.job = self.tray = self.stdout_thread = None
+        self.app_delegate = None
 
     def start_backend(self):
         if self.attach:
@@ -403,7 +427,13 @@ class Desktop:
         with contextlib.suppress(OSError, RuntimeError, KeyError):
             self.read_language()
         for state in self.windows.copy():
-            if not state.ready or state.frame is None:
+            if not state.ready:
+                continue
+            if sys.platform == "darwin":
+                cocoa.set_page_zoom(state.window, self.zoom_factor)
+                state.notify_maximized(cocoa.is_zoomed(state.window))
+                continue
+            if state.frame is None:
                 continue
             try:
                 from System import Func, Object
@@ -473,7 +503,12 @@ class Desktop:
         self.windows.append(state)
 
         if sys.platform != "win32":
-            # Cocoa shell: native window, WKWebView navigation events only (phase 3b adds the frame, tray and zoom).
+            # Cocoa shell: the native window and title bar, WKWebView events, page zoom for layoutScale.
+            def posix_before_show():
+                cocoa.apply_titlebar(state.window.native)
+                cocoa.install_app_delegate(self)
+                log.info("The window uses the native title bar (traffic lights, no title)")
+
             def posix_before_load():
                 state.ready, state.listening = False, False
                 with self.lock:
@@ -488,10 +523,14 @@ class Desktop:
                     if origin(state.window.get_current_url()) != origin(self.ui_url):
                         raise PermissionError("Unexpected desktop navigation")
                     state.ready = True
-                    state.js(ADAPTER)
+                    state.js(_adapter_script())
+                    if cocoa.set_page_zoom(state.window, self.zoom_factor):
+                        log.info("Page zoom applied: %s", self.zoom_factor)
 
             def posix_closing():
                 if not self.quitting:
+                    if self.tray is None:
+                        return None   # nothing would bring it back: closing the last window ends TALYX
                     self.hide(state)
                     return False
 
@@ -499,6 +538,7 @@ class Desktop:
                 state.ready = False
                 self.windows.remove(state)
 
+            state.window.events.before_show += posix_before_show
             state.window.events.before_load += posix_before_load
             state.window.events.loaded += posix_loaded
             state.window.events.closing += posix_closing
@@ -555,7 +595,7 @@ class Desktop:
                 if origin(state.window.get_current_url()) != origin(self.ui_url):
                     raise PermissionError("Unexpected desktop navigation")
                 state.ready = True
-                state.js(ADAPTER)
+                state.js(_adapter_script())
 
         def closing():
             if not self.quitting:
@@ -594,7 +634,7 @@ class Desktop:
         Win32 window state so a late ``minimized`` event can never hide an already-restored window.
         """
         if sys.platform != "win32":
-            return   # phase 3b: WKWebView keeps rendering while hidden
+            return   # WKWebView marks the page hidden by itself when its window is ordered out (macOS occlusion)
         if not force and not self.hiding and state.frame is not None:
             shown = state.frame.is_showing()
         control = state.window.native.browser.webview
@@ -605,7 +645,9 @@ class Desktop:
 
     def page_shown(self, state, shown: bool, *, force: bool = False):
         """Minimised or in the tray, WebView2 still reports the page visible and keeps rendering it; hiding the control
-        hides the page (visibilityState), so its animations and timers rest until the window is back."""
+        hides the page (visibilityState), so its animations and timers rest until the window is back.
+
+        WKWebView already reports that on its own: ordered out (or fully covered), the page turns 'hidden' and back."""
         if sys.platform != "win32":
             return
         from System import Action
@@ -625,6 +667,8 @@ class Desktop:
         """Shows a window in front; a minimized one comes back as it was (a maximized one stays maximized)."""
         self.page_shown(state, True)
         state.window.show()
+        if sys.platform == "darwin":
+            state.window.restore()   # a minimized window stays in the Dock until it is deminiaturized
         if state.frame is not None:  # None until the window's page first loads (it may start in the tray)
             from System import Action
 
@@ -642,6 +686,23 @@ class Desktop:
         for state in [*(s for s in states if s is not target), target]:
             self.bring_to_front(state)
         return target
+
+    def open_interface_in_background(self):
+        """Show the interface off the calling thread: AppKit callbacks and the tray run on the main thread, which
+        has to keep running the loop (showing a window waits on JS for the maximized state)."""
+        threading.Thread(target=self.open_interface, name="talyx-open-interface", daemon=True).start()
+
+    def request_exit_in_background(self):
+        """Ask for the exit preview off the calling thread (see open_interface_in_background)."""
+        threading.Thread(target=self.request_exit, name="talyx-exit-request", daemon=True).start()
+
+    def _app_icon(self):
+        """A PNG copy of the app badge for the Dock (NSImage cannot read the Windows .ico)."""
+        path = Path(self.profile) / "talyx.png"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.is_file():
+            path.write_bytes(cocoa.icon_png(ICON, cocoa.DOCK_ICON_SIZE))
+        return str(path)
 
     def delivery(self, state):
         if self.pending_exit and state.ready:
@@ -740,6 +801,22 @@ class Desktop:
             self.activation = DesktopActivation(self.data_root, self.open_interface)
             self.start_backend()
             self.read_language()
+            if sys.platform == "darwin":
+                # Before the window: if the item cannot be made, the window must not start hidden with nothing to
+                # bring it back. The item needs the AppKit main thread, which webview.start() owns afterwards.
+                try:
+                    self.tray = Tray(
+                        ICON,
+                        "TALYX",
+                        open_label=i18n.t("Open TALYX"),
+                        quit_label=i18n.t("Quit"),
+                        on_open=self.open_interface,
+                        on_quit=self.request_exit,
+                    ).start()
+                except Exception:
+                    log.exception("The menu bar item could not be created; closing the window will end TALYX")
+                    self.tray = None
+                    self.start_in_tray = False
             self.open_window(workspace_id)
             if self.pending_activate:
                 self.open_interface()
@@ -755,7 +832,6 @@ class Desktop:
                 )
                 tray_thread = threading.Thread(target=self.tray.run, name="TALYX-tray")
                 tray_thread.start()
-            # phase 3b: pystray's macOS backend needs the AppKit main thread, which webview.start() owns.
             self.started = True
             if on_ready is not None:
                 on_ready(self)
@@ -765,6 +841,7 @@ class Desktop:
                 gui="edgechromium" if sys.platform == "win32" else "cocoa",
                 private_mode=False,
                 storage_path=str(self.profile),
+                icon=self._app_icon() if sys.platform == "darwin" else None,
             )
         finally:
             if self.exit_thread is not None and self.exit_thread is not threading.current_thread():

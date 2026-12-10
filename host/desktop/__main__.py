@@ -3,6 +3,7 @@
 import argparse
 import atexit
 import gc
+import logging
 import os
 import shutil
 import subprocess
@@ -23,6 +24,10 @@ from .instance import DesktopActivation, DesktopInstance, HostAlreadyRunning, Ho
 
 def main(on_ready=None):
     enable_per_monitor_dpi()
+    if sys.platform == "darwin":
+        # The macOS desktop keeps no console: login.py and the LaunchAgent send stdout/stderr to the data root's
+        # desktop.log, so the shell's own messages go there too (Windows keeps its console-less silence).
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s desktop %(levelname)s %(name)s: %(message)s")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ui-url", help="Use an already running UI server")
     parser.add_argument("--frontend-port", type=int, default=5173)

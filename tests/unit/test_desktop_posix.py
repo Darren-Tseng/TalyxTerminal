@@ -12,6 +12,7 @@ import threading
 
 import pytest
 
+from host.desktop import cocoa, tray
 from host.desktop import settings as desktop_settings
 from host.desktop.instance import (
     DesktopActivation,
@@ -106,7 +107,7 @@ def test_keep_awake_starts_and_stops_caffeinate(monkeypatch):
         power = desktop_settings.PowerRequest()
         try:
             await power.set(True)
-            assert started[0][0] == ["caffeinate", "-dimsu", "-w", str(os.getpid())]
+            assert started[0][0] == ["caffeinate", "-i", "-w", str(os.getpid())]
             assert started[0][1]["stdout"] is desktop_settings.subprocess.DEVNULL
             await power.set(False)
             assert power.process is None
@@ -124,3 +125,68 @@ def test_the_desktop_package_imports_without_win32():
     assert host.desktop.app.Desktop is host.desktop.app.Desktop
     with pytest.raises(RuntimeError, match="Windows-only"):
         Frame(0, (960, 600))
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the Cocoa shell is macOS-only")
+def test_adapter_script_tells_the_interface_the_shells_platform():
+    from host.desktop.app import _adapter_script
+
+    script = _adapter_script()
+    first_line, rest = script.split("\n", 1)
+    assert first_line == "document.documentElement.dataset.desktopPlatform = \"darwin\";"
+    assert "window.talyxDesktop = Object.freeze" in rest
+    assert 'nativeTitleBar: platform === "darwin"' in rest
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="AppKit is macOS-only")
+def test_the_dock_and_menu_bar_icons_are_square_pngs():
+    from io import BytesIO
+
+    from PIL import Image
+
+    from host.desktop.frame import ICON
+
+    png = cocoa.icon_png(ICON, 32)
+    with Image.open(BytesIO(png)) as image:
+        assert image.format == "PNG"
+        assert image.size == (32, 32)
+        assert image.mode == "RGBA"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="AppKit is macOS-only")
+def test_call_on_main_runs_inline_on_the_main_thread():
+    assert threading.current_thread() is threading.main_thread()
+    assert cocoa.call_on_main(lambda: 42) == 42
+
+    def boom():
+        raise ValueError("boom")
+
+    with pytest.raises(ValueError, match="boom"):
+        cocoa.call_on_main(boom)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="AppKit is macOS-only")
+def test_the_menu_bar_item_needs_the_main_thread():
+    item = tray.Tray("unused", "TALYX", open_label="Open", quit_label="Quit",
+                     on_open=lambda: None, on_quit=lambda: None)
+    item.stop()   # nothing was created: no-op
+    outcome: dict = {}
+
+    def attempt():
+        try:
+            item.start()
+        except BaseException as exc:
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=attempt)
+    worker.start()
+    worker.join(10)
+    assert not worker.is_alive()
+    assert isinstance(outcome.get("error"), RuntimeError)
+    assert "main thread" in str(outcome["error"])
+    assert item.item is None
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="WebKit is macOS-only")
+def test_find_webview_without_a_view_is_none():
+    assert cocoa.find_webview(None) is None

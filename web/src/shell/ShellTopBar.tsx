@@ -3,7 +3,7 @@ import { type PointerEvent, type ReactNode, type WheelEvent, useLayoutEffect, us
 import { TxIcon, TxMenu, TxTooltip, TxTooltipProvider, type TxMenuItem } from "@talyx/sdk";
 import { PlatformControls, ShellStatusStrip } from "./PlatformControls";
 import { UpdateNotice } from "./UpdateNotice";
-import { useDesktop, useWindowMaximized, type ShellAttention, type ShellWorkspaceTab } from "./shellChrome";
+import { useDesktop, useWindowMaximized, usesNativeTitleBar, type ShellAttention, type ShellWorkspaceTab } from "./shellChrome";
 import { pressBelongsToBar } from "./titleBarPress";
 import type { TalyxDesktop } from "../../../host/desktop/preload";
 import logoMark from "./assets/talyx-logo-round.png";
@@ -13,7 +13,9 @@ import "./ShellTopBar.css";
 /* The top bar. In a workspace it is the window's title bar: the TALYX mark, the open workspaces, "+", the settings
    gear, and the window's own minimize, maximize and close. Home, Workspaces and Community have the same bar
    with the three places instead. Parts come from the component library; the capsules reuse the library's pill switch
-   (its classes and values) because the workspaces also carry a state mark, which the library part does not. */
+   (its classes and values) because the workspaces also carry a state mark, which the library part does not.
+   On macOS the title bar is macOS's own (traffic lights, drag, double-click zoom, edge resizing), so the bar draws
+   no window buttons and does not move or resize the window itself. */
 
 /** The TALYX mark. Hovering it opens the library menu with Home and Community; a module that couldn't start lights
     an orange dot on the mark and gets its own row, which lands on that module in Community's Installed. */
@@ -154,7 +156,7 @@ function BarEnd({ settingsAlert, desktop, maximized }: { settingsAlert: boolean;
     <ShellStatusStrip />
     <UpdateNotice />
     <SettingsGear alert={settingsAlert} />
-    {desktop && <>
+    {desktop && !usesNativeTitleBar(desktop) && <>
       <span className="talyx-topbar-divider" aria-hidden="true" />
       <WindowControls desktop={desktop} maximized={maximized} />
     </>}
@@ -162,7 +164,8 @@ function BarEnd({ settingsAlert, desktop, maximized }: { settingsAlert: boolean;
 }
 
 /** On the desktop the bar is the window's title bar: pressing its empty space moves the window (Windows snaps it at
-    the screen's edges), a double press maximizes or restores, and its top edge resizes the window. */
+    the screen's edges), a double press maximizes or restores, and its top edge resizes the window. macOS needs none
+    of this (its title bar and edges already do it), so the handler is left out there. */
 function useTitleBar(desktop: TalyxDesktop | undefined) {
   const last = useRef({ time: 0, x: 0, y: 0 });
   const onPointerDown = (event: PointerEvent<HTMLElement>) => {
@@ -202,11 +205,12 @@ export function ShellTopBar({ tabs, currentId, attention, settingsAlert, onHome,
   addWorkspace?: ReactNode;
 }) {
   const desktop = useDesktop();
+  const nativeTitleBar = usesNativeTitleBar(desktop);
   const maximized = useWindowMaximized(desktop);
-  const onPointerDown = useTitleBar(desktop);
+  const onPointerDown = useTitleBar(nativeTitleBar ? undefined : desktop);
   return <TxTooltipProvider>
     <header className="talyx-topbar" onPointerDown={onPointerDown}>
-      {desktop && !maximized && <WindowEdges desktop={desktop} />}
+      {desktop && !nativeTitleBar && !maximized && <WindowEdges desktop={desktop} />}
       <ShellLogo attention={attention} places onHome={onHome} onCommunity={onCommunity} onFault={onFault} />
       <nav className="talyx-topbar-workspaces" aria-label={t("Workspaces")}>
         <WorkspaceRow tabs={tabs} currentId={currentId} onSelect={onSelectWorkspace} onMenu={onWorkspaceMenu} add={addWorkspace} />
@@ -229,11 +233,12 @@ export function ShellHomeBar({ active, attention, settingsAlert, onNavigate, onF
   onFault: (item: ShellAttention) => void;
 }) {
   const desktop = useDesktop();
+  const nativeTitleBar = usesNativeTitleBar(desktop);
   const maximized = useWindowMaximized(desktop);
-  const onPointerDown = useTitleBar(desktop);
+  const onPointerDown = useTitleBar(nativeTitleBar ? undefined : desktop);
   return <TxTooltipProvider>
     <header className="talyx-topbar" data-place="home" onPointerDown={onPointerDown}>
-      {desktop && !maximized && <WindowEdges desktop={desktop} />}
+      {desktop && !nativeTitleBar && !maximized && <WindowEdges desktop={desktop} />}
       <div className="talyx-brand">
         <ShellLogo attention={attention} places={false} onHome={() => onNavigate("home")} onCommunity={() => onNavigate("community")} onFault={onFault} />
         <span className="talyx-wordmark">TALYX</span>

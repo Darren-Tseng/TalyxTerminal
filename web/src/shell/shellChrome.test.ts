@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { ModuleDefinition } from "@talyx/sdk";
 import { platformRuntime } from "../kernel/runtime";
-import { aiWorkCount, readShellAlerts, shellAlerts, shellModuleChoices } from "./shellChrome";
+import { aiWorkCount, readShellAlerts, shellAlerts, shellModuleChoices, usesNativeTitleBar } from "./shellChrome";
+import type { TalyxDesktop } from "../../../host/desktop/preload";
 import type { Activity } from "./workspaceActivityData";
 
 /* Status dots on the TALYX mark and settings gear, and third-party modules in the picker. */
@@ -26,6 +27,15 @@ describe("the dots", () => {
     platformRuntime().faults.set("chart", "The frontend could not be loaded");
     expect(readShellAlerts().faults.map(item => item.id)).toEqual(["chart", "lab"]);
     platformRuntime().faults.clear();
+  });
+});
+
+describe("the desktop's own window chrome", () => {
+  it("macOS keeps its native title bar: no drawn window buttons, no drag or resize from the bar", () => {
+    expect(usesNativeTitleBar(undefined)).toBe(false);
+    expect(usesNativeTitleBar({} as TalyxDesktop)).toBe(false);
+    expect(usesNativeTitleBar({ nativeTitleBar: false } as TalyxDesktop)).toBe(false);
+    expect(usesNativeTitleBar({ nativeTitleBar: true } as TalyxDesktop)).toBe(true);
   });
 });
 
