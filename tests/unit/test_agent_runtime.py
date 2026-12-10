@@ -4,6 +4,7 @@ user asked first as the conversation's permission and the action's effects say."
 import asyncio
 import json
 import ntpath
+import sys
 from contextlib import asynccontextmanager
 from decimal import Decimal
 from pathlib import Path
@@ -674,6 +675,10 @@ def test_a_call_to_an_unknown_action_comes_back_to_the_model_instead_of_failing_
     asyncio.run(scenario())
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Windows-only resolution: the test drives ntpath._getfinalpathname, which POSIX does not have",
+)
 def test_two_writes_into_a_new_folder_both_succeed_while_the_folder_appears_mid_resolve(tmp_path, monkeypatch):
     root = tmp_path / "workspace"
     root.mkdir()

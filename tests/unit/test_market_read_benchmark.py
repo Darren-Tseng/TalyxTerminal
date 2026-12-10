@@ -1,10 +1,15 @@
 """Full-year Market benchmark checks the actual cohort and trading calendar outside the timed read."""
 
 import asyncio
+import sys
 
 import pytest
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="scripts.perf_proc reads kernel32 for process facts, which macOS does not have",
+)
 def test_year_benchmark_rejects_a_file_with_only_the_first_and_last_sessions(tmp_path, monkeypatch):
     import json
     from contextlib import asynccontextmanager
@@ -57,6 +62,10 @@ def test_year_benchmark_rejects_a_file_with_only_the_first_and_last_sessions(tmp
         asyncio.run(market_read("test", "2025-01-02", "2026-01-02", "2025-01-02"))
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="scripts.perf_proc reads kernel32 for process facts, which macOS does not have",
+)
 def test_benchmark_limits_expected_dates_to_listing_lifetime():
     from datetime import date
 

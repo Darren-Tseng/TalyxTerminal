@@ -14,7 +14,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from host.desktop import app as desktop_app
+if sys.platform != "win32":
+    pytest.skip(
+        "host.desktop imports Win32 APIs (ctypes.windll, winreg); the macOS shell lands in phase 3",
+        allow_module_level=True,
+    )
+
+from host.desktop import app as desktop_app  # noqa: E402
 from host.desktop import install as desktop_install
 from host.updates import Updates, current_version, release
 
