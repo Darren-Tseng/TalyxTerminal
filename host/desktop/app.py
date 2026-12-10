@@ -300,7 +300,9 @@ class Desktop:
         self.backend_port = backend_port
         self.data_root = Path(data_root) if data_root else default_data_dir()
         self.profile = Path(profile) if profile else self.data_root / "desktop"
-        self.start_in_tray, self.attach = start_in_tray, attach
+        # The tray is Windows-only until phase 3b: starting hidden without it would strand the window.
+        self.start_in_tray = start_in_tray and sys.platform == "win32"
+        self.attach = attach
         self.activation = None
         self.windows = []
         self.lock = threading.RLock()
