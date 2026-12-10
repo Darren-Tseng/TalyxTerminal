@@ -1,7 +1,7 @@
 # macOS 移植計畫
 
-> 狀態：階段 0 與階段 1 已在 macOS 驗證通過（2026-12-09）；Chart 的 PyneCore 引擎與警示音已在 Apple Silicon 落地（`feat/macos-chart`）；桌面殼與其餘原生引擎尚未移植
-> 分支：`feat/macos-chart`（Chart 支援）← `feat/macos-port`（基底為 upstream `v0.3.3`（`ce81b0d`）＋本地 commit：macOS 計畫、docsq、階段 0/1 環境與驗證）
+> 狀態：階段 0、1、2 已在 macOS 驗證通過（2026-12-10）；Chart 的 PyneCore 引擎與警示音已在 Apple Silicon 落地（階段 5-1）；桌面殼（階段 3）與其餘原生引擎尚未移植
+> 分支：`feat/macos-integration` ＝ `feat/macos-chart`（階段 5-1）＋`feat/macos-sdk`（階段 2）＋`fix/macos-pine-soft-kill`（Pine worker 軟停止）；三條都基於 `feat/macos-port`（基底為 upstream `v0.3.3`（`ce81b0d`）＋本地 commit：macOS 計畫、docsq、階段 0/1 環境與驗證）
 > 目標：讓 TalyxTerminal 在 macOS（Apple Silicon）上以同等功能執行，並能打包成可安裝的 `.app` / DMG。
 
 TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出移植風險，並把工作切成可獨立驗收的階段。每個階段都能單獨合併，不必等整個移植完成。
@@ -157,7 +157,7 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 | Windows-only 路徑 | 5 | `ctypes.WinDLL`（2）、`winreg`（desktop settings）、`ntpath._getfinalpathname`、AUMID；`test_desktop_lifecycle.py` 整個 collection error | 階段 2/3 gating 或 macOS 分支 |
 | 開發工具不在 PATH | 2 | `test_proxy_transports` 直接呼叫 `uv`；本機 uv 在工作區 `.tools/bin` | 測試前 `PATH="$PWD/.tools/bin:$PATH"`，或在 macOS 章節說明 |
 | Quant／Qlib 未安裝 | 2+ | `test_every_qlib_operator_is_offered`、factor run 失敗（Qlib 只有 win_amd64 wheel） | 階段 5 |
-| 其他待查（可能平台相關） | ~7 | job object／process tree（test_foundation、test_workspaces）、market 日期（test_market_read_benchmark）、updates 安裝 helper、notifications aumid、agent 資料夾競態 | 逐一 triage，多數預期屬階段 2/4 |
+| 其他待查（可能平台相關） | ~7 | job object／process tree（test_foundation、test_workspaces）、market 日期（test_market_read_benchmark）、updates 安裝 helper、notifications aumid、agent 資料夾競態 | **已 triage**：job object 由階段 2 改成平台中立；其餘是 Windows-only 路徑，暫以 `skipif` gate，見階段 2 驗收的清單 |
 
 > 這階段決定「核心邏輯是否真的跨平台」，風險最低、資訊量最大，建議先做。
 
@@ -172,7 +172,9 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 - [x] `network_changes.py`：macOS 用 `ctypes` 的 `getifaddrs(3)` 每 3 秒取介面／位址／連結層簽章，變化時遞增 `epoch`；`observation = "macos_network_poll"`。Windows iphlpapi 路徑未動
 - [x] `tests/unit/platform/test_foundation.py`：把 Windows Job Object 嵌套語意的測試明確 gate／改成平台中立（POSIX `spawn()` 一律開新 session）
 
-**驗收（部分）：** SDK 相關測試全綠——`test_sdk_posix_files` 7、`test_sdk_jobs_posix` 5、`test_sdk_recycle_macos` 6、`test_sdk_network_macos` 37（+1 skipped）；受影響的既有測試（`network_changes`、`proxy_routes`、`proxy_policy`、`sdk_uv`、`rest_queue`、`workspace_folders`、`project_removal`、`foundation`）全部通過。完整 `pytest tests/unit` 尚未重跑：Chart 套件需要 macOS POSIX semaphore，而本機在先前中斷／重複的測試後只剩 17 個可用，需重開機或提高 `kern.posix.sem.max` 才能跑完整輪。
+**驗收（2026-12-10，`feat/macos-integration`）：** 完整 `pytest tests/unit` 在 macOS 全綠——收集 2,738 個測試、2,673 passed、65 skipped、0 failed（含 Chart 223 個與階段 2 新增的 60 個 SDK 測試）；`scripts/check_semaphores.py` 在跑前跑後都是 9,892 個可用名字（沒有洩漏）；`uv lock --check` 通過。先前只跑到 SDK 子集，是因為 semaphore 被舊版 `killpg(SIGKILL)` 收尾耗盡，重開機後才能跑完整輪。
+
+**已明確 gate 的 Windows-only 測試（共 7 處）：** `test_agent_runtime`（`ntpath._getfinalpathname`）、`test_market_read_benchmark` ×2（`scripts.perf_proc` 讀 kernel32）、`test_notifications_toast`（AUMID／`winreg`）、`test_updates`（PowerShell 安裝 helper）、`test_quant_factor_formula`（Qlib operator）、`test_quant_factor_names`（POSIX 路徑遮蔽）、`tests/unit/platform/test_desktop_lifecycle.py`（整個模組 import `host.desktop`）。前四項由階段 3／4 的桌面與系統整合處理，後兩項屬階段 5。
 
 **已知限制（POSIX 與 Windows Job Object 的語意差）：** POSIX 的 `spawn()` 一律開新 session（否則 `killpg` 會殺到模組自己），所以外層 Job 的 terminate 不會連帶結束模組再 spawn 的子樹；正常停止走 `Activity.stop()` 會逐一 terminate 已追蹤的 Job，但 Host 強制重啟模組時，模組自己 spawn 的 session 可能留在執行中。這是後續（階段 3 桌面殼／supervisor）要處理的項目。
 
@@ -185,6 +187,12 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 - [ ] `dpi.py`：確認早退行為
 - [ ] `login.py`、`settings.py`：LaunchAgent 開機啟動、電源 assertion
 - [ ] `install.py`：新更新流程的 helper
+
+**切片建議（本階段約 2,000 行、7 個檔案）：**
+
+- **3a 依賴與可載入**：`pyproject.toml` 把 `pywebview`、`pystray` 的 marker 從 `win32` 改成 `win32 or darwin`（macOS 會帶進 pyobjc 的 Cocoa/WebKit 框架），`uv lock`／`uv sync`；`host/desktop/__main__.py` 平台分支；讓 `import host.desktop` 在 macOS 不再炸（`frame.py` 模組層 `ctypes.windll`、`settings.py` 的 `winreg`），先開出一個載入 Web UI 的空白視窗。
+- **3b 視窗行為**：`app.py` 用 `gui="cocoa"`、移除 AUMID／`CreateMutexW`／uxtheme／`os.startfile`；Cocoa 版自繪標題列與 traffic lights（pywebview frameless ＋ pyobjc 調整 `NSWindow`）；托盤（pystray 的 macOS backend）；`instance.py` 改用檔案鎖 ＋ `NSDistributedNotificationCenter` 喚醒既有實例；`capture.py` 用 WKWebView `takeSnapshot`（`rects_close`／`crop_box` 可重用）。
+- **3c 系統整合**：`settings.py` 的 winreg → JSON／plist、`login.py` 的 Run key → LaunchAgent、`PowerRequest` → `IOPMAssertion`／`caffeinate`；`install.py` 的更新 helper 可延到階段 6 與打包一起做。
 
 **驗收：** `python -m host.desktop` 能開出視窗、關閉乾淨、第二次啟動會喚醒既有實例。
 
@@ -250,7 +258,7 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 | Node / npm | 23.10.0 / 11.19.0（官方測 LTS 24） |
 | Homebrew | 已安裝（7.0.19） |
 | uv | **已安裝**：工作區本地 `.tools/bin/uv` 0.13.13（aarch64），不進系統 PATH |
-| `.venv` | 已建立（uv sync，Python 3.13.2，209 packages resolved；`pynesys-pynecore` 在 macOS 暫不安裝） |
+| `.venv` | 已建立（uv sync，Python 3.13.2，210 packages resolved；含 macOS arm64 的客製 `pynesys-pynecore` wheel） |
 | `web/node_modules` | 已安裝（`npm ci`，Node 23.10.0） |
 | ripgrep | 已安裝（`rg` 14.1.1，`/opt/homebrew/bin/rg`；舊版記載為未安裝） |
 | PyPI | 預設線路 5–90 KB/s（很慢，13 秒只抓到 <1 MB）；**阿里雲 mirror 約 300 KB/s 可用**，`UV_DEFAULT_INDEX=https://mirrors.aliyun.com/pypi/simple/` |
@@ -260,14 +268,14 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 
 ## 6. 建議的第一步
 
-階段 0 + 階段 1 已完成：`pyproject.toml` 的 darwin environment、mirror 安裝 uv、`.venv`、後端與前端在瀏覽器都跑起來了——「核心是否真的跨平台」的答案目前是**大部分是**：Host、五個官方模組、前端 UI 都在 macOS 正常運作，卡住的集中在原生引擎（Qlib／Nautilus）與 Windows-only 桌面殼。
+階段 0、1、2 已在 macOS 驗證通過：darwin environment、`.venv`、後端與前端在瀏覽器中可跑，SDK 的檔案／程序／回收筒／網路路徑都有 macOS 實作與測試，Chart 的 PyneCore 引擎與警示音也能用——「核心是否真的跨平台」的答案目前是**大部分是**：Host、五個官方模組、前端 UI、Chart 都在 macOS 正常運作，卡住的集中在 Windows-only 桌面殼（階段 3）與原生引擎（Qlib／Nautilus）。
 
 下一步建議的順序：
 
-1. **Chart 的 macOS 支援（已完成，`feat/macos-chart`）**：上游 PyPI 6.10.7 的 `cp313-macosx_11_0_arm64` 套同一組客製 patch，產出 arm64 wheel 並接進 `uv.sources`；`tests/unit/chart` 由 81 個失敗轉為 223 passed，Chart 警示音同時補上 `afplay` driver。之後要更低延遲或裝置選擇再換 CoreAudio。
-2. **修測試環境的兩類噪音**：測試前把 `.tools/bin` 放進 PATH（`uv` 測試）；把 `tests/unit/platform/test_desktop_lifecycle.py` 與 desktop settings 測試在 macOS gate 掉（或等階段 3）。
-3. **實際開 workspace 走一遍** Market / Chart / Agent 的瀏覽器流程，確認不只是 Home 畫面。
-4. 之後才進階段 2（SDK 可攜性）；階段 3 的桌面殼重寫與階段 5 的 Qlib／Nautilus 重建是最大工程量。
+1. **整合驗收（`feat/macos-integration`）**：`feat/macos-chart`（階段 5-1）＋`feat/macos-sdk`（階段 2）＋`fix/macos-pine-soft-kill` 合併後，`pyproject.toml`／`uv.lock` 依平台選 PyneCore wheel，Chart 223 個測試與 SDK 測試在同一棵樹上一起綠，`uv sync` 之後的環境也可重現。
+2. **階段 3：桌面外殼**——`host/desktop` 目前連 import 都會失敗（pyproject markers、模組層 `ctypes.windll`、`winreg`）。要換成 pywebview 的 Cocoa 後端：Cocoa 視窗／自繪標題列、托盤、單一實例喚醒、`takeSnapshot` 截圖；這是階段 4（Keychain、原生通知）與階段 6（打包）的前提。
+3. **測試環境噪音**：測試前把 `.tools/bin` 放進 PATH（`uv` 測試）；把 `tests/unit/platform/test_desktop_lifecycle.py` 與 desktop settings 測試在 macOS gate 掉（階段 3 完成後再解）。
+4. 之後才是階段 4 與階段 5 剩下的 Qlib／Nautilus 重建（最大工程量）。
 
 ### 6.1 用檢索工具查這個專案
 
