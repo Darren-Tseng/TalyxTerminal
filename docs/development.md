@@ -57,7 +57,9 @@ Known gaps on macOS:
 
 - `pynesys-pynecore` (Chart's Pine engine) is a Windows-only wheel in `pyproject.toml` for now, so Pine indicators and the chart tests that need them fail until an arm64 wheel is built; see [design/macos-port.md](design/macos-port.md) phase 5.
 - The desktop shell (`host/desktop`) imports Win32 and `winreg`; `python -m host.desktop` does not start on macOS yet.
-- Windows-only features report unavailable instead of failing: Credential Manager falls back to memory, system proxy/PAC is empty, notifications use the in-app banner.
+- Windows-only features report unavailable instead of failing: Credential Manager falls back to memory and notifications use the in-app banner. macOS reads the system proxy from `scutil --proxy` (manual HTTP/HTTPS/SOCKS proxies plus the exception list); PAC/WPAD is not supported yet and fails with `network_pac_unsupported` instead of silently going direct. Route changes are polled every 3 s.
+- Deleting a workspace or a project moves its folder to `~/.Trash`. A folder on another volume is left in place and the failure is reported; TALYX never deletes it permanently.
+- Module subprocesses started with `talyx_sdk.jobs.spawn()` each start a new POSIX session, so a module job's `terminate()` does not end them the way a Windows Job Object does; normal activity stop paths end them explicitly.
 - Retrieval tools: `export DOCSQ_SRC=../docsq` before starting the Host to give the Agent `search_knowledge`/`outline_knowledge`/`read_knowledge` from a docsq checkout.
 
 ## Run
