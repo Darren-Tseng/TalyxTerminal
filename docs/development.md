@@ -32,7 +32,7 @@ Chart's PyneCore and Quant's Qlib wheels ship in the repository. To run Quant st
 
 ## macOS (port in progress)
 
-The backend and the browser UI run on Apple Silicon today; the desktop shell, the native engines and the Windows-only integrations are not ported yet. Work is tracked in [design/macos-port.md](design/macos-port.md).
+The backend, the browser UI and the desktop shell run on Apple Silicon today; the native engines (Qlib, Nautilus) and the Windows-only system integrations (Credential Manager, toast notifications, the update installer) are not ported yet. Work is tracked in [design/macos-port.md](design/macos-port.md).
 
 Requirements: macOS on Apple Silicon, Xcode Command Line Tools, Homebrew, [uv](https://docs.astral.sh/uv/), Node.js LTS. On a slow network, point uv at a mirror first (here 5-90 KB/s against PyPI vs ~300 KB/s through the mirror):
 
@@ -56,7 +56,7 @@ The Host checks the browser's Origin against its UI URL (5173 by default in a so
 Known gaps on macOS:
 
 - Chart is supported on Apple Silicon: `pyproject.toml` selects the Talyx-patched `pynesys-pynecore` wheel per platform (Windows, macOS arm64), so Pine indicators work and `tests/unit/chart` passes. Intel Macs have no wheel yet. Alert sounds play through the system `afplay`; see [design/macos-port.md](design/macos-port.md) phase 5.
-- The desktop shell starts on macOS (`python -m host.desktop` opens a native Cocoa window with WKWebView), but only the essential paths are ported: no tray icon, no custom title bar, and `layoutScale` is stored without being applied yet (phase 3b). Its Windows lifecycle test is skipped and the Windows-only unit tests are gated with `pytest.mark.skipif`, so `pytest tests/unit` runs on macOS; see [design/macos-port.md](design/macos-port.md) phases 2 and 3.
+- The desktop shell runs on macOS: `python -m host.desktop` opens a native Cocoa window (WKWebView) with TALYX's menu bar item, keeps its native macOS title bar and traffic lights (the app's top bar no longer draws its own window buttons), applies `layoutScale` as the web view's page zoom, captures panels with WKWebView snapshots, and writes a launchd LaunchAgent when "Start TALYX when you sign in" is turned on (removed when turned off). Closing the window hides it; the menu bar item, a second launch or the Dock icon brings it back. Quit from the menu bar item, Cmd+Q or the Dock stops the backend cleanly. `Ctrl+C` in the terminal does not end a Cocoa app (the AppKit run loop owns the main thread), so use those instead. Still Windows-only: the update installer, native notifications and the Credential Manager (keys stay in memory). The Windows lifecycle test is skipped and the Windows-only unit tests are gated with `pytest.mark.skipif`, so `pytest tests/unit` runs on macOS; see [design/macos-port.md](design/macos-port.md) phases 2, 3 and 4.
 - Windows-only features report unavailable instead of failing: Credential Manager falls back to memory and notifications use the in-app banner. macOS reads the system proxy from `scutil --proxy` (manual HTTP/HTTPS/SOCKS proxies plus the exception list); PAC/WPAD is not supported yet and fails with `network_pac_unsupported` instead of silently going direct. Route changes are polled every 3 s.
 - Deleting a workspace or a project moves its folder to `~/.Trash`. A folder on another volume is left in place and the failure is reported; TALYX never deletes it permanently.
 - Chart's Pine workers are stopped with SIGTERM first (`Job.stop`), so CPython's multiprocessing resource tracker can unlink the named POSIX semaphores the `request.security` children register. A hard kill, a kernel panic or a power loss can still leave names behind; once the system-wide limit (`kern.posix.sem.max`, 10,000) is exhausted, chart runs fail with `OSError: [Errno 28] No space left on device`. `python scripts/check_semaphores.py` reports how many names are free, a reboot clears leaked ones, and `sudo sysctl -w kern.posix.sem.max=50000` buys headroom until then.
@@ -72,6 +72,14 @@ The desktop app starts the backend, the frontend and the window, with a tray ico
 ```
 
 Add `--start-in-tray` to start with the window hidden.
+
+On macOS the desktop app starts the same way; TALYX's tray is the menu bar item:
+
+```bash
+.venv/bin/python -B -X utf8 -m host.desktop
+```
+
+Add `--start-in-tray` to start with the window hidden. Quit from the menu bar item, Cmd+Q or the Dock; `Ctrl+C` does not end a Cocoa app. There is no custom frame on macOS (the native title bar, traffic lights and edge resizing are kept), and the window is hidden rather than closed when its close button is pressed.
 
 For frontend work, run the backend and the Vite dev server separately and open `http://127.0.0.1:5173`:
 
@@ -92,6 +100,8 @@ In development, module frontends under `modules/` are compiled by the dev server
 | API keys | Windows Credential Manager | Windows Credential Manager |
 
 Inside your files folder: user indicators in `module-files/chart/indicators/`, global Agent skills in `module-files/agent/skills/<name>/SKILL.md`, workspace folders in `workspaces/` (each with its own `skills/`), and third-party module code in `installed-modules/`. Module data stays in the data folder under `modules/<id>/` when the module is uninstalled.
+
+On macOS the same folders live under `data/store` (or `$TALYX_DATA_DIR`), the sign-in item is `~/Library/LaunchAgents/com.talyx.desktop.<hash>.plist` (deleted when the setting is turned off), and API keys are still kept in memory until phase 4's Keychain work.
 
 Set `TALYX_DATA_DIR` to use another folder for both data and your files. Keys with the same name are kept separate per data folder. Uninstalling the app keeps your data.
 

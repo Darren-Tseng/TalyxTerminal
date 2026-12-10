@@ -1,6 +1,6 @@
 # macOS 移植計畫
 
-> 狀態：階段 0、1、2 已在 macOS 驗證通過（2026-12-10）；Chart 的 PyneCore 引擎與警示音已在 Apple Silicon 落地（階段 5-1）；桌面殼階段 3a（Cocoa 視窗、單一實例、喚醒）可用，3b/3c 與其餘原生引擎尚未移植
+> 狀態：階段 0、1、2 已在 macOS 驗證通過（2026-12-10）；Chart 的 PyneCore 引擎與警示音已在 Apple Silicon 落地（階段 5-1）；桌面殼階段 3a／3b／3c 完成（Cocoa 視窗、托盤、原生標題列、page zoom、截圖、LaunchAgent、單一實例喚醒），其餘原生引擎（Qlib／Nautilus）與打包仍未移植
 > 分支：`feat/macos-integration` ＝ `feat/macos-chart`（階段 5-1）＋`feat/macos-sdk`（階段 2）＋`fix/macos-pine-soft-kill`（Pine worker 軟停止）；三條都基於 `feat/macos-port`（基底為 upstream `v0.3.3`（`ce81b0d`）＋本地 commit：macOS 計畫、docsq、階段 0/1 環境與驗證）
 > 目標：讓 TalyxTerminal 在 macOS（Apple Silicon）上以同等功能執行，並能打包成可安裝的 `.app` / DMG。
 
@@ -178,28 +178,36 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 
 **已知限制（POSIX 與 Windows Job Object 的語意差）：** POSIX 的 `spawn()` 一律開新 session（否則 `killpg` 會殺到模組自己），所以外層 Job 的 terminate 不會連帶結束模組再 spawn 的子樹；正常停止走 `Activity.stop()` 會逐一 terminate 已追蹤的 Job，但 Host 強制重啟模組時，模組自己 spawn 的 session 可能留在執行中。這是後續（階段 3 桌面殼／supervisor）要處理的項目。
 
-### 階段 3：桌面外殼（3a 完成，2026-12-10）
+### 階段 3：桌面外殼（3a／3b／3c 完成，2026-12-10）
 
 - [x] `instance.py`：POSIX 單一實例改成 advisory file lock（`<data>/desktop.lock`、`<data>/host/instance.lock`），喚醒改成 unix socket（`/tmp/talyx-desktop-<hash>.sock`）；`host/__main__.py` 在所有平台都寫 `instance.json`（desktop bridge 用它拿 `desktopToken`）
 - [x] `app.py`：macOS 走 `gui="cocoa"` 與 pywebview 的 Cocoa 事件（原生 `NSWindow`），跳過 AUMID／AppMutex／托盤／uxtheme；`os.startfile` → `open`；後端與 Vite 各自一個 process group（POSIX 以 `killpg` 收尾）
 - [x] `frame.py`：Win32 setup 收進平台分支，macOS 不建立自訂框（保留原生標題列）
 - [x] `dpi.py`：非 win32 早已早退
-- [ ] `frame.py`：Cocoa 自繪標題列、traffic lights、full-size content view、縮放（3b）
-- [ ] `app.py`：托盤（pystray 的 macOS backend 要 AppKit 主執行緒，與 `webview.start()` 的 runloop 衝突，需另行安排）、`--start-in-tray`、`ZoomFactor` → WKWebView `pageZoom`、視窗隱藏時停渲染（3b）
-- [ ] `capture.py`：WKWebView `takeSnapshot`（3b）
-- [ ] `login.py`、`settings.py`：LaunchAgent 開機啟動、電源 assertion（keep-awake 目前用 `caffeinate` 子程序，3c 再決定是否換 `IOPMAssertion`）
+- [x] `cocoa.py`（新，3b）：AppKit 小工具層——`apply_titlebar`（標題文字隱藏、標題列背景透明，traffic lights 與拖曳／雙擊縮放／邊緣調整都留給 macOS）、`set_page_zoom`／`page_zoom`（WKWebView `pageZoom`）、`toggle_zoom`／`is_zoomed`（`NSWindow.zoom:`，標準視窗框不會蓋到選單列）、`install_app_delegate`（Cmd+Q／Dock Quit 走桌面自己的 exit preview、按 Dock 圖示叫回視窗）、`icon_png`／`nsimage`、`call_on_main`
+- [x] 標題列（3b）：**不自繪 Cocoa frame**。保留 macOS 原生標題列與 traffic lights，只隱藏標題文字並把標題列背景設為透明（`titlebarAppearsTransparent`），讓視窗背景色與 App 頂欄連成一片；Windows 的 `frame.py` 在 macOS 不建立（給 stub）。自繪會失去雙擊縮放、邊緣調整、全螢幕與輔助使用行為，不值得為外觀重做；前端在 `platform === "darwin"` 時也不再畫自己的 minimize／maximize／close，也不從頂欄拖曳或調整視窗
+- [x] 托盤（3b）：`host/desktop/tray.py` 用 pyobjc `NSStatusItem` 直接做「Open TALYX／Quit」，在 `webview.start()` 之前於 AppKit 主執行緒建立（pystray 的 macOS backend 需要同一個主執行緒，與 pywebview runloop 組合反而脆弱，所以不用）。托盤建不起來時視窗不以隱藏模式啟動，關窗即結束
+- [x] `--start-in-tray`（3b）：macOS 可用（視窗 `hidden` 建立；托盤 Open、第二次啟動或 Dock 圖示都會叫回）
+- [x] `layoutScale` → WKWebView `pageZoom`（3b）：載入後、設定變更與 bridge 重連時各自套用；前端既有的 `setZoom`（layoutScale 的桌面路徑）直接生效
+- [x] 最大化（3b）：`window_maximized` 讀 `NSWindow.isZoomed`，toggle 用 `zoom:`；不再用 pywebview 的 `maximize()`（它把視窗放到整個螢幕框，會蓋到選單列）
+- [x] 隱藏時停渲染（3b）：不需程式碼——實測 WKWebView 在視窗 `orderOut`（或被完全遮住）時把 `document.visibilityState` 轉為 `hidden`，頁面動畫／計時器依此暫停，視窗回來再轉 `visible`；Windows 要手動隱藏 WebView2 控制項才拿到的行為，macOS 由系統自己給
+- [x] `capture.py`（3b）：WKWebView `takeSnapshotWithConfiguration`（AppKit 主執行緒、`AppHelper.callAfter`）→ `NSBitmapImageRep` 記憶體轉 PNG，沿用同一段 panel rect JS 與 `crop_box`；Windows 的 WebView2 路徑保持不變。隱藏視窗快照會回最後一張畫面（不懸掛），整張空白則明確報錯
+- [x] `settings.py`／`desktop_effects.py`（3c）：`launchOnLogin` 在 macOS 寫 `~/Library/LaunchAgents/com.talyx.desktop.<identity>.plist`（`RunAtLoad`、`--start-in-tray`、`TALYX_DATA_DIR`、WorkingDirectory、日誌路徑；原子寫入、關閉時刪除）。不在啟用時呼叫 `launchctl bootstrap`，避免立刻多開一個實例（等同 Windows Run key 下次登入才生效）；`caffeinate` 參數收斂為 `-i`（只防系統閒置睡眠，對齊 Windows `SYSTEM_REQUIRED` 不防螢幕睡眠）
+- [x] Dock 圖示（3b）：`.ico` 用 PIL 轉 PNG 給 Dock 與選單列（`NSImage` 讀不了 ICO）
 - [ ] `install.py`：新更新流程的 helper（與階段 6 一起）
 
 **3a 驗收（2026-12-10 實測）：** `python -m host.desktop` 在 macOS 開出視窗，Host（:8000）與 Vite（:5173）都起來，WKWebView 載入 UI 後前端已呼叫桌面 JS API（`window_maximized`／`listen_exit`），log 沒有 traceback；`tests/unit/test_desktop_posix.py` 8 個測試通過（host／desktop 單一實例、第二次啟動喚醒、喚醒 socket 清理、`caffeinate` keep-awake、Frame stub、套件在非 win32 可 import）。`pyproject.toml` 的 `pywebview`／`pystray` 改為 `win32 or darwin`，`uv.lock` 帶進 pyobjc 13.1（Cocoa／WebKit／Quartz／Security／UniformTypeIdentifiers）。
 
-**驗收：** `python -m host.desktop` 能開出視窗（3a 已達成）與關閉乾淨、第二次啟動會喚醒既有實例（喚醒路徑有單元測試，端到端待 3b 的托盤與關閉流程一起驗）。
+**3b／3c 驗收（2026-12-10 實測，`feat/macos-integration`）：** `python -m host.desktop` 開窗時同時建立選單列項目（log「The menu bar item is ready」）、套用原生透明標題列與 WKWebView page zoom（log「Page zoom applied: 1.0」）；把 `layoutScale` 寫成 125 後前端呼叫 `set_zoom`，log 出現「Page zoom set: 1.25」，UI 實際放大。`--start-in-tray` 啟動時 Quartz 視窗列表顯示主視窗 `IsOnscreen = None`（隱藏），第二次啟動 0 秒內以 unix socket 喚醒且視窗變為 onscreen。以程式觸發 `confirmed_exit()`（等同托盤按 Quit 後確認）時 5 秒內結束，Host／Vite／Python 全部收掉、沒有殘留程序；`scripts/check_semaphores.py` 在整段測試前後都是 9,892 個可用名字。WKWebView 截圖另行以真實視窗驗證：200×120 CSS px 的面板截成 400×240（Retina）PNG，邊界、漸層與文字都正確，面板外的內容沒有被截進來。單元測試：`tests/unit/test_desktop_posix.py` 13、`test_desktop_launchagent.py` 10、`test_desktop_capture_posix.py` 26，全部通過；`ruff` 乾淨；完整 `pytest tests/unit` 2,787 collected／2,722 passed／65 skipped／0 failed。
+
+**已知限制（3b／3c）：** 從終端機 `Ctrl+C` 不會讓 Cocoa app 結束（主執行緒被 AppKit runloop 佔住，SIGINT 只會被忽略；強制 SIGTERM 會直接結束行程、留下 Vite 子程序）。正式關閉請用托盤 Quit、Cmd+Q 或視窗的關閉鈕（關窗是隱藏，托盤／Dock 圖示可叫回），這條路徑已驗證乾淨。Dock 圖示與選單列項目在未打包時顯示為 Python 的預設名稱，`Info.plist`／`.app` bundle 屬階段 6。自繪標題列沒有做（理由見上）；`frame.py` 的 Cocoa 分支維持 stub。`install.py` 仍是 Windows PowerShell helper，等階段 6 的 macOS 更新流程。
 
 ### 階段 4：系統整合
 
 - [ ] `host/secrets.py`：Keychain（含讀寫刪除與測試）
 - [ ] `host/notifications/`：原生通知（toast.py/aumid.py 的 macOS 版）
 - [ ] 代理設定讀寫
-- [ ] 開機啟動（`desktop_effects.py` 串接）
+- [x] 開機啟動（3c 完成：LaunchAgent，`desktop_effects.py` 已串接）
 
 **驗收：** API key 重啟後仍存在；通知能送達（或明確回報不可用並走 in-app banner）。
 
@@ -271,7 +279,7 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 下一步建議的順序：
 
 1. **整合驗收（`feat/macos-integration`）**：`feat/macos-chart`（階段 5-1）＋`feat/macos-sdk`（階段 2）＋`fix/macos-pine-soft-kill` 合併後，`pyproject.toml`／`uv.lock` 依平台選 PyneCore wheel，Chart 223 個測試與 SDK 測試在同一棵樹上一起綠，`uv sync` 之後的環境也可重現。
-2. **階段 3：桌面外殼**——`host/desktop` 目前連 import 都會失敗（pyproject markers、模組層 `ctypes.windll`、`winreg`）。要換成 pywebview 的 Cocoa 後端：Cocoa 視窗／自繪標題列、托盤、單一實例喚醒、`takeSnapshot` 截圖；這是階段 4（Keychain、原生通知）與階段 6（打包）的前提。
+2. **階段 3：桌面外殼（已完成）**——原本 `host/desktop` 連 import 都會失敗（pyproject markers、模組層 `ctypes.windll`、`winreg`）。已換成 pywebview 的 Cocoa 後端：Cocoa 視窗與原生標題列（traffic lights，不自繪）、選單列托盤、單一實例喚醒、`takeSnapshot` 截圖、LaunchAgent 開機啟動；這是階段 4（Keychain、原生通知）與階段 6（打包）的前提。
 3. **測試環境噪音**：測試前把 `.tools/bin` 放進 PATH（`uv` 測試）；把 `tests/unit/platform/test_desktop_lifecycle.py` 與 desktop settings 測試在 macOS gate 掉（階段 3 完成後再解）。
 4. 之後才是階段 4 與階段 5 剩下的 Qlib／Nautilus 重建（最大工程量）。
 
