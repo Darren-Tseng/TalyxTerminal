@@ -676,7 +676,7 @@ def test_the_pool_spreads_instances_and_a_crashed_process_restarts_alone(tmp_pat
         assert {one.worker, two.worker} == {((), 0), ((), 1)}  # the least loaded process each time
         await first.wait(1)
         await second.wait(1)
-        engine.workers[one.worker].process.kill()
+        await engine.workers[one.worker].process.kill()
         await first.wait(3)  # the error, then the replace from the new process
         assert [item["op"] for item in first.items] == ["replace", "error", "replace"]
         assert first.items[1]["code"] == "worker_restarted"
@@ -684,7 +684,7 @@ def test_the_pool_spreads_instances_and_a_crashed_process_restarts_alone(tmp_pat
         engine.bar("b", rows[200], True)
         await second.wait(2)
         assert [item["op"] for item in second.items] == ["replace", "append"]  # untouched
-        engine.restart_pool()  # the health item's restart: every process anew
+        await engine.restart_pool()  # the health item's restart: every process anew
         await first.wait(5)
         await second.wait(4)
         assert [item["op"] for item in second.items][-2:] == ["error", "replace"]

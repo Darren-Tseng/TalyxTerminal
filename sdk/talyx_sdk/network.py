@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import re
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -47,6 +48,15 @@ class NetworkRouteChanged(Exception):
 
 
 def _windows_proxy_settings() -> dict[str, Any]:
+    """Return this platform's system proxy settings.
+
+    The historical Windows name is kept deliberately: this function is the single
+    system-settings hook used by route resolution, proxy_fingerprint() and the test
+    suite.  Windows reads Internet Settings; macOS reads `scutil --proxy` into the
+    same dictionary shape; other platforms report no system settings.
+    """
+    if sys.platform == "darwin":
+        return _macos_proxy_settings()
     if sys.platform != "win32":
         return {}
     import winreg
@@ -87,6 +97,138 @@ def _windows_proxy_settings() -> dict[str, Any]:
 
 class UnsupportedProxyScript(NetworkConfigurationError):
     code = "network_pac_unsupported"
+
+
+_SCUTIL_PROXY_COMMAND = ("/usr/sbin/scutil", "--proxy")
+# Keep this short: a hung scutil must fail closed instead of stalling route resolution.
+_SCUTIL_TIMEOUT_SECONDS = 2.0
+# Route fingerprints are polled every 0.5 s per active transport and every HTTP
+# request resolves its route, which would otherwise fork scutil each time.  The
+# cache is brief so a changed system proxy is still observed within a second.
+_SCUTIL_CACHE_SECONDS = 1.0
+_scutil_cache_lock = threading.Lock()
+_scutil_cache: tuple[float, dict[str, Any]] | None = None
+
+# scutil prints one "<key> : <value>" line per setting; -enable keys use 1/0.
+_SCUTIL_MANUAL_ENTRIES = (
+    ("http", "HTTPEnable", "HTTPProxy", "HTTPPort"),
+    ("https", "HTTPSEnable", "HTTPSProxy", "HTTPSPort"),
+    ("socks", "SOCKSEnable", "SOCKSProxy", "SOCKSPort"),
+)
+
+
+def _scutil_enabled(value: str | None) -> bool:
+    return (value or "").strip().lower() in {"1", "true", "yes"}
+
+
+def _scutil_scalar(text: str, key: str) -> str | None:
+    match = re.search(rf"(?m)^[ \t]*{re.escape(key)}[ \t]*:[ \t]*(.*?)[ \t]*$", text)
+    return match.group(1).strip() if match is not None else None
+
+
+def _scutil_port(value: str | None) -> int | None:
+    try:
+        port = int((value or "").strip())
+    except ValueError:
+        return None
+    return port if 1 <= port <= 65535 else None
+
+
+def _scutil_exceptions(text: str) -> list[str]:
+    entries: list[str] = []
+    in_array = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not in_array:
+            if stripped.startswith("ExceptionsList") and "<array>" in stripped:
+                in_array = True
+            continue
+        if stripped == "}":
+            break
+        match = re.match(r"^\d+\s*:\s*(.*)$", stripped)
+        if match is not None:
+            value = match.group(1).strip()
+            if value:
+                entries.append(value)
+    return entries
+
+
+def _parse_scutil_proxy(text: str) -> dict[str, Any]:
+    """Map scutil --proxy output to the dictionary shape of _windows_proxy_settings().
+
+    Pure and platform-independent so it can be tested on any host.  Malformed output
+    raises rather than reporting "no proxy": a route must never silently go direct.
+    """
+    if not isinstance(text, str) or re.search(r"(?m)^[ \t]*<dictionary>[ \t]*\{", text) is None:
+        raise NetworkConfigurationError("Cannot read system proxy settings")
+    if text.count("{") != text.count("}"):
+        raise NetworkConfigurationError("Cannot read system proxy settings")
+    settings: dict[str, Any] = {}
+    entries: list[str] = []
+    for protocol, enable_key, host_key, port_key in _SCUTIL_MANUAL_ENTRIES:
+        if not _scutil_enabled(_scutil_scalar(text, enable_key)):
+            continue
+        host = _scutil_scalar(text, host_key) or ""
+        port = _scutil_port(_scutil_scalar(text, port_key))
+        if (
+            not host
+            or port is None
+            or any(character.isspace() for character in host)
+            or "://" in host
+        ):
+            raise NetworkConfigurationError("Cannot read system proxy settings")
+        # scutil may report an unbracketed IPv6 proxy host; ProxyServer needs it bracketed.
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        entries.append(f"{protocol}={host}:{port}")
+    if entries:
+        settings["ProxyEnable"] = True
+        settings["ProxyServer"] = ";".join(entries)
+    pac_enabled = _scutil_enabled(_scutil_scalar(text, "ProxyAutoConfigEnable"))
+    pac_url = _scutil_scalar(text, "ProxyAutoConfigURLString") or ""
+    if pac_enabled:
+        if not pac_url:
+            raise NetworkConfigurationError("Cannot read system proxy settings")
+        settings["AutoConfigURL"] = pac_url
+    if _scutil_enabled(_scutil_scalar(text, "ProxyAutoDiscoveryEnable")):
+        settings["AutoDetect"] = True
+    exceptions = _scutil_exceptions(text)
+    if exceptions:
+        settings["ProxyOverride"] = ";".join(exceptions)
+    return settings
+
+
+def _read_scutil_proxy() -> dict[str, Any]:
+    """Run scutil --proxy once and parse it.  Never reports "direct" on failure."""
+    try:
+        completed = subprocess.run(
+            list(_SCUTIL_PROXY_COMMAND),
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_SCUTIL_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise NetworkConfigurationError("Cannot read system proxy settings") from exc
+    if completed.returncode != 0:
+        raise NetworkConfigurationError("Cannot read system proxy settings")
+    return _parse_scutil_proxy(completed.stdout)
+
+
+def _macos_proxy_settings() -> dict[str, Any]:
+    """macOS system proxy settings in the Windows dictionary shape; {} elsewhere."""
+    global _scutil_cache
+    if sys.platform != "darwin":
+        return {}
+    now = time.monotonic()
+    with _scutil_cache_lock:
+        cached = _scutil_cache
+        if cached is not None and now - cached[0] < _SCUTIL_CACHE_SECONDS:
+            return dict(cached[1])
+    settings = _read_scutil_proxy()
+    with _scutil_cache_lock:
+        _scutil_cache = (time.monotonic(), settings)
+    return dict(settings)
 
 
 @dataclass(frozen=True)
@@ -355,7 +497,7 @@ def _pac_route(pac_url, origin, generation):
 
 
 def _os_system_route(url: str) -> ProxyRoute:
-    """Resolve one destination using environment settings or Windows Internet Settings."""
+    """Resolve one destination using environment settings or the platform system proxy settings."""
     target = parse.urlsplit(url)
     target = target._replace(netloc=target.netloc.rsplit("@", 1)[-1].lower())
     scheme = {"ws": "http", "wss": "https"}.get(target.scheme, target.scheme)
@@ -365,8 +507,14 @@ def _os_system_route(url: str) -> ProxyRoute:
         proxy = _proxy_url(raw) if raw else None
         return ProxyRoute(None if _environment_bypass(target, proxies) else proxy)
 
+    # Environment settings (above) win, exactly as on Windows.  Otherwise the
+    # platform reader decides: Windows Internet Settings via winreg, macOS via
+    # scutil --proxy; other platforms report no system proxy.
     settings = _windows_proxy_settings()
-    scripts = ([None] if settings.get("AutoDetect") else []) + ([settings["AutoConfigURL"]] if settings.get("AutoConfigURL") else [])
+    scripts = (
+        ([None] if settings.get("AutoDetect") else [])
+        + ([settings["AutoConfigURL"]] if settings.get("AutoConfigURL") else [])
+    )
     if scripts:
         origin = parse.urlunsplit((scheme, target.netloc, "/", "", ""))
         generation = (tuple(sorted(settings.items())), system_route_epoch(), int(time.monotonic() // 60))
@@ -376,6 +524,20 @@ def _os_system_route(url: str) -> ProxyRoute:
             except UnsupportedProxyScript:
                 network_changes.report_pac_failure(origin)
                 raise
+            except (ImportError, AttributeError) as exc:
+                if sys.platform == "win32":
+                    raise  # Windows keeps its previous import/API failure behaviour
+                # macOS has no PAC/WPAD resolver yet: proxy_windows.resolve() is
+                # WinHTTP (ctypes.WINFUNCTYPE/CDLL("winhttp")), so importing it on
+                # macOS fails.  Fail closed with network_pac_unsupported rather than
+                # leaking the import error or silently going direct; an explicit
+                # proxy policy or a manual system proxy still works.  A CFNetwork
+                # (CFNetworkExecuteProxyAutoConfigurationURL) resolver is deferred
+                # to a later change; the Windows WinHTTP path above is unchanged.
+                network_changes.report_pac_failure(origin)
+                raise UnsupportedProxyScript(
+                    "Automatic proxy configuration (PAC/WPAD) is not supported on macOS yet"
+                ) from exc
             if resolved is not None:
                 return resolved
     if settings.get("ProxyEnable"):

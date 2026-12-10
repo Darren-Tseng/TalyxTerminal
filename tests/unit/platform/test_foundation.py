@@ -173,6 +173,10 @@ def _kill_pid(pid: int) -> None:
 
 
 @pytest.mark.slow
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Windows Job Object nesting: on POSIX every spawn() starts a new session, so a module Job cannot end it",
+)
 def test_spawn_detached_survives_parent_and_host_jobs_without_pipe_hang(tmp_path):
     """spawn_detached breaks out of breakaway-enabled outer Jobs, closes inherited FDs so stdout reads
     never hang, survives outer Job termination, while regular jobs.spawn() children die with their Job."""
@@ -788,7 +792,7 @@ def test_activity_stop_waits_for_job_ended_and_same_tick_task_cancel_no_leak():
 
     async def run():
         fake_job_obj = Job.__new__(Job)
-        fake_job_obj.process = SimpleNamespace(pid=0, returncode=0, poll=lambda: 0)
+        fake_job_obj.process = SimpleNamespace(pid=0, returncode=None, poll=lambda: None)
         fake_job_obj.handle = None
         fake_job_obj._still_ending = lambda: True  # type: ignore[method-assign]
         assert fake_job_obj.alive() is True

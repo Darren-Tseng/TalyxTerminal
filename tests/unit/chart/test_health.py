@@ -31,7 +31,7 @@ def test_a_failed_write_shows_until_the_next_one_succeeds_and_restart_starts_the
         recovered = await stream.until(lambda item: item["type"] == "health")
         assert recovered["alertStore"] == {"state": "ok", "reason": None}
 
-        app.engine.restart_pool()
+        await app.engine.restart_pool()
         assert (await stream.until(lambda item: item["type"] == "health"))["pine"]["state"] == "restarting"
         await stream.until(lambda item: item["type"] == "health" and item["pine"]["state"] == "ok", timeout=120)
         await app.close()

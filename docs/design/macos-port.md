@@ -46,7 +46,7 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 | `recycle.py` | 247 | Windows Shell `IFileOperation`（ole32/shell32，:160-223）。**非 Windows 直接拋 `OSError("... requires Windows")`（:160-161、:227-228）——macOS Trash 尚未實作**（舊版文件說「已有非 Windows 分支，需確認」是錯的） |
 | `proxy_windows.py` | 110 | 純 WinHTTP PAC resolver（`WinHttpOpen`/`WinHttpCreateProxyResolver`/`WinHttpGetProxyForUrlEx`…，:35-50）；僅 Windows；macOS 需自己的 PAC 解析或只支援直連 |
 
-**已有 POSIX 路徑、macOS 只需驗證**：`atomic.py`（`os.replace`）、`uv.py`／`rest_queue.py`（`os.kill(pid, 0)` fallback）、`process.py`（除事件迴圈設定外平台中立）、`jobs.py` 的「結束整棵樹」路徑（`killpg`）。**需要新寫**：`recycle.py`（macOS Trash）、`network.py`（系統代理）、`network_changes.py`（路由變更）、`proxy_windows.py`（PAC）；`jobs.py` 的 suspend/resume 只有 Win32。
+**POSIX 路徑，階段 2 已完成**：`atomic.py`（`os.replace`，並行讀者不會看到半份檔案）、`uv.py`／`rest_queue.py`（`os.kill(pid, 0)` fallback，含殭屍行程的已知限制）、`process.py`（事件迴圈設定本來就只在 win32 套用）、`jobs.py` 的「結束整棵樹」路徑（`start_new_session` ＋ `killpg`；POSIX 不需要 Windows 那種「先 suspended 建立再指派 Job」的窗口，因此沒有 suspend/resume API）。**階段 2 新寫**：`recycle.py` 的 macOS Trash（同磁碟 `os.rename`，跨磁碟寧可失敗也絕不永久刪除）、`network.py` 讀 `scutil --proxy` 的系統代理（手動代理＋例外清單）、`network_changes.py` 以 3 秒輪詢 `getifaddrs` 偵測路由變化。**仍待後續**：macOS 的 PAC/WPAD resolver（目前 fail closed，回 `network_pac_unsupported`）。
 
 ### 1.3 Host 系統整合
 
@@ -110,10 +110,11 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 3. **桌面殼在 macOS 連 import 都會失敗。** 三個獨立原因（pyproject markers、`frame.py` 模組層 `ctypes.windll`、`settings.py` import winreg）。任何測試若 import `host.desktop.app`（例如 `tests/unit/platform/test_desktop_lifecycle.py`）在 macOS 會直接 collection error，需先補 skip。
 4. **憑證儲存。** 非 Windows 是 `MemorySecrets`，API key 重啟就消失（`host/secrets.py:88-89`）；Keychain 是階段 4 的必要條件，否則 Agent／Market／通知憑證都要每次重填。
 5. **更新機制。** `host/updates.py`（412 行）與 `host/desktop/install.py`（103 行）整條流程是 Inno Setup + PowerShell helper + `install.json`；macOS 需重做下載／校驗／替換／重啟，並改 platform 宣告（`platform.updates.*`）。
-6. **網路語意。** 系統代理（winreg）、PAC（WinHTTP）、路由變更偵測（iphlpapi）三者在 macOS 都回空/不可用；不補的話「跟隨系統代理」會靜默變成直連。
+6. **網路語意（階段 2 已補一半）。** macOS 現在會讀 `scutil --proxy` 的系統代理與例外清單，路由變更改成 3 秒輪詢 `getifaddrs`；但 PAC/WPAD 仍沒有 macOS resolver（目前 fail closed，回 `network_pac_unsupported`），而且輪詢偵測不到「介面與位址不變、只有路由表／閘道改變」的變化。
 7. **原生 runtime 供應鏈。** Qlib 從 sdist 重建（MSVC-only 腳本）、Deep 學習 locks 全部 Windows、Quant 套件解析寫死 `--python-platform windows`；這些不影響「後端先跑起來」，但會卡住階段 5。
 8. **測試覆蓋。** `tests/platform/` 22 個 test 檔＋harness、98 個 test；其中 `test_desktop.py` 整個模組（7 個 test）已 win32-gated。另有 WinHTTP 6、Windows 回收筒 4、COM 1、named-event 1 個 test 已 gate，但 `test_desktop_lifecycle.py` 沒有 gate（見風險 3）。
 9. **環境頻寬。** 開發機 PyPI 實測每連線約 50–90 KB/s；`uv.lock` 有 208 個 package，全量 `uv sync` 可能數小時，需 mirror 或分批。
+10. **POSIX 程序樹語意（階段 2 帶出的新限制）。** POSIX 的 `jobs.spawn()` 一律開新 session，外層 Job 的 `terminate()` 不會像 Windows Job Object 那樣連帶結束模組再 spawn 的子樹；正常 Activity 停止會逐一 terminate 已追蹤的 Job，但 Host 強制重啟模組時，模組自己 spawn 的 session 可能留在執行中。另外 PyneCore 的 `request.security` context 會在 macOS 配置 POSIX semaphore（每個 context 數個 `multiprocessing` 的 Event/Lock/Condition；對 PyneCore 來說 semaphore 是必要的跨程序同步，除非重寫它的 security IPC，否則無法移除）。這些名字由 CPython 的 `multiprocessing.resource_tracker` 在整棵程序樹結束時 unlink；原本 Pine worker 用 `killpg(SIGKILL)` 收尾，會連 tracker 一起殺，名字就留到重開機，重複中斷的 Chart 測試會耗盡 `kern.posix.sem.max`（10,000）而出現 `Errno 28`。已改為 `Job.stop()`：先 SIGTERM（tracker 忽略 SIGTERM、看到 EOF 就 unlink），整組清空才結束，逾時才 SIGKILL；`scripts/check_semaphores.py` 可量測剩餘可用數。斷電、kernel panic 或外部硬 SIGKILL 仍可能漏。**驗證（2026-12-10，重開機後）**：`pytest tests/unit/chart -m 'not timing'` 連跑兩輪都是 223 passed，每輪前後 `check_semaphores.py` 同為 9,892 可用；先前未修好 group 輪詢 EPERM race 的幾輪所留下的名字仍在，需重開機才會消失。
 
 ---
 
@@ -160,17 +161,20 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 
 > 這階段決定「核心邏輯是否真的跨平台」，風險最低、資訊量最大，建議先做。
 
-### 階段 2：SDK 可攜性
+### 階段 2：SDK 可攜性（2026-12-10 完成，`feat/macos-sdk`）
 
-- [ ] `atomic.py`：確認 macOS 走 POSIX `os.replace` 分支，補測試
-- [ ] `jobs.py`：POSIX 分支已有 `start_new_session`/`killpg`；補 `SIGSTOP/SIGCONT`（suspend/resume）與邊界測試
-- [ ] `process.py`：移除 macOS 不需要的事件迴圈設定
-- [ ] `uv.py`、`rest_queue.py`：確認 `os.kill(pid, 0)` fallback 在 macOS 正確
-- [ ] `recycle.py`：**補 macOS Trash**（目前非 Windows 直接拋錯）
-- [ ] `network.py`、`network_changes.py`：SystemConfiguration / `scutil` / `SCDynamicStore`；PAC 另做 resolver
-- [ ] 每個項目補一個 macOS 單元測試
+- [x] `atomic.py`：macOS 走 POSIX `os.replace`；`write_atomic`／`read_*_shared` 補測試，並驗證並行讀者只會看到舊檔或新檔（`tests/unit/test_sdk_posix_files.py`）
+- [x] `jobs.py`：POSIX 以 `start_new_session` ＋ `killpg` 結束整棵樹；用真實子程序樹驗證父程序、孫程序、detached 程序與重複 terminate/close（`tests/unit/test_sdk_jobs_posix.py`）。**不補** `SIGSTOP/SIGCONT`：Windows 的 suspended 建立只是「指派進 Job 前不讓子程序逃逸」的窗口，POSIX 的 `start_new_session` 已保證同一件事，而且沒有任何呼叫端需要暫停一棵執行中的樹
+- [x] `process.py`：事件迴圈政策原本就只在 `sys.platform == "win32"` 時設定，macOS 不需改動
+- [x] `uv.py`、`rest_queue.py`：`os.kill(pid, 0)` fallback 驗證（本行程、已回收的 PID、EPERM 視為存活、非數字識別碼；殭屍在父程序回收前仍算存活，已寫成文件化測試）
+- [x] `recycle.py`：**macOS Trash**——同磁碟以 `os.rename` 移到 `~/.Trash`、Finder 式 `"name 2"` 命名、沿用身分驗證；跨磁碟（EXDEV）明確報錯且**絕不永久刪除**；Windows IFileOperation 路徑未動（`tests/unit/test_sdk_recycle_macos.py`）
+- [x] `network.py`：macOS 讀 `/usr/sbin/scutil --proxy`（HTTP/HTTPS/SOCKS、例外清單、PAC/WPAD 旗標），映射成與 Windows 相同的設定字典形狀；失敗一律 `NetworkConfigurationError`，不會靜默直連；PAC 在 macOS 明確回 `network_pac_unsupported`（`tests/unit/test_sdk_network_macos.py`）
+- [x] `network_changes.py`：macOS 用 `ctypes` 的 `getifaddrs(3)` 每 3 秒取介面／位址／連結層簽章，變化時遞增 `epoch`；`observation = "macos_network_poll"`。Windows iphlpapi 路徑未動
+- [x] `tests/unit/platform/test_foundation.py`：把 Windows Job Object 嵌套語意的測試明確 gate／改成平台中立（POSIX `spawn()` 一律開新 session）
 
-**驗收：** `pytest tests/unit` 在 macOS 全綠（或只剩已明確 gate 的平台限定測試）。
+**驗收（部分）：** SDK 相關測試全綠——`test_sdk_posix_files` 7、`test_sdk_jobs_posix` 5、`test_sdk_recycle_macos` 6、`test_sdk_network_macos` 37（+1 skipped）；受影響的既有測試（`network_changes`、`proxy_routes`、`proxy_policy`、`sdk_uv`、`rest_queue`、`workspace_folders`、`project_removal`、`foundation`）全部通過。完整 `pytest tests/unit` 尚未重跑：Chart 套件需要 macOS POSIX semaphore，而本機在先前中斷／重複的測試後只剩 17 個可用，需重開機或提高 `kern.posix.sem.max` 才能跑完整輪。
+
+**已知限制（POSIX 與 Windows Job Object 的語意差）：** POSIX 的 `spawn()` 一律開新 session（否則 `killpg` 會殺到模組自己），所以外層 Job 的 terminate 不會連帶結束模組再 spawn 的子樹；正常停止走 `Activity.stop()` 會逐一 terminate 已追蹤的 Job，但 Host 強制重啟模組時，模組自己 spawn 的 session 可能留在執行中。這是後續（階段 3 桌面殼／supervisor）要處理的項目。
 
 ### 階段 3：桌面外殼
 

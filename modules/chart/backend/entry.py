@@ -317,7 +317,7 @@ async def restart_indicators(input: m.RestartIndicatorsInput, call: Call) -> m.R
     status item's Restart)."""
     if app is None:
         raise ContractError("unavailable", t("Chart is starting"))
-    app.engine.restart_pool()
+    await app.engine.restart_pool()
     return {}
 
 

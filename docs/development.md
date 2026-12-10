@@ -57,7 +57,10 @@ Known gaps on macOS:
 
 - Chart is supported on Apple Silicon: `pyproject.toml` selects the Talyx-patched `pynesys-pynecore` wheel per platform (Windows, macOS arm64), so Pine indicators work and `tests/unit/chart` passes. Intel Macs have no wheel yet. Alert sounds play through the system `afplay`; see [design/macos-port.md](design/macos-port.md) phase 5.
 - The desktop shell (`host/desktop`) imports Win32 and `winreg`; `python -m host.desktop` does not start on macOS yet.
-- Windows-only features report unavailable instead of failing: Credential Manager falls back to memory, system proxy/PAC is empty, notifications use the in-app banner.
+- Windows-only features report unavailable instead of failing: Credential Manager falls back to memory and notifications use the in-app banner. macOS reads the system proxy from `scutil --proxy` (manual HTTP/HTTPS/SOCKS proxies plus the exception list); PAC/WPAD is not supported yet and fails with `network_pac_unsupported` instead of silently going direct. Route changes are polled every 3 s.
+- Deleting a workspace or a project moves its folder to `~/.Trash`. A folder on another volume is left in place and the failure is reported; TALYX never deletes it permanently.
+- Chart's Pine workers are stopped with SIGTERM first (`Job.stop`), so CPython's multiprocessing resource tracker can unlink the named POSIX semaphores the `request.security` children register. A hard kill or a kernel panic can still leave names behind; `python scripts/check_semaphores.py` reports how many are free, and a reboot clears them.
+- Module subprocesses started with `talyx_sdk.jobs.spawn()` each start a new POSIX session, so a module job's `terminate()` does not end them the way a Windows Job Object does; normal activity stop paths end them explicitly.
 - Retrieval tools: `export DOCSQ_SRC=../docsq` before starting the Host to give the Agent `search_knowledge`/`outline_knowledge`/`read_knowledge` from a docsq checkout.
 - Killing a chart test run can leave macOS's POSIX semaphores behind; a later run then fails with `OSError: [Errno 28] No space left on device` once the system-wide limit (10,000) is reached. Reboot to clear them, or raise the limit with `sudo sysctl -w kern.posix.sem.max=50000`.
 
