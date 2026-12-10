@@ -1,5 +1,5 @@
-"""Windows Shell recycling with an explicit veto for permanent deletion: folders the platform and modules move to the
-Recycle Bin (a deleted workspace's own folder, a project a module removes).
+"""Recycling instead of permanent deletion: folders the platform and modules remove go to the Windows Recycle Bin
+(IFileOperation with an explicit veto) or, on macOS, to the user's Trash with an atomic same-volume rename.
 
 IFileOperation flags:
 https://learn.microsoft.com/windows/win32/api/shobjidl_core/nf-shobjidl_core-ifileoperation-setoperationflags
@@ -8,7 +8,9 @@ The progress sink also rejects items Windows cannot recycle before deletion.
 from __future__ import annotations
 
 import ctypes
+import errno
 import os
+import sys
 import time
 from pathlib import Path
 from uuid import UUID
@@ -223,7 +225,59 @@ def _recycle_directory_once(
         ole.CoUninitialize()
 
 
+def _macos_trash_root() -> Path:
+    """The user's Trash on the boot volume. Separated so tests never touch the real Trash."""
+    return Path.home() / ".Trash"
+
+
+def _macos_trash_destination(path: Path, trash_root: Path) -> Path:
+    # Finder's collision naming: "name", then "name 2", "name 3", ... Lexists also
+    # covers a dangling symlink, which rename would otherwise replace.
+    destination = trash_root / path.name
+    suffix = 1
+    while os.path.lexists(destination):
+        suffix += 1
+        destination = trash_root / f"{path.name} {suffix}"
+    return destination
+
+
+def _recycle_directory_macos(
+    path: Path, *, expected_identity: tuple[int, int] | None = None,
+) -> None:
+    # Same checks as the Windows branch, in the same order: canonical path, then
+    # the registered identity, then the move. rename is atomic and never copies,
+    # so an interruption cannot leave a half-written copy of the folder.
+    if path.resolve(strict=True) != path:
+        raise OSError("The directory changed before it could be recycled.")
+    stat = path.stat()
+    current_identity = (stat.st_dev, stat.st_ino)
+    if expected_identity is not None and current_identity != expected_identity:
+        raise OSError("The directory was replaced before it could be recycled.")
+    trash_root = _macos_trash_root()
+    try:
+        trash_root.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise OSError(f"The Trash folder could not be created at {trash_root}.") from exc
+    destination = _macos_trash_destination(path, trash_root)
+    try:
+        os.rename(path, destination)
+    except OSError as exc:
+        # Never fall back to permanent deletion: a cross-volume move cannot be an
+        # atomic rename, and copying then deleting is not recycling.
+        if exc.errno == errno.EXDEV:
+            raise OSError(
+                f"Cannot move {path} to {trash_root}: the folder is on a different volume, "
+                "so it was left in place and not deleted."
+            ) from exc
+        raise
+    if path.exists():
+        raise OSError("Moving the folder to the Trash did not remove the source.")
+
+
 def recycle_directory(path: Path, *, expected_identity: tuple[int, int] | None = None) -> None:
+    if sys.platform == "darwin":
+        _recycle_directory_macos(path, expected_identity=expected_identity)
+        return
     if os.name != "nt":
         raise OSError("Moving folders to the Recycle Bin requires Windows.")
     if expected_identity is None:
