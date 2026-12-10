@@ -104,6 +104,8 @@ class WindowAPI:
         self._desktop.open_window(workspace_id)
 
     def _on_ui(self, work):
+        if sys.platform != "win32":
+            return None   # phase 3b: the Cocoa shell handles these through AppKit
         from System import Func, Object
 
         return self._state.window.native.Invoke(Func[Object](work))
@@ -119,6 +121,10 @@ class WindowAPI:
             raise ValueError("Zoom factor must be a number") from exc
         if not math.isfinite(value) or not 0.5 <= value <= 2.5:
             raise ValueError("Zoom factor must be between 0.5 and 2.5")
+
+        if sys.platform != "win32":
+            self._desktop.zoom_factor = value   # phase 3b: apply WKWebView page zoom
+            return
 
         def work():
             control = self._state.window.native.browser.webview
@@ -142,6 +148,14 @@ class WindowAPI:
 
     def toggle_maximize_window(self):
         self._trusted()
+        if sys.platform != "win32":
+            if getattr(self._state, "posix_maximized", False):
+                self._state.posix_maximized = False
+                self._state.window.restore()
+            else:
+                self._state.posix_maximized = True
+                self._state.window.maximize()
+            return
         if self._on_ui(self._state.frame.maximized):
             self._state.window.restore()
         else:
@@ -154,16 +168,22 @@ class WindowAPI:
 
     def window_maximized(self):
         self._trusted()
+        if sys.platform != "win32":
+            return bool(getattr(self._state, "posix_maximized", False))
         return bool(self._on_ui(self._state.frame.maximized))
 
     def drag_window(self):
         self._trusted()
+        if sys.platform != "win32" or self._state.frame is None:
+            return
         self._on_ui(self._state.frame.drag)
 
     def resize_window(self, edge):
         self._trusted()
         if edge not in ("top", "top-left", "top-right"):
             raise ValueError("Unknown window edge")
+        if sys.platform != "win32" or self._state.frame is None:
+            return
         self._on_ui(lambda: self._state.frame.resize(edge))
 
     def open_folder(self, path):
@@ -171,7 +191,10 @@ class WindowAPI:
         self._trusted()
         if not isinstance(path, str) or not Path(path).is_absolute() or not Path(path).is_dir():
             raise ValueError("The folder does not exist")
-        os.startfile(path)
+        if sys.platform == "win32":
+            os.startfile(path)
+        else:
+            subprocess.Popen(["open", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def listen_exit(self, listening):
         self._trusted()
@@ -334,7 +357,7 @@ class Desktop:
         python = Path(sys.executable).with_name("python.exe")
         executable = str(python) if python.is_file() else sys.executable
         suspended = sys.platform == "win32"
-        creationflags = subprocess.CREATE_NO_WINDOW | (0x00000004 if suspended else 0)
+        creationflags = subprocess.CREATE_NO_WINDOW | (0x00000004 if suspended else 0) if suspended else 0
         self.backend = subprocess.Popen(
             [executable, *args],   # this environment's Python (the repository's .venv)
             cwd=ROOT,
@@ -344,6 +367,7 @@ class Desktop:
             text=True,
             encoding="utf8",
             creationflags=creationflags,
+            start_new_session=sys.platform != "win32",
         )
         try:
             self.job = Job(self.backend, suspended=suspended, allow_breakaway=True)
@@ -446,6 +470,39 @@ class Desktop:
         )
         self.windows.append(state)
 
+        if sys.platform != "win32":
+            # Cocoa shell: native window, WKWebView navigation events only (phase 3b adds the frame, tray and zoom).
+            def posix_before_load():
+                state.ready, state.listening = False, False
+                with self.lock:
+                    if self.pending_exit and self.pending_exit.get("deliveredTo") == state.id:
+                        self.pending_exit["deliveredTo"] = None
+
+            def posix_loaded():
+                if not state.initialized:
+                    state.initialized = True
+                    state.window.load_url(target)
+                else:
+                    if origin(state.window.get_current_url()) != origin(self.ui_url):
+                        raise PermissionError("Unexpected desktop navigation")
+                    state.ready = True
+                    state.js(ADAPTER)
+
+            def posix_closing():
+                if not self.quitting:
+                    self.hide(state)
+                    return False
+
+            def posix_closed():
+                state.ready = False
+                self.windows.remove(state)
+
+            state.window.events.before_load += posix_before_load
+            state.window.events.loaded += posix_loaded
+            state.window.events.closing += posix_closing
+            state.window.events.closed += posix_closed
+            return state
+
         def before_load():
             state.ready, state.listening = False, False
             with self.lock:
@@ -534,6 +591,8 @@ class Desktop:
         When called from pywebview's unordered event threads (force=False), reconcile against the authoritative
         Win32 window state so a late ``minimized`` event can never hide an already-restored window.
         """
+        if sys.platform != "win32":
+            return   # phase 3b: WKWebView keeps rendering while hidden
         if not force and not self.hiding and state.frame is not None:
             shown = state.frame.is_showing()
         control = state.window.native.browser.webview
@@ -545,6 +604,8 @@ class Desktop:
     def page_shown(self, state, shown: bool, *, force: bool = False):
         """Minimised or in the tray, WebView2 still reports the page visible and keeps rendering it; hiding the control
         hides the page (visibilityState), so its animations and timers rest until the window is back."""
+        if sys.platform != "win32":
+            return
         from System import Action
 
         if state.frame is not None:  # the control exists once the page has first loaded
@@ -662,12 +723,13 @@ class Desktop:
 
     def run(self, workspace_id=None, started=None, *, on_ready=None):
         enable_per_monitor_dpi()
-        # Its own taskbar group, so Windows shows TALYX's icon rather than the Python interpreter's.
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
-        # Hold AppMutex only for installed builds or the default data directory so isolated trial runs
-        # do not block Inno Setup upgrades on the same machine.
-        if os.environ.get("TALYX_RELEASE_LAUNCHER") or self.data_root.resolve() == (ROOT / "data/store").resolve():
-            self.running_mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "TALYX.Desktop")
+        if sys.platform == "win32":
+            # Its own taskbar group, so Windows shows TALYX's icon rather than the Python interpreter's.
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+            # Hold AppMutex only for installed builds or the default data directory so isolated trial runs
+            # do not block Inno Setup upgrades on the same machine.
+            if os.environ.get("TALYX_RELEASE_LAUNCHER") or self.data_root.resolve() == (ROOT / "data/store").resolve():
+                self.running_mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "TALYX.Desktop")
         # Default native menus to dark until global theme preferences are read from the backend.
         _apply_native_menu_theme(self.theme_polarity)
         tray_thread = None
@@ -679,23 +741,28 @@ class Desktop:
             self.open_window(workspace_id)
             if self.pending_activate:
                 self.open_interface()
-            self.tray = pystray.Icon(
-                "TALYX",
-                Image.open(ICON),
-                "TALYX",
-                menu=pystray.Menu(
-                    pystray.MenuItem(i18n.t("Open TALYX"), self.open_interface, default=True),
-                    pystray.MenuItem(i18n.t("Quit"), self.request_exit),
-                ),
-            )
-            tray_thread = threading.Thread(target=self.tray.run, name="TALYX-tray")
-            tray_thread.start()
+            if sys.platform == "win32":
+                self.tray = pystray.Icon(
+                    "TALYX",
+                    Image.open(ICON),
+                    "TALYX",
+                    menu=pystray.Menu(
+                        pystray.MenuItem(i18n.t("Open TALYX"), self.open_interface, default=True),
+                        pystray.MenuItem(i18n.t("Quit"), self.request_exit),
+                    ),
+                )
+                tray_thread = threading.Thread(target=self.tray.run, name="TALYX-tray")
+                tray_thread.start()
+            # phase 3b: pystray's macOS backend needs the AppKit main thread, which webview.start() owns.
             self.started = True
             if on_ready is not None:
                 on_ready(self)
             webview.settings["OPEN_DEVTOOLS_IN_DEBUG"] = False
             webview.start(
-                started, gui="edgechromium", private_mode=False, storage_path=str(self.profile)
+                started,
+                gui="edgechromium" if sys.platform == "win32" else "cocoa",
+                private_mode=False,
+                storage_path=str(self.profile),
             )
         finally:
             if self.exit_thread is not None and self.exit_thread is not threading.current_thread():
@@ -717,6 +784,8 @@ class Desktop:
                 with contextlib.suppress(subprocess.TimeoutExpired):
                     self.backend.wait(timeout=30)
             if self.job:
+                if self.backend is not None and self.backend.poll() is None:
+                    self.job.terminate()
                 self.job.close()
             if self.backend is not None:
                 with contextlib.suppress(subprocess.TimeoutExpired):

@@ -7,76 +7,71 @@ snapping and the system's own drag.
 """
 
 import ctypes
+import sys
 from collections.abc import Callable
-from ctypes import wintypes
 from pathlib import Path
 
 ICON = Path(__file__).with_name("talyx.ico")
 
-user32 = ctypes.windll.user32
-user32.LoadImageW.restype = wintypes.HANDLE
-user32.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT, ctypes.c_int, ctypes.c_int, wintypes.UINT]
-user32.DestroyIcon.argtypes = [wintypes.HICON]
-user32.DestroyIcon.restype = wintypes.BOOL
-LRESULT = ctypes.c_ssize_t
-WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
-
-user32.SetWindowLongPtrW.restype = ctypes.c_void_p
-user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
-user32.CallWindowProcW.restype = LRESULT
-user32.CallWindowProcW.argtypes = [ctypes.c_void_p, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
-user32.SendMessageW.restype = LRESULT
-user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
-user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT]
-user32.SetWindowPos.restype = wintypes.BOOL
-user32.IsZoomed.argtypes = [wintypes.HWND]
-user32.IsIconic.argtypes = [wintypes.HWND]
-user32.IsWindowVisible.argtypes = [wintypes.HWND]
-user32.IsWindowVisible.restype = wintypes.BOOL
-user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
-user32.GetWindowRect.restype = wintypes.BOOL
-user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
-user32.SetForegroundWindow.argtypes = [wintypes.HWND]
-user32.GetDpiForWindow.argtypes = [wintypes.HWND]
-user32.GetDpiForWindow.restype = wintypes.UINT
-user32.GetSystemMetricsForDpi.argtypes = [ctypes.c_int, wintypes.UINT]
-user32.GetSystemMetricsForDpi.restype = ctypes.c_int
-
-GWLP_WNDPROC = -4
-WM_SIZE = 0x0005
-WM_ACTIVATE = 0x0006
-WM_SHOWWINDOW = 0x0018
-WM_GETMINMAXINFO = 0x0024
-WM_WINDOWPOSCHANGED = 0x0047
-WM_NCDESTROY = 0x0082
-WM_NCCALCSIZE = 0x0083
-WM_NCLBUTTONDOWN = 0x00A1
-WM_EXITSIZEMOVE = 0x0232
-WM_DPICHANGED = 0x02E0
-SIZE_RESTORED, SIZE_MINIMIZED, SIZE_MAXIMIZED = 0, 1, 2
-HTCAPTION, HTTOP, HTTOPLEFT, HTTOPRIGHT = 2, 12, 13, 14
-SM_CYFRAME, SM_CXPADDEDBORDER = 33, 92
-SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_NOACTIVATE = 0x20, 0x2, 0x1, 0x4, 0x10
-SW_RESTORE = 9
-WM_SETICON, ICON_SMALL, ICON_BIG = 0x0080, 0, 1
-IMAGE_ICON, LR_LOADFROMFILE = 1, 0x10
-SM_CXICON, SM_CXSMICON = 11, 49
-EDGES = {"top": HTTOP, "top-left": HTTOPLEFT, "top-right": HTTOPRIGHT}
-
-
-class NCCALCSIZE_PARAMS(ctypes.Structure):
-    _fields_ = [("rgrc", wintypes.RECT * 3), ("lppos", ctypes.c_void_p)]
-
-
-class MINMAXINFO(ctypes.Structure):
-    _fields_ = [
-        ("ptReserved", wintypes.POINT),
-        ("ptMaxSize", wintypes.POINT),
-        ("ptMaxPosition", wintypes.POINT),
-        ("ptMinTrackSize", wintypes.POINT),
-        ("ptMaxTrackSize", wintypes.POINT),
-    ]
-
+if sys.platform == "win32":
+    from ctypes import wintypes
+    user32 = ctypes.windll.user32
+    user32.LoadImageW.restype = wintypes.HANDLE
+    user32.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT, ctypes.c_int, ctypes.c_int, wintypes.UINT]
+    user32.DestroyIcon.argtypes = [wintypes.HICON]
+    user32.DestroyIcon.restype = wintypes.BOOL
+    LRESULT = ctypes.c_ssize_t
+    WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+    user32.SetWindowLongPtrW.restype = ctypes.c_void_p
+    user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
+    user32.CallWindowProcW.restype = LRESULT
+    user32.CallWindowProcW.argtypes = [ctypes.c_void_p, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.SendMessageW.restype = LRESULT
+    user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT]
+    user32.SetWindowPos.restype = wintypes.BOOL
+    user32.IsZoomed.argtypes = [wintypes.HWND]
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user32.GetWindowRect.restype = wintypes.BOOL
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.GetDpiForWindow.argtypes = [wintypes.HWND]
+    user32.GetDpiForWindow.restype = wintypes.UINT
+    user32.GetSystemMetricsForDpi.argtypes = [ctypes.c_int, wintypes.UINT]
+    user32.GetSystemMetricsForDpi.restype = ctypes.c_int
+    GWLP_WNDPROC = -4
+    WM_SIZE = 0x0005
+    WM_ACTIVATE = 0x0006
+    WM_SHOWWINDOW = 0x0018
+    WM_GETMINMAXINFO = 0x0024
+    WM_WINDOWPOSCHANGED = 0x0047
+    WM_NCDESTROY = 0x0082
+    WM_NCCALCSIZE = 0x0083
+    WM_NCLBUTTONDOWN = 0x00A1
+    WM_EXITSIZEMOVE = 0x0232
+    WM_DPICHANGED = 0x02E0
+    SIZE_RESTORED, SIZE_MINIMIZED, SIZE_MAXIMIZED = 0, 1, 2
+    HTCAPTION, HTTOP, HTTOPLEFT, HTTOPRIGHT = 2, 12, 13, 14
+    SM_CYFRAME, SM_CXPADDEDBORDER = 33, 92
+    SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_NOACTIVATE = 0x20, 0x2, 0x1, 0x4, 0x10
+    SW_RESTORE = 9
+    WM_SETICON, ICON_SMALL, ICON_BIG = 0x0080, 0, 1
+    IMAGE_ICON, LR_LOADFROMFILE = 1, 0x10
+    SM_CXICON, SM_CXSMICON = 11, 49
+    EDGES = {"top": HTTOP, "top-left": HTTOPLEFT, "top-right": HTTOPRIGHT}
+    class NCCALCSIZE_PARAMS(ctypes.Structure):
+        _fields_ = [("rgrc", wintypes.RECT * 3), ("lppos", ctypes.c_void_p)]
+    class MINMAXINFO(ctypes.Structure):
+        _fields_ = [
+            ("ptReserved", wintypes.POINT),
+            ("ptMaxSize", wintypes.POINT),
+            ("ptMaxPosition", wintypes.POINT),
+            ("ptMinTrackSize", wintypes.POINT),
+            ("ptMaxTrackSize", wintypes.POINT),
+        ]
 
 class Frame:
     """One window's frame. Every call runs on the window's own thread (the caller marshals)."""
@@ -266,3 +261,11 @@ class Frame:
         if user32.IsIconic(self.hwnd):
             user32.ShowWindow(self.hwnd, SW_RESTORE)
         user32.SetForegroundWindow(self.hwnd)
+
+
+if sys.platform != "win32":
+    class Frame:  # noqa: F811 - the Windows frame above exists but is never used on POSIX
+        """The Windows frame has no POSIX counterpart; the macOS shell keeps the native Cocoa window (phase 3b)."""
+
+        def __init__(self, *args, **kwargs):
+            raise RuntimeError("The custom window frame is Windows-only")

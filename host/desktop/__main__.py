@@ -6,6 +6,7 @@ import gc
 import os
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 from urllib.error import URLError
@@ -85,7 +86,7 @@ def main(on_ready=None):
                     ],
                     cwd=ROOT / "web",
                     env={**os.environ, "TALYX_DEV_BACKEND": f"http://127.0.0.1:{args.backend_port}"},
-                    creationflags=subprocess.CREATE_NO_WINDOW,
+                    **({"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {"start_new_session": True}),
                 )
                 job = Job(frontend)
                 deadline = time.monotonic() + 60
@@ -106,6 +107,7 @@ def main(on_ready=None):
         raise SystemExit(desktop.run(args.workspace_id, on_ready=on_ready))
     finally:
         if job:
+            job.terminate()
             job.close()
         if frontend:
             frontend.wait(timeout=30)

@@ -11,7 +11,6 @@ import shutil
 import subprocess
 import sys
 import threading
-import winreg
 from concurrent.futures import Future
 from pathlib import Path
 
@@ -19,6 +18,11 @@ from talyx_sdk import ContractError
 from talyx_sdk.i18n import t
 
 from .instance import identity
+
+if sys.platform == "win32":
+    import winreg
+else:
+    winreg = None
 
 ROOT = Path(__file__).resolve().parents[2]
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -32,6 +36,8 @@ class LoginStartup:
         self.name = "TALYX-" + identity(data_root)[:16]
 
     def command(self):
+        if winreg is None:
+            raise OSError("Starting TALYX at sign-in is not supported on macOS yet")
         interpreter = Path(sys.executable).with_name("pythonw.exe")   # this environment's, without a console
         tray_args = ["--start-in-tray", "--data-root", str(self.data_root)]
         if launcher := os.environ.get("TALYX_RELEASE_LAUNCHER"):
@@ -43,6 +49,8 @@ class LoginStartup:
                                         *tray_args, "--node", Path(node).resolve()])
 
     def read(self):
+        if winreg is None:
+            return None
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
                 return winreg.QueryValueEx(key, self.name)[0]
@@ -50,6 +58,8 @@ class LoginStartup:
             return None
 
     def configure(self, enabled):
+        if winreg is None:
+            raise OSError("Starting TALYX at sign-in is not supported on macOS yet")
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
             if enabled:
                 winreg.SetValueEx(key, self.name, 0, winreg.REG_SZ, self.command())
@@ -58,17 +68,45 @@ class LoginStartup:
 
 
 class PowerRequest:
+    """Keeps the computer awake: a Windows execution-state request, or `caffeinate` on macOS."""
+
     def __init__(self, execute=None):
-        if execute is None:
+        self.process = None
+        if execute is None and sys.platform == "win32":
             kernel = ctypes.WinDLL("kernel32", use_last_error=True)
             kernel.SetThreadExecutionState.argtypes = [ctypes.c_ulong]
             kernel.SetThreadExecutionState.restype = ctypes.c_ulong
             execute = kernel.SetThreadExecutionState
+        elif execute is None:
+            execute = self._caffeinate
         self.execute = execute
         self.queue = queue.Queue()
         self.requested = False
         self.thread = threading.Thread(target=self._run, name="desktop-power")
         self.thread.start()
+
+    def _caffeinate(self, flags):
+        """Start or stop one `caffeinate` child that keeps the display and system awake while it runs."""
+        wanted = bool(flags & SYSTEM_REQUIRED)
+        if wanted and self.process is None:
+            self.process = subprocess.Popen(
+                ["caffeinate", "-dimsu", "-w", str(os.getpid())],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        elif not wanted and self.process is not None:
+            self.process.terminate()
+            with __import__("contextlib").suppress(OSError, subprocess.TimeoutExpired):
+                self.process.wait(timeout=5)
+            self.process = None
+        return CONTINUOUS
+
+    def stop_process(self):
+        if self.process is not None:
+            with __import__("contextlib").suppress(OSError):
+                self.process.terminate()
+                self.process.wait(timeout=5)
+            self.process = None
 
     def _run(self):
         while True:
@@ -95,3 +133,4 @@ class PowerRequest:
         self.queue.put((None, future))
         await asyncio.wrap_future(future)
         self.thread.join()
+        self.stop_process()

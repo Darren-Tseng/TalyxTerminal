@@ -1,6 +1,6 @@
 # macOS 移植計畫
 
-> 狀態：階段 0、1、2 已在 macOS 驗證通過（2026-12-10）；Chart 的 PyneCore 引擎與警示音已在 Apple Silicon 落地（階段 5-1）；桌面殼（階段 3）與其餘原生引擎尚未移植
+> 狀態：階段 0、1、2 已在 macOS 驗證通過（2026-12-10）；Chart 的 PyneCore 引擎與警示音已在 Apple Silicon 落地（階段 5-1）；桌面殼階段 3a（Cocoa 視窗、單一實例、喚醒）可用，3b/3c 與其餘原生引擎尚未移植
 > 分支：`feat/macos-integration` ＝ `feat/macos-chart`（階段 5-1）＋`feat/macos-sdk`（階段 2）＋`fix/macos-pine-soft-kill`（Pine worker 軟停止）；三條都基於 `feat/macos-port`（基底為 upstream `v0.3.3`（`ce81b0d`）＋本地 commit：macOS 計畫、docsq、階段 0/1 環境與驗證）
 > 目標：讓 TalyxTerminal 在 macOS（Apple Silicon）上以同等功能執行，並能打包成可安裝的 `.app` / DMG。
 
@@ -132,7 +132,7 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 
 **驗收：** 已達成——`uv sync` 在 macOS 完成，`python -c "import host"` 不因平台錯誤失敗，`uv.lock` 含 darwin 解析結果。
 
-> 尚未做（屬階段 3/4）：darwin 的 `pyobjc` 依賴與 `pywebview`/`pystray` marker 放寬——桌面殼在 macOS 仍 import 失敗，瀏覽器模式不受影響。
+> darwin 的 `pyobjc` 依賴與 `pywebview`／`pystray` marker 已在階段 3a 放寬（`uv.lock` 帶進 pyobjc 13.1），桌面殼在 macOS 可 import 並開窗。
 
 ### 階段 1：後端先跑起來（最高價值，2026-12-09 主要路徑通過）
 
@@ -178,23 +178,21 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 
 **已知限制（POSIX 與 Windows Job Object 的語意差）：** POSIX 的 `spawn()` 一律開新 session（否則 `killpg` 會殺到模組自己），所以外層 Job 的 terminate 不會連帶結束模組再 spawn 的子樹；正常停止走 `Activity.stop()` 會逐一 terminate 已追蹤的 Job，但 Host 強制重啟模組時，模組自己 spawn 的 session 可能留在執行中。這是後續（階段 3 桌面殼／supervisor）要處理的項目。
 
-### 階段 3：桌面外殼
+### 階段 3：桌面外殼（3a 完成，2026-12-10）
 
-- [ ] `frame.py`：Cocoa 版視窗（自繪標題列、traffic lights、full-size content view、縮放）
-- [ ] `app.py`：`gui="cocoa"`、WKWebView（取代 CoreWebView2/pythonnet）、托盤與 webview 主執行緒安排、移除 AUMID/uxtheme/startfile
-- [ ] `instance.py`：檔案鎖或 NSDistributedLock 單一實例 + 喚醒
-- [ ] `capture.py`：WKWebView `takeSnapshot`
-- [ ] `dpi.py`：確認早退行為
-- [ ] `login.py`、`settings.py`：LaunchAgent 開機啟動、電源 assertion
-- [ ] `install.py`：新更新流程的 helper
+- [x] `instance.py`：POSIX 單一實例改成 advisory file lock（`<data>/desktop.lock`、`<data>/host/instance.lock`），喚醒改成 unix socket（`/tmp/talyx-desktop-<hash>.sock`）；`host/__main__.py` 在所有平台都寫 `instance.json`（desktop bridge 用它拿 `desktopToken`）
+- [x] `app.py`：macOS 走 `gui="cocoa"` 與 pywebview 的 Cocoa 事件（原生 `NSWindow`），跳過 AUMID／AppMutex／托盤／uxtheme；`os.startfile` → `open`；後端與 Vite 各自一個 process group（POSIX 以 `killpg` 收尾）
+- [x] `frame.py`：Win32 setup 收進平台分支，macOS 不建立自訂框（保留原生標題列）
+- [x] `dpi.py`：非 win32 早已早退
+- [ ] `frame.py`：Cocoa 自繪標題列、traffic lights、full-size content view、縮放（3b）
+- [ ] `app.py`：托盤（pystray 的 macOS backend 要 AppKit 主執行緒，與 `webview.start()` 的 runloop 衝突，需另行安排）、`--start-in-tray`、`ZoomFactor` → WKWebView `pageZoom`、視窗隱藏時停渲染（3b）
+- [ ] `capture.py`：WKWebView `takeSnapshot`（3b）
+- [ ] `login.py`、`settings.py`：LaunchAgent 開機啟動、電源 assertion（keep-awake 目前用 `caffeinate` 子程序，3c 再決定是否換 `IOPMAssertion`）
+- [ ] `install.py`：新更新流程的 helper（與階段 6 一起）
 
-**切片建議（本階段約 2,000 行、7 個檔案）：**
+**3a 驗收（2026-12-10 實測）：** `python -m host.desktop` 在 macOS 開出視窗，Host（:8000）與 Vite（:5173）都起來，WKWebView 載入 UI 後前端已呼叫桌面 JS API（`window_maximized`／`listen_exit`），log 沒有 traceback；`tests/unit/test_desktop_posix.py` 8 個測試通過（host／desktop 單一實例、第二次啟動喚醒、喚醒 socket 清理、`caffeinate` keep-awake、Frame stub、套件在非 win32 可 import）。`pyproject.toml` 的 `pywebview`／`pystray` 改為 `win32 or darwin`，`uv.lock` 帶進 pyobjc 13.1（Cocoa／WebKit／Quartz／Security／UniformTypeIdentifiers）。
 
-- **3a 依賴與可載入**：`pyproject.toml` 把 `pywebview`、`pystray` 的 marker 從 `win32` 改成 `win32 or darwin`（macOS 會帶進 pyobjc 的 Cocoa/WebKit 框架），`uv lock`／`uv sync`；`host/desktop/__main__.py` 平台分支；讓 `import host.desktop` 在 macOS 不再炸（`frame.py` 模組層 `ctypes.windll`、`settings.py` 的 `winreg`），先開出一個載入 Web UI 的空白視窗。
-- **3b 視窗行為**：`app.py` 用 `gui="cocoa"`、移除 AUMID／`CreateMutexW`／uxtheme／`os.startfile`；Cocoa 版自繪標題列與 traffic lights（pywebview frameless ＋ pyobjc 調整 `NSWindow`）；托盤（pystray 的 macOS backend）；`instance.py` 改用檔案鎖 ＋ `NSDistributedNotificationCenter` 喚醒既有實例；`capture.py` 用 WKWebView `takeSnapshot`（`rects_close`／`crop_box` 可重用）。
-- **3c 系統整合**：`settings.py` 的 winreg → JSON／plist、`login.py` 的 Run key → LaunchAgent、`PowerRequest` → `IOPMAssertion`／`caffeinate`；`install.py` 的更新 helper 可延到階段 6 與打包一起做。
-
-**驗收：** `python -m host.desktop` 能開出視窗、關閉乾淨、第二次啟動會喚醒既有實例。
+**驗收：** `python -m host.desktop` 能開出視窗（3a 已達成）與關閉乾淨、第二次啟動會喚醒既有實例（喚醒路徑有單元測試，端到端待 3b 的托盤與關閉流程一起驗）。
 
 ### 階段 4：系統整合
 
