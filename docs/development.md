@@ -236,8 +236,8 @@ versions.
 
 `.github/workflows/tests-macos.yml` runs on `macos-15` for pushes to `main`, pull requests and manual runs: locked
 `uv sync`, `npm ci`, the Playwright Chromium browser (the frontend tests drive it), the frontend build and tests,
-the unit suite (parallel and timing-sensitive runs separately), `ruff`, the contract check and the strict
-translation check.
+the unit suite, `ruff`, the contract check and the strict translation check. The timing-sensitive tests run
+only on a manual dispatch: their performance budgets are calibrated for a quiet machine.
 
 `.github/workflows/release-installers.yml` builds both platforms for a release tag: `build-windows` and
 `build-macos` each download the locked Nautilus attachments for their platform (`scripts/release.py
