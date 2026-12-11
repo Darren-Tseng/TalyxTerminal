@@ -20,19 +20,21 @@ Interface labels are in **bold**; menus are written **Menu › Item**.
 
 ## 1. Install and start
 
-**Requirements.** 64-bit Windows and an internet connection. Plan disk space for Quant's research environment (about 1.1 GB), the optional deep-learning environment (1.5–4 GB) and the market data you download.
+**Requirements.** 64-bit Windows, or an Apple Silicon Mac with macOS 12 or later, and an internet connection. Plan disk space for Quant's research environment (about 1.1 GB), the optional deep-learning environment (1.5–4 GB) and the market data you download.
 
-**Install.** Download `TALYX-Setup-x64.exe` from the Releases page of `github.com/TalyxTerminal/TalyxTerminal` and run it. It installs for your Windows user only, without administrator rights, and adds Microsoft Edge WebView2 if it is missing (this needs an internet connection). Open TALYX from the Start menu or the desktop shortcut.
+**Install on Windows.** Download `TALYX-Setup-x64.exe` from the Releases page of `github.com/TalyxTerminal/TalyxTerminal` and run it. It installs for your Windows user only, without administrator rights, and adds Microsoft Edge WebView2 if it is missing (this needs an internet connection). Open TALYX from the Start menu or the desktop shortcut.
+
+**Install on macOS.** Download `TALYX-Setup-macOS-arm64.dmg` from the same Releases page, open it, drag TALYX into Applications and open it. TALYX is signed ad hoc rather than with an Apple Developer ID, so macOS blocks the first launch: allow it in **System Settings › Privacy & Security** with **Open Anyway**, or run `xattr -dr com.apple.quarantine /Applications/TALYX.app` first. Updates installed from inside TALYX do not ask again.
 
 **First start.** TALYX opens on **Home**: a world clock, your most recent workspace (or **New workspace**) and a **Community** card. Click **New workspace** to start with an empty layout, then add panels.
 
 **Quant's first run** downloads and prepares its Python environments: about 1.1 GB, roughly six minutes. Later runs reuse them.
 
-**The tray.** Closing the window sends TALYX to the system tray; work in open workspaces keeps running. Quit with **Settings › Exit TALYX** or from the tray menu. While TALYX is in the tray, reopen it from the tray icon: starting it again from the Start menu does not bring the window back in this version.
+**The tray.** Closing the window sends TALYX to the system tray (the menu bar on macOS); work in open workspaces keeps running. Quit with **Settings › Exit TALYX** or from the tray menu. While TALYX is in the tray, reopen it from the tray icon: starting it again from the Start menu (the Dock on macOS) does not bring the window back in this version.
 
-**Updates.** With **Settings › General › Tell me when a new version is out** on (the default), TALYX asks GitHub for the latest release at start and once a day; nothing about you is sent. A newer version shows a mark in the top bar. **Update** downloads the installer, verifies its SHA-256 checksum, closes TALYX, installs and reopens it, keeping your workspaces, data and settings. The first start of a new version shows its release notes once.
+**Updates.** With **Settings › General › Tell me when a new version is out** on (the default), TALYX asks GitHub for the latest release at start and once a day; nothing about you is sent. A newer version shows a mark in the top bar. **Update** downloads the update, verifies its SHA-256 checksum, closes TALYX, installs it (on macOS TALYX replaces its whole app bundle) and reopens it, keeping your workspaces, data and settings. The first start of a new version shows its release notes once.
 
-**Uninstall** from **Installed apps** in Windows Settings. Your data stays (see [Data and privacy](#8-data-and-privacy)).
+**Uninstall** from **Installed apps** in Windows Settings; on macOS, quit TALYX, remove the login item in **System Settings › General › Login Items** and drag `TALYX.app` from Applications to the Trash. Your data stays (see [Data and privacy](#8-data-and-privacy)).
 
 ## 2. Workspaces, panels and settings
 
@@ -263,7 +265,7 @@ A module declares its actions, data streams, settings and panels in Python; TALY
 
 ## 8. Data and privacy
 
-There is no TALYX account. The installed application keeps everything in `%LOCALAPPDATA%\TALYX\Data`:
+There is no TALYX account. The installed application keeps everything in `%LOCALAPPDATA%\TALYX\Data` on Windows and `~/Library/Application Support/TALYX/Data` on macOS:
 
 | What | Folder under `Data` |
 |---|---|
@@ -274,11 +276,13 @@ There is no TALYX account. The installed application keeps everything in `%LOCAL
 | Agent skills | `module-files\agent\skills\` |
 | Modules you installed or wrote (their code; their data is in `modules\<module>\` above, and uninstalling a module removes only its code) | `installed-modules\` |
 
-**Keys** for data sources, AI providers, search and notification channels are kept in Windows Credential Manager, not in files; TALYX only shows whether one is set.
+The table uses Windows separators; on macOS the same folders sit under the data folder above with `/`.
 
-**What leaves your computer**: requests to the data sources you enable (through your Windows proxy settings); the update check to GitHub, if on; your messages and what Agent reads to answer them, to the model provider you chose, and searches to the search service; outbound notification channel deliveries; the contact e-mail sent to the SEC.
+**Keys** for data sources, AI providers, search and notification channels are kept in Windows Credential Manager (the login Keychain on macOS), not in files; TALYX only shows whether one is set.
 
-**Upgrades** convert your data to the new format and keep it. An older version does not open data written by a newer one; it says so and leaves the data untouched. Uninstalling keeps `Data`; to remove everything, delete that folder and TALYX's entries in Credential Manager.
+**What leaves your computer**: requests to the data sources you enable (through your system proxy settings); the update check to GitHub, if on; your messages and what Agent reads to answer them, to the model provider you chose, and searches to the search service; outbound notification channel deliveries; the contact e-mail sent to the SEC.
+
+**Upgrades** convert your data to the new format and keep it. An older version does not open data written by a newer one; it says so and leaves the data untouched. Uninstalling keeps `Data`; to remove everything, delete that folder and TALYX's entries in Credential Manager (the Keychain on macOS).
 
 ## 9. Getting help
 
