@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal, NotRequired, TypedDict
 
-from pydantic import Field, JsonValue
+from pydantic import Field, JsonValue, model_validator
 
 from vocabulary.python.types import FileRef
 
@@ -29,7 +29,11 @@ from .models import ResearchWindow
 
 Ms = Annotated[int, Field(ge=0)]
 Text = Annotated[str, Field(min_length=1, max_length=4000)]
-MAX_WINDOW = 30_000
+#: Bars a feed holds in memory at most. History itself is unlimited: a window reaching back
+#: past the budget slides (drops its newest tail) instead of refusing, and the tail can be
+#: fetched forward again. The budget is a memory bound, not a history bound (see feeds.Feed).
+RESIDENT_BUDGET = 100_000
+MAX_WINDOW = RESIDENT_BUDGET  # legacy alias: the resident budget, no longer a history limit
 DEFAULT_WINDOW = 10_000
 
 
@@ -110,11 +114,22 @@ class ChartSave(Model):
 
 
 class Backfill(Model):
-    """Extend the window back to ``to`` (a time) or by ``bars`` more bars; exactly one. The
-    result arrives on the chart stream as ``bars replace``."""
+    """Extend the window back to ``to`` (a time) or by ``bars`` more bars, or forward to
+    ``after`` (a time) or by ``ahead`` more bars; exactly one. The result arrives on the
+    chart stream as ``bars replace``. There is no total-history limit: a window that grows
+    past ``RESIDENT_BUDGET`` slides instead of refusing (``hasMoreAfter`` / ``hasMoreBefore``
+    say which sides still have bars in Market)."""
     chartId: Id
     to: Ms | None = None
-    bars: Annotated[int, Field(ge=1, le=MAX_WINDOW)] | None = None
+    bars: Annotated[int, Field(ge=1, le=RESIDENT_BUDGET)] | None = None
+    after: Ms | None = None
+    ahead: Annotated[int, Field(ge=1, le=RESIDENT_BUDGET)] | None = None
+
+    @model_validator(mode="after")
+    def _exactly_one(self):
+        if sum(value is not None for value in (self.to, self.bars, self.after, self.ahead)) != 1:
+            raise ValueError("Give exactly one of to, bars, after and ahead")
+        return self
 
 
 class VisibleRange(Model):
@@ -126,16 +141,19 @@ class VisibleRange(Model):
     chartId: Id
     left: Ms | None = None
     right: Ms | None = None
-    bars: Annotated[int, Field(ge=1, le=MAX_WINDOW)] | None = None
-    rightMargin: Annotated[int, Field(ge=0, le=MAX_WINDOW)] = 0
+    bars: Annotated[int, Field(ge=1, le=RESIDENT_BUDGET)] | None = None
+    rightMargin: Annotated[int, Field(ge=0, le=RESIDENT_BUDGET)] = 0
 
 
 class BackfillResult(Model):
-    """``reachedStart``: Market has nothing older. ``limitReached``: the window is at 30,000 bars;
-    ``to`` was not reached when either is true."""
+    """``reachedStart``: Market has nothing older. ``hasMoreAfter``: Market has newer bars than
+    the (slid) window's end; fetch forward to rejoin the live tail. ``limitReached`` is kept
+    for compatibility and is always false now: history has no total limit, only the resident
+    budget, which slides rather than refuses."""
     loaded: int
     reachedStart: bool
     limitReached: bool
+    hasMoreAfter: bool = False
 
 
 class ReplayStart(Model):
@@ -549,9 +567,10 @@ class BarsItem(TypedDict):
     sourceTime: NotRequired[list[int]]
     start: NotRequired[int]                 # splice
     priceFormat: NotRequired[PriceFormat]   # replace
-    hasMoreBefore: NotRequired[bool]        # replace: Market has older bars
+    hasMoreBefore: NotRequired[bool]        # replace: Market has older bars than the window start
+    hasMoreAfter: NotRequired[bool]         # replace: Market has newer bars than the window end (window slid back)
     windowRows: NotRequired[int]            # first frame of a window delivered in several pieces
-    limitReached: NotRequired[bool]         # replace: the window holds 30,000 bars
+    limitReached: NotRequired[bool]         # always false now (kept for compatibility; the window slides)
     partial: NotRequired[bool]              # replace: Market is still filling the initial window
     boxSize: NotRequired[float | None]      # replace on projected types: their box, if they have one
 

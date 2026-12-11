@@ -135,7 +135,7 @@ Chart follows TradingView. A Chart panel is one layout of 1 to 8 charts, and a w
 - **Bottom bar**: date-range presets, **Go to date**, **Time zone**, **ADJ** (dividend adjustment), log and auto scale, and the **Screener** and **Editor** tabs.
 - **Right rail**: **Watchlist**, **Alerts**, **Object tree and data window**. **Drawing tools** are on the left; drawings are anchored to time and price.
 
-Chart types include candles, bars, lines, areas, baseline, Heikin Ashi, and Renko, Kagi, Point & figure, Line break and Range. A chart loads the latest 10,000 bars and up to 30,000 as you scroll back. The legend shows the feed state (live, delayed, history only, market closed, recovering, or failed with **Retry**).
+Chart types include candles, bars, lines, areas, baseline, Heikin Ashi, and Renko, Kagi, Point & figure, Line break and Range. A chart loads the latest 10,000 bars and as many more as you scroll back to, with no total limit (it holds the newest 100,000 loaded bars in memory and slides the window as you move). The legend shows the feed state (live, delayed, history only, market closed, recovering, or failed with **Retry**).
 
 **Indicators.** **Built-in** has 43; there are also **Favorites** and **My indicators**. Volume is an indicator on every new chart. A failing indicator shows the reason in its own legend; the rest keep working. Indicators can read other symbols and timeframes (`request.security`) and Market's derived series by suffix: `_OI`, `_FR` (funding rate), `_MARK`, `_INDEX`.
 

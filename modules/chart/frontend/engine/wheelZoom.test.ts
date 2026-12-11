@@ -1,10 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  buildChartOptions,
   clampWheelZoom,
   computeWheelRange,
   DEFAULT_WHEEL_ZOOM,
+  leftRunwaySlots,
   MAX_WHEEL_ZOOM,
   MIN_WHEEL_ZOOM,
+  type ChartViewOptions,
 } from "./chartViewScale";
 import { readWheelZoom, watchWheelZoom } from "../chart/wheelZoomSetting";
 import type { ModuleContext } from "@talyx/sdk";
@@ -56,6 +59,41 @@ describe("pointer-anchored wheel zoom & wheelZoomSensitivity", () => {
     });
     expect(zoomed.from).toBeGreaterThanOrEqual(0);
     expect(zoomed.to - zoomed.from).toBeGreaterThan(10);
+  });
+
+  it("scrolls and zooms into the left runway down to minFrom, never past it", () => {
+    // The engine wall with fixLeftEdge off: the right edge stops at bar 1, just under one screen of runway.
+    expect(leftRunwaySlots(200)).toBe(199);
+    expect(leftRunwaySlots(10)).toBe(9);
+    expect(leftRunwaySlots(1)).toBe(0);
+    const shifted = computeWheelRange({
+      range: { from: -40, to: 10 }, spacing: 10, width: 600, appliedBars: 500,
+      deltaX: -300, deltaY: 0, deltaMode: 0, sensitivity: 1, minFrom: -49,
+    });
+    expect(shifted.from).toBe(-49);
+    expect(shifted.to).toBe(1);
+    const zoomed = computeWheelRange({
+      range: { from: -40, to: 10 }, spacing: 10, width: 600, appliedBars: 500,
+      deltaX: 0, deltaY: 400, deltaMode: 0, sensitivity: 1, anchor: -15, anchorRatio: 0.5, minFrom: -49,
+    });
+    expect(zoomed.from).toBe(-49);
+    expect(zoomed.to - zoomed.from).toBeGreaterThan(50);
+    // Unanchored zoom-out from inside the runway keeps the right edge instead of snapping to the first bar.
+    const unanchored = computeWheelRange({
+      range: { from: -30, to: 10 }, spacing: 20, width: 600, appliedBars: 500,
+      deltaX: 0, deltaY: 400, deltaMode: 0, sensitivity: 1, minFrom: -49,
+    });
+    expect(unanchored.from).toBeLessThan(0);
+    expect(unanchored.to).toBeCloseTo(10);
+  });
+
+  it("leaves fixLeftEdge off for interactive charts (the runway) and on for snapshots", () => {
+    const element = { clientWidth: 800, clientHeight: 600 } as unknown as HTMLElement;
+    const colors = { background: "#000", text: "#fff", fontSize: 12, separator: "#111", vertGrid: "#222", horzGrid: "#222", crosshair: "#333", crosshairLabel: "#444" };
+    const base = { element, colors } as unknown as ChartViewOptions;
+    expect(buildChartOptions(element, base).timeScale?.fixLeftEdge).toBe(false);
+    const snap = { element, colors, snapshot: true } as unknown as ChartViewOptions;
+    expect(buildChartOptions(element, snap).timeScale?.fixLeftEdge).toBe(true);
   });
 
   it("reads and watches wheelZoomSensitivity via typed Platform.createClient without global singleton leakage", async () => {

@@ -218,11 +218,15 @@ async def retry_indicator(input: m.RetryIndicatorInput, call: Call) -> m.RetryIn
 @module.action(effects=["write"], errors=["not_found", "unavailable", "invalid_input"],
                examples=[{"chartId": "chart-1a2b", "bars": 500}])
 async def backfill_chart(input: m.BackfillChart, call: Call) -> w.BackfillResult:
-    """Extend an open chart's historical window by bars or back to an ISO date (one required). Read the added
-    history with read_data or export_chart. Returns loaded, reachedStart and limitReached."""
-    if (input.to is None) == (input.bars is None):
-        raise ContractError("invalid_input", t("Give exactly one of to and bars"))
-    body = w.Backfill(chartId=input.chartId, bars=input.bars, to=actions.ms_of(input.to, "to") if input.to is not None else None)
+    """Extend an open chart's historical window by bars, back to an ISO date, or forward to an ISO date
+    ``after`` (one required; forward rejoins the live tail a slid-back window dropped). There is no
+    total-history limit: past the resident budget the window slides and hasMoreAfter reports the newer
+    bars it dropped. Returns loaded, reachedStart, hasMoreAfter and limitReached (always false)."""
+    if sum(value is not None for value in (input.to, input.bars, input.after)) != 1:
+        raise ContractError("invalid_input", t("Give exactly one of to, bars and after"))
+    body = w.Backfill(chartId=input.chartId, bars=input.bars,
+                      to=actions.ms_of(input.to, "to") if input.to is not None else None,
+                      after=actions.ms_of(input.after, "after") if input.after is not None else None)
     return await app.backfill(actions.workspace_of(call), body)
 
 

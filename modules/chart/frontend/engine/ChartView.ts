@@ -205,26 +205,52 @@ export class ChartView implements DrawingSurface {
   /** A whole new window of bars (open, replace, scrolled back) and their box. The view keeps its place in time. */
   setBars(bars: Bars, box: number | null): void {
     this.nav.resetPendingWheel();
-    const keep = this.nav.keptWindow();
-    // An empty window (another series loading) has no place of its own: the next one opens at the newest bar.
+    const currentRange = this.chart.timeScale().getVisibleLogicalRange();
+    const previous = this.bars, previousApplied = this.applied;
+    // Older bars prepended (a history backfill, or the window sliding past its resident budget): the newest bar stays
+    // where it was, so the view is anchored by its slot even when it reaches the newest bar. At max zoom-out the
+    // visible span is wider than the window, which makes a head-pinned view look "following" (its right edge is past
+    // the last bar); anchoring by the right margin there would drag the view right by every prepended row.
+    const previousFirst = previous.time[0], nextFirst = bars.time[0];
+    const grewOlder = previousFirst !== undefined && nextFirst !== undefined && nextFirst < previousFirst;
+    let keep = this.nav.keptWindow();
+    // A same-series window that arrives without its keep (a short window re-anchoring its spacing, or a window replaced
+    // before its first paint) still must not take the user to the newest bar: keep the slot the view is on. Only an
+    // empty previous window (another series loading) has no place of its own — the next one opens at the newest bar.
+    if (!keep && previousApplied > 0 && previous.time.length && currentRange && currentRange.to < previousApplied - 1) {
+      keep = {
+        following: false, right: previousApplied - 1 - currentRange.to, width: currentRange.to - currentRange.from,
+        from: this.timeMap.toTime(currentRange.from), fromLogical: currentRange.from, anchorTime: previous.time[0],
+      };
+    }
     const placing = this.nav.beginPlacing(bars.time.length ? keep : null);
-    this.bars = bars;
-    this.options = { ...this.options, box };
-    this.timeMap = new TimeMap(bars, this.future);
-    const last = bars.time.length - 1;
-    const from = !keep ? last - 200 : keep.following || keep.from === null ? last - keep.right - keep.width : this.timeMap.toLogical(keep.from) ?? 0;
-    this.firstRow = Math.max(0, Math.floor(from - Math.max(WINDOW_MARGIN, keep?.width ?? 0) * 2));
-    this.applied = bars.time.length;
-    this.main.setData(this.allPoints());
-    this.syncMainPriceLineColor();
-    if (isBaseline(this.type) && bars.time.length) this.main.applyOptions({ baseValue: { type: "price", price: baselineValue(bars) } });
-    this.futureFrom = Number.NaN;
-    this.extendFuture();
-    // The first bars of a window open at the newest bar; later windows keep the user's place in time. Not animated: a
-    // window that comes during the animation would take its passing place for the user's.
-    if (keep) this.nav.restoreWindow(keep);
-    else if (bars.time.length) this.anchorToLatest(this.type === "footprint" ? footprintInitialSpacing(this.viewportWidth()) : undefined);
-    this.nav.finishPlacing(placing);
+    try {
+      this.bars = bars;
+      this.options = { ...this.options, box };
+      this.timeMap = new TimeMap(bars, this.future);
+      const last = bars.time.length - 1;
+      // The series window starts from the same slot the view will be restored to (exact inside the left runway too).
+      const restored = keep ? this.nav.restoredFrom(keep, grewOlder) : null;
+      const target = !keep ? last - 200 : restored ?? ((keep.following && !grewOlder) || keep.from === null ? last - keep.right - keep.width : this.timeMap.toLogical(keep.from) ?? 0);
+      // A restored slot past the window (a window that dropped the bars the view was on) falls back to the newest bars
+      // the window has: the series window never starts past the bars it holds, and no empty row time reaches the scale.
+      const from = keep && target > last && last >= 0 ? Math.max(0, last - keep.width) : target;
+      this.firstRow = Math.min(bars.time.length, Math.max(0, Math.floor(from - Math.max(WINDOW_MARGIN, keep?.width ?? 0) * 2)));
+      this.applied = bars.time.length;
+      this.main.setData(this.allPoints());
+      this.syncMainPriceLineColor();
+      if (isBaseline(this.type) && bars.time.length) this.main.applyOptions({ baseValue: { type: "price", price: baselineValue(bars) } });
+      this.futureFrom = Number.NaN;
+      this.extendFuture();
+      // The first bars of a window open at the newest bar; later windows keep the user's place in time. Not animated: a
+      // window that comes during the animation would take its passing place for the user's.
+      if (keep) this.nav.restoreWindow(keep, grewOlder);
+      else if (bars.time.length) this.anchorToLatest(this.type === "footprint" ? footprintInitialSpacing(this.viewportWidth()) : undefined);
+    } finally {
+      // The range the window asked for is reported even when the engine refused part of it: a frame left "placing"
+      // would swallow every later range event, and the next window would restore a stale place.
+      this.nav.finishPlacing(placing);
+    }
   }
 
   /** The bars object grew or its last bar changed in place; drawn on the next frame. */
@@ -283,7 +309,7 @@ export class ChartView implements DrawingSurface {
   private readonly moveWindow = () => {
     const range = this.chart.timeScale().getVisibleLogicalRange();
     if (!range) return;
-    const first = Math.max(0, Math.floor(range.from - 2 * Math.max(WINDOW_MARGIN, range.to - range.from)));
+    const first = Math.min(this.bars.time.length, Math.max(0, Math.floor(range.from - 2 * Math.max(WINDOW_MARGIN, range.to - range.from))));
     if (first === this.firstRow) return;
     // Every time stays on the scale throughout (else the view would slide): the whitespace grows before the series give
     // up their first rows, and shrinks after they took them.
@@ -626,7 +652,7 @@ export class ChartView implements DrawingSurface {
   onAlertLayout(listener: () => void): () => void { return this.overlays.onPaint(listener); }
   setAlertLook(look: AlertLook): void { this.overlays.setAlertLook(look); }
   setLastPrice(label: boolean, line: boolean): void { this.overlays.setLastPrice(label, line); }
-  setWatermark(text: string | null): void { this.overlays.setWatermark(text); }
+  setWatermark(text: string | null, align: "left" | "center" = "center"): void { this.overlays.setWatermark(text, align); }
   setCountdown(closeTime: number | null): void { this.overlays.setCountdown(closeTime); }
   screenshot(): HTMLCanvasElement { return this.chart.takeScreenshot(true); }
 

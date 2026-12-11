@@ -243,7 +243,7 @@ class ChartApp:
 
     async def backfill(self, workspace, body):
         self.charts.entry(workspace, body.chartId)
-        return await self.flow(workspace, body.chartId).backfill(body.to, body.bars)
+        return await self.flow(workspace, body.chartId).backfill(body.to, body.bars, body.after, body.ahead)
 
     async def set_view(self, workspace, body):
         self.charts.entry(workspace, body.chartId)

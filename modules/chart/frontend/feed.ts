@@ -20,13 +20,18 @@ type BarsItem = Extract<ChartItem, { type: "bars" }>;
 type IndicatorItem = Extract<ChartItem, { type: "indicator" }>;
 type ComparisonItem = Extract<ChartItem, { type: "comparison" }>;
 
-export const MAX_BARS = 30_000;
+/** Bars held in memory per chart, mirroring the backend's resident budget (wire.RESIDENT_BUDGET).
+ *  History itself is unlimited: past the budget the oldest rows drop (hasMoreBefore stays true and
+ *  scrolling back re-fetches them), so this caps memory, not how far back the chart can go. */
+export const MAX_BARS = 100_000;
 
 export class ChartFeed {
   lastReceivedAt: number | null = null;
   bars: Bars = emptyBars();
   priceFormat: PriceFormat = { precision: 2, minMove: 0.01 };
   hasMoreBefore = false;
+  /** The window slid back past the budget: Market has newer bars than the newest loaded one. */
+  hasMoreAfter = false;
   limitReached = false;
   /** True while the latest replace is a temporary filling page before Market's full initial window arrives. */
   partial = false;
@@ -86,6 +91,7 @@ export class ChartFeed {
       this.bars = rows;
       this.priceFormat = item.priceFormat!;
       this.hasMoreBefore = item.hasMoreBefore === true;
+      this.hasMoreAfter = item.hasMoreAfter === true;
       this.limitReached = item.limitReached === true;
       this.partial = item.partial === true;
       this.boxSize = item.boxSize ?? null;
@@ -116,8 +122,7 @@ export class ChartFeed {
           data.barIndexOffset = (data.barIndexOffset ?? 0) + drop;
         }
         for (const data of this.comparisons.values()) data.value.splice(0, drop);
-        this.hasMoreBefore = true;
-        this.limitReached = true;
+        this.hasMoreBefore = true;  // dropped oldest rows stay reachable: extend() re-fetches them (no limit)
         trimmed = true;
       }
       this.applyForming();
@@ -146,7 +151,7 @@ export class ChartFeed {
     this.forming = null;
     this.hasForming = false;
     this.bars = emptyBars();
-    this.hasMoreBefore = false; this.limitReached = false; this.partial = false; this.loaded = false;
+    this.hasMoreBefore = false; this.hasMoreAfter = false; this.limitReached = false; this.partial = false; this.loaded = false;
     for (const data of this.indicators.values()) Object.assign(data, { meta: [], values: {}, colors: {}, drawings: null, barIndexOffset: 0, received: false });
     for (const data of this.comparisons.values()) data.value = [];
     this.emit({ kind: "bars", replace: true });

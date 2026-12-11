@@ -123,7 +123,7 @@ _forming_io_locks: dict[str, threading.Lock] = {}
 _forming_feeds: dict[str, tuple[Path, list | None, bool, int]] = {}
 _STOP = object()
 _DRAWING_MODULES = (lib.line, lib.label, lib.box, lib.table, lib.polyline, lib.linefill)
-MAX_BARS = 30_000
+MAX_BARS = 100_000  # mirrors wire.RESIDENT_BUDGET: Pine covers the chart window's resident budget
 
 
 _protocol = sys.stdout

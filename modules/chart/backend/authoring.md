@@ -118,7 +118,7 @@ Inspect any built-in directly via `chart.read_indicator {"view":"one","name":"<i
 
 ## Limits
 
-- Chart window: latest 10,000 bars (up to 30,000 when backfilled). Alerts always use latest 10,000.
+- Chart window: latest 10,000 bars at open; backfill is unlimited in total (100,000 bars resident per chart, the window slides). Alerts always use latest 10,000.
 - At most 40 `(symbol, timeframe)` pairs per script.
 - Timeout: 120s for history, 10s per live bar (8s for `write_indicator` synthetic smoke run).
 - Alerts pin the indicator digest at creation; after updating an indicator, call `chart.write_alert {"operation":{"op":"update_latest","alertId":...,"revision":...}}` to upgrade an outdated alert.

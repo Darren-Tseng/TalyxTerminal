@@ -245,7 +245,6 @@ export function Legend({ ctx, panelId, chartId, onIndicatorSettings, rects }: { 
       {more}
     </div>}
     {expanded && more && <div className="chart-data-state">{details.slice(1).map((text, i) => <div key={i}>{text}</div>)}</div>}
-    {entry.atStart && feed.limitReached && <div className="chart-legend-row chart-data-state" title={t("Use a longer timeframe to see further back")}>{t("30,000 bar limit reached")}</div>}
     {document.comparisons.map((comparison, at) => <ComparisonRow key={comparison.id} ctx={ctx} chartId={chartId} entry={entry} comparison={comparison} color={comparison.color ?? comparisonColor(at)} index={index} />)}
     {!collapsed && document.indicators.filter(indicator => indicator.paneId === PRICE_PANE).map(row)}
     {document.indicators.some(indicator => indicator.paneId === PRICE_PANE) && <TxIconButton size="sm" className="chart-legend-toggle" label={collapsed ? t("Show indicator legend") : t("Hide indicator legend")}

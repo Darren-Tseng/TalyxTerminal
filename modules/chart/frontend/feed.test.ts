@@ -1,7 +1,7 @@
 /* A new window of bars leaves no indicator row lined up with the old one (the walkthrough's crash on backfill and on a
    symbol switch read old rows at new bar positions). */
 import { describe, expect, it } from "vitest";
-import { ChartFeed } from "./feed";
+import { ChartFeed, MAX_BARS } from "./feed";
 
 const bars = (times: number[]) => ({ type: "bars" as const, op: "replace" as const, replay: false, priceFormat: { precision: 2, minMove: 0.01 },
   time: times, closeTime: times.map(time => time + 60_000), open: times.map(() => 1), high: times.map(() => 2), low: times.map(() => 0.5), close: times.map(() => 1.5), volume: times.map(() => 10) });
@@ -86,11 +86,11 @@ describe("ChartFeed", () => {
     expect(events).toEqual([]);
   });
 
-  it("trims beyond 30,000 bars while preserving Pine drawings with barIndexOffset", () => {
+  it("trims beyond the resident budget while preserving Pine drawings with barIndexOffset", () => {
     const feed = new ChartFeed();
     const events: string[] = [];
     feed.listen(ev => events.push(`${ev.kind}:${"replace" in ev ? ev.replace : ""}`));
-    const n = 30_000;
+    const n = MAX_BARS;
     const arr = Array.from({ length: n }, (_, i) => i * 60_000);
     feed.takeBars({
       type: "bars", op: "replace", replay: false,
@@ -106,7 +106,9 @@ describe("ChartFeed", () => {
       type: "bars", op: "append", replay: false,
       time: [n * 60_000, (n + 1) * 60_000], closeTime: [0, 0], open: [1, 2], high: [1, 2], low: [1, 2], close: [1, 2], volume: [1, 2],
     });
-    expect(feed.bars.time.length).toBe(30_000);
+    expect(feed.bars.time.length).toBe(MAX_BARS);
+    expect(feed.hasMoreBefore).toBe(true);  // dropped rows stay reachable by extending back
+    expect(feed.limitReached).toBe(false);  // the budget slides, it is not a history limit
     expect(feed.bars.time[0]).toBe(2 * 60_000);
     expect(events.at(-1)).toBe("bars:true");
 

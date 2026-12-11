@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ModuleContext } from "@talyx/sdk";
-import { fetchOlderHistory, type HistoryHost } from "./bindingHistory";
+import { fetchOlderHistory, forwardChartHistory, historyWatermarkAlign, historyWatermarkText, nextBackfillBars, type HistoryHost } from "./bindingHistory";
 import { ChartFeed } from "../feed";
 import { clearDataLoading, setDataLoading, store, upsertAlert, type ChartEntry } from "../store";
 import type { Alert, ChartDocument, ChartState } from "../wire";
@@ -97,6 +97,85 @@ describe("dataLoading lifecycle and alert revision upsert", () => {
     expect(store.getState().charts.c1.dataLoading).toBe("history");
     clearDataLoading("c1", "history");
     expect(store.getState().charts.c1.dataLoading).toBeNull();
+  });
+
+  it("grows backfill steps geometrically (half the window, 5,000..50,000)", () => {
+    expect(nextBackfillBars(0)).toBe(5_000);
+    expect(nextBackfillBars(10_000)).toBe(5_000);
+    expect(nextBackfillBars(40_000)).toBe(20_000);
+    expect(nextBackfillBars(100_000)).toBe(50_000);
+    expect(nextBackfillBars(1_000_000)).toBe(50_000);
+  });
+
+  it("fetches forward only while the window has slid away from the live tail", () => {
+    const { feed, doc } = seedChart("s1");
+    const host: HistoryHost & { disposed: boolean } = {
+      ctx: {} as ModuleContext, chartId: "c1", document: doc, barsSeries: "s1", view: null,
+      disposed: false, backfilling: false, showFocus: vi.fn(), fetchOlder: vi.fn(),
+    };
+    forwardChartHistory(host);
+    expect(host.fetchOlder).not.toHaveBeenCalled();
+    feed.hasMoreAfter = true;
+    forwardChartHistory(host);
+    expect(host.fetchOlder).toHaveBeenCalledWith({ ahead: 5_000 });
+  });
+
+  it("settles a forward focus on the newest loaded bar when nothing loads (closure)", async () => {
+    const { feed, doc } = seedChart("s1");
+    (store.getState().charts.c1 as { focus: unknown }).focus = { at: 5_000 };
+    feed.hasMoreAfter = true;
+    const centerOn = vi.fn(() => true);
+    const ctx = {
+      routes: { fetch: vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ loaded: 0, reachedStart: false, limitReached: false, hasMoreAfter: true }) })) },
+    } as unknown as ModuleContext;
+    const host: HistoryHost & { disposed: boolean } = {
+      ctx, chartId: "c1", document: doc, barsSeries: "s1", view: null,
+      disposed: false, backfilling: false, showFocus: vi.fn(), fetchOlder: vi.fn(),
+    };
+    (host as { view: unknown }).view = { centerOn, showTimes: vi.fn() };
+    fetchOlderHistory(host, { after: 5_000 });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(centerOn).toHaveBeenCalledWith(2_000, false);
+    expect(store.getState().charts.c1.focus).toBeNull();
+  });
+
+  it("adds the no-earlier-data note to the watermark only at the far end of history", () => {
+    const base = { base: "BTCUSDT, 1M", loaded: true, hasMoreBefore: false, limitReached: false };
+    expect(historyWatermarkText({ ...base, from: -5 })).toContain("BTCUSDT, 1M");
+    expect(historyWatermarkText({ ...base, from: -5 })).toContain("No earlier data");
+    expect(historyWatermarkText({ ...base, from: 0 })).toContain("No earlier data");
+    expect(historyWatermarkText({ ...base, from: 5 })).toBe("BTCUSDT, 1M");
+    expect(historyWatermarkText({ ...base, hasMoreBefore: true, from: -5 })).toBe("BTCUSDT, 1M");
+    expect(historyWatermarkText({ ...base, loaded: false, from: -5 })).toBe("BTCUSDT, 1M");
+    expect(historyWatermarkText({ ...base, partial: true, from: -5 })).toBe("BTCUSDT, 1M");
+    expect(historyWatermarkText({ ...base, limitReached: true, from: -5 })).toBe("BTCUSDT, 1M");
+    expect(historyWatermarkText({ ...base, from: null })).toBe("BTCUSDT, 1M");
+    expect(historyWatermarkText({ ...base, base: null, from: -5 })).toBe("No earlier data");
+    expect(historyWatermarkText({ ...base, base: null, from: 5 })).toBeNull();
+  });
+
+  it("puts the watermark at the left edge only while the view is in the blank runway", () => {
+    expect(historyWatermarkAlign(-5)).toBe("left");
+    expect(historyWatermarkAlign(-0.2)).toBe("left");
+    expect(historyWatermarkAlign(0)).toBe("center");
+    expect(historyWatermarkAlign(5)).toBe("center");
+    expect(historyWatermarkAlign(null)).toBe("center");
+  });
+
+  it("re-derives the watermark when a fetch settles at the start with nothing loaded", async () => {
+    const { feed, doc } = seedChart("s1");
+    const updateWatermark = vi.fn();
+    const ctx = {
+      routes: { fetch: vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ loaded: 0, reachedStart: true, limitReached: false, hasMoreAfter: false }) })) },
+    } as unknown as ModuleContext;
+    const host: HistoryHost & { disposed: boolean } = {
+      ctx, chartId: "c1", document: doc, barsSeries: "s1", view: null,
+      disposed: false, backfilling: false, showFocus: vi.fn(), fetchOlder: vi.fn(), updateWatermark,
+    };
+    fetchOlderHistory(host, { bars: 500 });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(feed.hasMoreBefore).toBe(false);
+    expect(updateWatermark).toHaveBeenCalledTimes(1);
   });
 
   it("upserts updated alert revisions immediately without regressing newer revisions", () => {

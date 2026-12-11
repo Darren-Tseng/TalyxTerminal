@@ -12,6 +12,8 @@ import type { ChartDocument, ChartState } from "../wire";
 import { isDrawingVisibleOnTimeframe } from "./timeframes";
 import { keepsCenterOnTimeframe, visibleCenterTime } from "./timeframeCenter";
 import type { FeedEvent } from "../feed";
+import type { HistoryRange } from "./bindingHistory";
+
 
 export interface PendingFeedBatch {
   replace: boolean;
@@ -217,7 +219,7 @@ export interface FeedFlushHost {
   readonly keepCenterAt: number | null;
   setKeepCenter?(time: number | null): void;
   clearKeepCenter(): void;
-  fetchOlder?(range: { to: number } | { bars: number }): void;
+  fetchOlder?(range: HistoryRange): void;
   readonly series: BindingSeriesManager;
   documentChanged(chart: ChartState): void;
   scaleStale(): boolean;
@@ -233,15 +235,23 @@ export interface FeedFlushHost {
   onBarsReplaced(): void;
 }
 
-/** Apply one coalesced frame of document + feed events to ChartView, indicators, comparisons, overlays, and order flow. */
-export function flushFeedBatch(host: FeedFlushHost, pending: PendingFeedBatch, document: ChartState | null): void {
+/** Apply one coalesced frame of document + feed events to ChartView, indicators, comparisons, overlays, and order flow.
+    Returns false when the frame was held: the window it would place is still arriving in stream pieces. */
+export function flushFeedBatch(host: FeedFlushHost, pending: PendingFeedBatch, document: ChartState | null): boolean {
+  const feed = chartEntry(host.chartId).feed;
+  // A window bigger than one stream frame arrives as a replace of its first rows and appends of the rest
+  // (backend streams.split). That replace ends in the middle of the window, so placing the view against it
+  // restores a slot whose bars are not loaded yet: the engine keeps the range (it does not clamp a range past
+  // the data), the view ends up beyond the window's last bar, and every following piece drags it further by
+  // its rows — the chart jumps while the user scrolls history. Hold the frame until the whole window is on
+  // the feed, then set it once; the caller keeps the batch and flushes it again when the rest arrives.
+  if (feed.loaded && !feed.completeWindow) return false;
   const { replace, bars, format, indicators, comparisons } = pending;
   const viewBefore = host.view;
   if (document) host.documentChanged(document);
-  const feed = chartEntry(host.chartId).feed;
   if (!host.view) {
     if (replace && host.document && host.futureFor === host.document.series.seriesId) host.build();
-    return;
+    return true;
   }
   if (replace && host.view !== viewBefore) {
     // documentChanged already rebuilt the view directly on the replaced feed.bars (including centerOn/resetView/indicators).
@@ -252,7 +262,7 @@ export function flushFeedBatch(host: FeedFlushHost, pending: PendingFeedBatch, d
       && !feed.limitReached;
     if (!awaitingBackfill) host.backfilling = false;
     if (feed.bars.time.length > 0) host.onBarsReplaced();
-    return;
+    return true;
   }
   if (replace && host.scaleStale()) {
     const hasBars = feed.bars.time.length > 0;
@@ -274,12 +284,17 @@ export function flushFeedBatch(host: FeedFlushHost, pending: PendingFeedBatch, d
       if (!awaitingBackfill) host.clearKeepCenter();
       host.onBarsReplaced();
     }
-    return;
+    return true;
   }
   if (replace) {
     // A new window: every series is set again in this one pass (Lightweight Charts keeps per-series caches keyed by
     // bar index; a series left with the old indexes is read at positions it no longer has).
     const hasBars = feed.bars.time.length > 0;
+    // Market's first page for a newly switched series can be empty while it warms up: an empty window has nothing to
+    // show and would blank the chart the view is keeping until the real one arrives.
+    if (!hasBars && host.keepCenterAt !== null && host.fetchOlder) {
+      return true;
+    }
     const readyWindow = hasBars && !feed.partial;
     const seriesChanged = readyWindow && host.barsSeries !== (host.document?.series.seriesId ?? "");
     const brickNow = host.document ? BRICK_CHART_TYPES.has(host.document.chartType) : false;
@@ -290,6 +305,20 @@ export function flushFeedBatch(host: FeedFlushHost, pending: PendingFeedBatch, d
     });
     const pendingCenter = readyWindow && !seriesChanged && !brickChanged ? host.keepCenterAt : null;
     const center = keepCenter ? (host.keepCenterAt ?? visibleCenterTime(host.view)) : pendingCenter;
+    // The place to keep is older than this window (a timeframe switch deep in history opens on the newest bars; the rest
+    // is paged in by fetchOlder). The chart stays on the window it has, under the loading pill, until the backfill
+    // reaches the place: applying each intermediate page would hop the view through history page by page.
+    if (center !== null && readyWindow && center < feed.bars.time[0] && feed.hasMoreBefore && !feed.limitReached
+      && host.fetchOlder) {
+      host.setKeepCenter?.(center);
+      if (!host.backfilling) host.fetchOlder({ to: center });
+      return true;
+    }
+    // A filling page of the new series (Market's first answer while it builds the window) is not the place the view
+    // keeps: the full window decides it, so the tiny page neither moves the view nor flashes on the way.
+    if (!readyWindow && feed.partial && host.keepCenterAt !== null && host.fetchOlder) {
+      return true;
+    }
     host.view.setFormat(host.format());
     host.view.setBars(feed.bars, feed.boxSize);
     let centered = false;
@@ -315,7 +344,8 @@ export function flushFeedBatch(host: FeedFlushHost, pending: PendingFeedBatch, d
       host.barsBrick = brickNow;
       if (!awaitingBackfill) host.clearKeepCenter();
     }
-    host.backfilling = false;
+    // The history request owns this flag: it is cleared when the response settles (fetchOlderHistory), never here, or a
+    // replace arriving mid-request would let a second backfill start beside the first.
     if (awaitingBackfill && center !== null) host.fetchOlder?.({ to: center });
     if (host.document && host.document.instrument.calendarId !== "24_7" && host.calendarAnchoredAt === null && feed.bars.time.length) {
       host.reloadCalendarAnchored(host.document, feed.bars.time[feed.bars.time.length - 1]);
@@ -347,4 +377,5 @@ export function flushFeedBatch(host: FeedFlushHost, pending: PendingFeedBatch, d
     if (change.replace) existing.view.all();
     else existing.view.changed(change.from);
   }
+  return true;
 }

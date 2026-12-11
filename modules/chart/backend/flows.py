@@ -50,7 +50,7 @@ def bars_item(feed, op: str, start: int, end: int | None = None, replay: bool = 
         item["start"] = start
     if op == "replace":
         item.update(priceFormat=feed.price_format, hasMoreBefore=feed.has_more_before,
-                    limitReached=feed.limit_reached)
+                    hasMoreAfter=feed.has_more_after, limitReached=feed.limit_reached)
         if not feed.raw.whole.is_set():
             item["partial"] = True
         if feed.projected and feed.spec is not None:
@@ -69,6 +69,8 @@ class IndicatorBinding:
     def __call__(self, message: dict) -> None:
         if not self.replay and self.flow.replay is not None:
             return  # the replay's rows are on the stream; stopping it sends these again
+        if self.flow.muted:
+            return  # the backfill's single window follows with every indicator's rows again (resend)
         if not self.live():
             return
         if message["op"] == "error":
@@ -240,6 +242,8 @@ class ChartFlow:
         self._view_grace: asyncio.Task | None = None
         self.viewing: asyncio.Task | None = None
         self.failure: str | None = None  # why the document's bars did not open (its chart type, Market), while they have not
+        # A switched backfill holds the screen until its window is whole: the pages it reads are not separate screens.
+        self.muted: bool = False
 
     @property
     def current(self) -> bool:
@@ -631,8 +635,11 @@ class ChartFlow:
                 if self.view == view:
                     return
 
-    async def backfill(self, to: int | None, bars: int | None) -> dict:
+    async def backfill(self, to: int | None, bars: int | None,
+                       after: int | None = None, ahead: int | None = None) -> dict:
+        forward = after is not None or ahead is not None
         pinned: list = []
+        switched = False
         try:
             async with self.lock:
                 if self._closed or not self.current or self.feed is None:
@@ -648,10 +655,19 @@ class ChartFlow:
                 if (self._closed or not self.current or self.feed is None
                         or self.feed.raw is not base or self.feed_revision != revision or self.feed_spec != spec):
                     raise self.no_feed()
-                if not base.has_more_before or base.limit_reached:  # nothing older: no window of its own, no resend
-                    return {"loaded": 0, "reachedStart": not base.has_more_before, "limitReached": base.limit_reached}
+                if forward:
+                    if not base.has_more_after:  # already on the live tail: nothing newer, no resend
+                        return {"loaded": 0, "reachedStart": not base.has_more_before,
+                                "limitReached": False, "hasMoreAfter": False}
+                elif not base.has_more_before:  # nothing older: no window of its own, no resend
+                    return {"loaded": 0, "reachedStart": True, "limitReached": False,
+                            "hasMoreAfter": base.has_more_after}
                 if not self.extended:
                     self.extended = True
+                    switched = True
+                    # The flow takes its own window now; the pages read to fill it are one screen's worth of history,
+                    # not a window each (the switch's first page can still be Market's newest short window).
+                    self.muted = True
                     if not await self.switch_feed(self.document, self.feed_spec, self.feed_revision) or not self.current:
                         raise self.no_feed()
                     if self.feed is not None and self.feed.ready.is_set() and self.current:
@@ -664,7 +680,7 @@ class ChartFlow:
                     pinned.append(extended_base)
             # Perform network/disk backfill outside self.lock, then re-verify generation before returning.
             await extended_base.wait_whole(latest_rows=1)
-            result = await extended_base.backfill(to=to, bars=bars)
+            result = await extended_base.backfill(to=to, bars=bars, after=after, ahead=ahead)
             async with self.lock:
                 if (self._closed or not self.current or self.feed is None
                         or self.feed.raw is not extended_base or self.feed_revision != revision or self.feed_spec != spec):
@@ -692,15 +708,31 @@ class ChartFlow:
                             LOG.warning("Failed to release pinned feed %s during backfill cleanup: %s", getattr(feed, "key", feed), exc)
                             if first_error is None:
                                 first_error = exc
+            if switched:
+                self.muted = False
+                self.finish_backfill()
             if cancelled:
                 raise asyncio.CancelledError
             if first_error is not None and sys.exc_info()[0] is None:
                 raise first_error
 
+    def finish_backfill(self) -> None:
+        """After a switched backfill: one window for the screen (the pages it read built it), then each indicator's
+        rows again and the comparisons, in that order."""
+        if self._closed or self.replay is not None or not self.current or self.feed is None or not self.feed.ready.is_set():
+            return
+        self.on_replaced(self.feed)
+        for binding in self.bindings.values():
+            binding.resend()
+        for binding in self.comparisons.values():
+            binding.replace()
+        if self.feed.status is not None:
+            self.on_status(self.feed)
+
     # ── feed events ──
 
     def on_replaced(self, feed) -> None:
-        if self.replay is not None or not self.current:
+        if self.muted or self.replay is not None or not self.current:
             return
         self.replaced_sent = True
         self.out.put(bars_item(feed, "replace", 0))
@@ -713,7 +745,7 @@ class ChartFlow:
             self.schedule_follow()
 
     def on_appended(self, feed, count: int) -> None:
-        if self.replay is not None or not self.current or not self.replaced_sent:
+        if self.muted or self.replay is not None or not self.current or not self.replaced_sent:
             return
         start = len(feed.columns["time"]) - count
         self.out.put(bars_item(feed, "append", start))
@@ -721,11 +753,13 @@ class ChartFlow:
             binding.main_appended(start)
 
     def on_spliced(self, feed, start: int) -> None:
-        if self.replay is None and self.current and self.replaced_sent:
+        if not self.muted and self.replay is None and self.current and self.replaced_sent:
             self.out.put(bars_item(feed, "splice", start))
 
     def on_forming(self, feed) -> None:
-        if self.replay is None and self.current and self.replaced_sent and not feed.projected and feed.forming is not None:
+        if self.muted or self.replay is not None:
+            return
+        if self.current and self.replaced_sent and not feed.projected and feed.forming is not None:
             self.out.put({"type": "update", "replay": False, "bar": feed.forming})
             for binding in self.comparisons.values():
                 binding.latest()

@@ -42,7 +42,7 @@ from .projection import (
     ProjectionSpec,
     default_box_size,
 )
-from .wire import DEFAULT_WINDOW, MAX_WINDOW
+from .wire import DEFAULT_WINDOW, RESIDENT_BUDGET
 
 LOG = logging.getLogger(__name__)
 COLUMNS = wire_bars.FIELDS
@@ -58,7 +58,7 @@ def empty() -> dict:
 class Feed:
     projected = False
 
-    def __init__(self, hub: Hub, key: str, instrument: dict, series: dict, start: int | None, cap: int = MAX_WINDOW,
+    def __init__(self, hub: Hub, key: str, instrument: dict, series: dict, start: int | None, cap: int = RESIDENT_BUDGET,
                  reach: int | None = None):
         self.hub, self.key, self.instrument, self.series = hub, key, instrument, series
         self.start = start  # a scrolled-back window reaches back to here before it goes out
@@ -71,7 +71,8 @@ class Feed:
         self.realtime = False
         self.price_format = {"precision": 2, "minMove": 0.01}
         self.has_more_before = False
-        self.limit_reached = False
+        self.has_more_after = False  # the window slid back: Market has newer bars than its end
+        self.limit_reached = False  # always false now: the budget slides, it does not refuse
         self.syminfo: dict = {}
         self.listeners: list = []
         self.users = 0
@@ -86,6 +87,9 @@ class Feed:
         self._closed = False
         self._ended = False
         self.refills: set[asyncio.Task] = set()  # older spans Market could not give yet, asked again at its retryAt
+        # One window mutation at a time: a chart flow's backfill and a reach-back for a scrolled window can arrive
+        # together, and two paging loops on the same columns would read the same page twice and prepend it twice.
+        self.window_lock = asyncio.Lock()
 
     @property
     def raw(self) -> Feed:
@@ -208,6 +212,8 @@ class Feed:
         elif kind == "append":
             self.append(item["columns"])
         elif kind == "update":
+            if self.has_more_after:
+                return  # window slid into history: the live forming bar belongs to the tail it no longer holds
             self.forming = wire_bars.row(item["row"])
             self.forming_seq += 1
             self.notify("on_forming")
@@ -255,6 +261,8 @@ class Feed:
             self.renew()
             return
         if self.ready.is_set() and whole == self.whole.is_set() and (kept := self.extended_by(columns)) is not None:
+            if self.has_more_after:
+                return  # anchored in history: Market's catch-up is the tail's, re-read by extend_forward
             # Market merged a catch-up into a replace: the bars we have stand, the new ones append.
             self.append_columns({name: values[kept:] for name, values in columns.items()})
             self.forming = wire_bars.row(page["forming"]) if page["forming"] else None
@@ -271,6 +279,7 @@ class Feed:
             self._terms_retried = True
             self.terms = asyncio.create_task(self.read_increment())
         self.has_more_before = page["hasMoreBefore"]
+        self.has_more_after = False
         self.limit_reached = False
         if whole:
             # The older spans read again were read for the window this replace supersedes (reaching back below
@@ -298,7 +307,10 @@ class Feed:
     async def reach_back(self, to: int) -> int:
         """Older bars back to ``to``; the bars Market sent stand when it cannot give them."""
         try:
-            return (await self.extend(to=to))["loaded"]
+            # Newest-anchored: a scrolled-back or request.security window re-reads toward its
+            # start but never past its cap from the newest side (the user's own backfill slides
+            # instead, anchored at its target).
+            return (await self.extend(to=to, slide=False))["loaded"]
         except ContractError as error:
             LOG.warning("Could not reach %s back to %d: %s", self.key, to, error.message)
             return 0
@@ -325,6 +337,8 @@ class Feed:
         self.append_columns(wire_bars.columns(market))
 
     def append_columns(self, added: dict) -> None:
+        if self.has_more_after:
+            return  # anchored in history: live appends wait until extend_forward rejoins the tail
         prev_len = len(self.columns["time"])
         last = self.columns["time"][-1] if prev_len else -1
         keep = [index for index, time in enumerate(added["time"]) if time > last]
@@ -351,20 +365,32 @@ class Feed:
                 for name in ALL_COLUMNS:
                     if name in self.columns:
                         del self.columns[name][:drop]
-                self.has_more_before = True
-                self.limit_reached = True
+                self.has_more_before = True  # oldest dropped: still reachable by extending back
                 if self.start is not None and self.columns["time"]:
                     self.start = self.columns["time"][0]
             self.notify("on_appended", min(len(keep), len(self.columns["time"])))
 
-    async def extend(self, *, to: int | None = None, bars: int | None = None) -> dict:
+    async def extend(self, *, to: int | None = None, bars: int | None = None, slide: bool = True) -> dict:
         """Older bars from Market until the window starts at or before ``to`` or grew by ``bars``,
-        Market has nothing older, or the window holds its cap (30,000 bars for a chart)."""
+        or Market has nothing older. There is no total limit: past the resident budget the window
+        slides — the newest tail is dropped (``has_more_after``) and can be fetched forward again
+        with ``extend_forward``. Pages are 10,000 bars; prepending is a C-speed memmove bounded by
+        the budget, so reaching a far date costs one pass over the fetched pages."""
+        async with self.window_lock:
+            return await self._extend(to=to, bars=bars, slide=slide)
+
+    async def _extend(self, *, to: int | None, bars: int | None, slide: bool) -> dict:
         loaded = 0
-        while self.columns["time"] and len(self.columns["time"]) < self.cap and self.has_more_before:
+        while self.columns["time"] and self.has_more_before:
             if to is not None and self.columns["time"][0] <= to or bars is not None and loaded >= bars:
                 break
-            limit = min(10_000, self.cap - len(self.columns["time"]), *([bars - loaded] if bars is not None else []))
+            if not slide and len(self.columns["time"]) >= self.cap:
+                break  # newest-anchored reach (below): the cap is a stop, not a slide
+            limit = 10_000
+            if bars is not None:
+                limit = min(limit, bars - loaded)
+            if not slide:
+                limit = min(limit, self.cap - len(self.columns["time"]))
             first = self.columns["time"][0]
             page = await self.hub.market.older(self.instrument, self.series, first, limit)
             older = await asyncio.to_thread(wire_bars.columns, page["columns"])
@@ -378,9 +404,88 @@ class Feed:
                 self.columns[name][:0] = older[name]
             loaded += len(older["time"])
             self.has_more_before = page["hasMoreBefore"]
-        self.limit_reached = len(self.columns["time"]) >= self.cap
+            drop = len(self.columns["time"]) - self.cap
+            if drop > 0 and slide:
+                for name in ALL_COLUMNS:
+                    del self.columns[name][self.cap:]
+                self.has_more_after = True  # newest dropped: reachable again by extend_forward
+                self.forming = None  # the live forming bar belongs to the dropped tail, not this window
+        self.limit_reached = False
         self.start = self.columns["time"][0] if self.columns["time"] else self.start
-        return {"loaded": loaded, "reachedStart": not self.has_more_before, "limitReached": self.limit_reached}
+        return {"loaded": loaded, "reachedStart": not self.has_more_before,
+                "limitReached": False, "hasMoreAfter": self.has_more_after}
+
+    def _step_ms(self) -> int:
+        """The timeframe step, estimated from the window's own smallest bar gap."""
+        times = self.columns["time"]
+        tail = times[-1001:]
+        diffs = [b - a for a, b in zip(tail, tail[1:], strict=False) if b > a]
+        if diffs:
+            return min(diffs)
+        digits = "".join(ch for ch in self.series["timeframe"] if ch.isdigit())
+        count, unit = int(digits or 1), self.series["timeframe"][len(digits):]
+        step = {"s": 1_000, "m": 60_000, "h": 3_600_000, "d": 86_400_000,
+                "w": 604_800_000, "mo": 2_592_000_000, "y": 31_536_000_000}.get(unit)
+        return count * step if step is not None else 86_400_000
+
+    async def extend_forward(self, *, to: int | None = None, bars: int | None = None) -> dict:
+        """Newer bars from Market until the window ends at or after ``to`` or grew by ``bars``,
+        or Market has nothing newer (the live tail is rejoined: appends flow again). Pages are
+        read forward with span(), 10,000 at a time; past the resident budget the oldest side is
+        dropped instead (``has_more_before``). A page the source could only partly give schedules
+        a refill at Market's retryAt, like a backward page. An empty page for a ``to`` inside a
+        closure leaves ``has_more_after`` set (bars newer than ``to`` were dropped; the window
+        end is where that date belongs)."""
+        async with self.window_lock:
+            return await self._extend_forward(to=to, bars=bars)
+
+    async def _extend_forward(self, *, to: int | None, bars: int | None) -> dict:
+        loaded = 0
+        widened = 0
+        while self.columns["time"] and self.has_more_after:
+            if to is not None and self.columns["time"][-1] >= to or bars is not None and loaded >= bars:
+                break
+            last = self.columns["time"][-1]
+            remaining = bars - loaded if bars is not None else 10_000
+            # Estimate the time horizon of the remaining bars from the window's own step; widen
+            # it when a page comes back empty (a closure longer than the estimate, or the tail).
+            horizon = self._step_ms() * (remaining + 1) * (8 ** widened)
+            end = last + horizon
+            if to is not None:
+                end = min(end, to + 1)
+            page = await self.hub.market.span(self.instrument, self.series, last + 1, end)
+            newer = await asyncio.to_thread(wire_bars.columns, page["columns"])
+            if not self.columns["time"] or self.columns["time"][-1] != last:
+                continue  # the window moved meanwhile: ask from its new end
+            keep = [index for index, time in enumerate(newer["time"])
+                    if time > last and (to is None or time <= to)]
+            if not keep:
+                if retry_of(page) is not None:
+                    self.refill_later(page, last + 1, end)
+                    break  # Market says when; still detached until the refill (or a later fetch) lands
+                if to is None and widened < 2:
+                    widened += 1
+                    continue
+                if to is None:
+                    self.has_more_after = False  # nothing newer in a widened horizon: rejoined
+                break  # to set: no bars at or before it beyond the window stands (a closure)
+            widened = 0
+            if bars is not None:
+                keep = keep[:remaining]
+            self.refill_later(page, last + 1, end)  # heal any gap Market reported in this span
+            for name in ALL_COLUMNS:
+                column = self.columns.setdefault(name, [None] * len(self.columns["time"]))
+                column.extend(newer[name][index] if name in newer else None for index in keep)
+            loaded += len(keep)
+            drop = len(self.columns["time"]) - self.cap
+            if drop > 0:
+                for name in ALL_COLUMNS:
+                    del self.columns[name][:drop]
+                self.has_more_before = True
+        self.limit_reached = False
+        self.start = self.columns["time"][0] if self.columns["time"] else self.start
+        return {"loaded": loaded, "reachedStart": not self.has_more_before,
+                "limitReached": False, "hasMoreAfter": self.has_more_after}
 
     def refill_later(self, page: dict, start: int | None, end: int) -> None:
         """A page Market could not wholly give (a span neither its files nor its API gave): at Market's retryAt,
@@ -415,15 +520,19 @@ class Feed:
                 drop = len(self.columns["time"]) - self.cap
                 if drop > 0:
                     for name in ALL_COLUMNS:
-                        del self.columns[name][:drop]
+                        del self.columns[name][self.cap:]
+                    self.has_more_after = True
+                    self.forming = None
                 if not low:
                     self.has_more_before = page["hasMoreBefore"]
                     self.start = self.columns["time"][0]
                 self.notify("on_replaced")
             self.refill_later(page, start, end)
 
-    async def backfill(self, *, to: int | None, bars: int | None) -> dict:
-        result = await self.extend(to=to, bars=bars)
+    async def backfill(self, *, to: int | None = None, bars: int | None = None,
+                       after: int | None = None, ahead: int | None = None) -> dict:
+        result = await (self.extend_forward(to=after, bars=ahead) if after is not None or ahead is not None
+                        else self.extend(to=to, bars=bars))
         if result["loaded"]:
             self.notify("on_replaced")
         return result
@@ -561,6 +670,10 @@ class ProjectedFeed:
     def limit_reached(self) -> bool:
         return self.base.limit_reached
 
+    @property
+    def has_more_after(self) -> bool:
+        return self.base.has_more_after
+
     async def open(self) -> None:
         self.base.listeners.append(self)
         if self.base.ready.is_set():
@@ -683,7 +796,7 @@ class Hub:
         self.locks: dict[str, asyncio.Lock] = {}
 
     async def acquire(self, instrument: dict, series: dict, *, window_of: str | None = None, start: int | None = None,
-                      cap: int = MAX_WINDOW, chart_type: str = "candles", projection: dict | None = None,
+                      cap: int = RESIDENT_BUDGET, chart_type: str = "candles", projection: dict | None = None,
                       whole: bool = False, latest_rows: int | None = None) -> Feed | ProjectedFeed:
         """``window_of``: a chart's own window, reaching back as far as the standard one does when it
         starts. ``start``: a window that reaches back to that time once Market's is whole (``cap`` bars
@@ -703,7 +816,7 @@ class Hub:
         """The feed with one more user; one being opened when its opener is cancelled is not kept."""
         key = series["seriesId"] + (f"@{window_of}" if window_of else "") + (f"@from{start}" if start is not None else "")
         if chart_type in ("heikin_ashi", "renko", "kagi", "point_figure", "line_break", "range"):
-            base = await self.take(instrument, series, window_of, None, MAX_WINDOW, "candles", None)
+            base = await self.take(instrument, series, window_of, None, RESIDENT_BUDGET, "candles", None)
             try:
                 projected_key = f"{key}|{chart_type}|" + ",".join(f"{k}={projection[k]}" for k in sorted(projection))
                 lock = self.locks.setdefault(projected_key, asyncio.Lock())

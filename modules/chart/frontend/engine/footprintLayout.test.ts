@@ -368,6 +368,13 @@ describe("chartViewScale pure helpers", () => {
     expect(computeFutureWhitespaceTimes([], 0, { kind: "continuous", step: 1000 }, false, false)).toEqual([]);
   });
 
+  it("never puts an undefined time on the scale when the first row is past the bars", () => {
+    // A window that lost the view's bars can ask for rows past its own end: only the rows that exist go out.
+    const spare = computeFutureWhitespaceTimes([1000, 2000], 5, { kind: "continuous", step: 1000 }, true, false);
+    expect(spare).toEqual([{ time: 1000 }, { time: 2000 }]);
+    expect(spare.every(point => Number.isFinite(point.time))).toBe(true);
+  });
+
   it("guards non-negative margins, normal-spacing restoration, anchoring, and wheel zoom limits", () => {
     expect(clampNonNegativeScaleMargins(0, 100, 0.1, 0.08, true)).toEqual({ top: 0.1, bottom: 0 });
     expect(clampNonNegativeScaleMargins(-5, 100, 0.1, 0.08, true)).toEqual({ top: 0.1, bottom: 0.08 });

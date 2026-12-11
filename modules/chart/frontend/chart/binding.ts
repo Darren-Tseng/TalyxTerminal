@@ -16,10 +16,10 @@ import { post } from "../api";
 import { chartAction, chartEntry, commit, message, selectDrawing, setAtStart, setAutoScale, setExchangeZone, setHover, setPricePointer, setViewReady, store, upsertAlert, type PanelUi } from "../store";
 import type { ChartDocument, ChartState } from "../wire";
 import { isDailyOrLonger, timeframeLabel } from "./timeframes";
-import { keepsCenterOnTimeframe, visibleCenterTime } from "./timeframeCenter";
+import { keptCenterTime, keepsCenterOnTimeframe, visibleCenterTime } from "./timeframeCenter";
 import type { FeedEvent } from "../feed";
 import { OrderFlowController } from "./orderFlowController";
-import { ChartViewSync, backfillChartHistory, fetchOlderHistory, focusMatchesChart, isNonNegativeAsset, loadCalendarFuture, showChartFocus } from "./bindingHistory";
+import { ChartViewSync, backfillChartHistory, fetchOlderHistory, focusMatchesChart, forwardChartHistory, historyWatermarkAlign, historyWatermarkText, isNonNegativeAsset, loadCalendarFuture, showChartFocus, type HistoryRange } from "./bindingHistory";
 import { BindingEventsManager, BindingResearchManager, type EventMarkCallbacks } from "./bindingOverlays";
 import { BindingSeriesManager, createPendingFeedBatch, flushFeedBatch, recordFeedEvent, type FeedFlushHost } from "./bindingStream";
 
@@ -98,6 +98,10 @@ export class ChartBinding {
   private barsBrick = false;
   /** Visible center time captured when switching timeframes with `keepCenterOnTimeframe` enabled. */
   private keepCenterAt: number | null = null;
+  /** Watermark text last handed to the view (undefined: not yet); range events re-derive it, changes only re-set it. */
+  private watermarkText: string | null | undefined = undefined;
+  /** Watermark alignment last handed to the view, with the text (a runway view left-aligns it). */
+  private watermarkAlign: "left" | "center" = "center";
   private wheelZoom: number;
   private readonly alertLayoutListeners = new Set<() => void>();
   private stopViewAlertLayout: (() => void) | null = null;
@@ -382,6 +386,8 @@ export class ChartBinding {
   }
 
   private teardown(): void {
+    // The next view starts with no watermark: forget the cached text so the rebuild sets it again.
+    this.watermarkText = undefined;
     this.pointerPressed = false;
     this.dragCoasting = false;
     this.lastCoastRangeAt = 0;
@@ -418,8 +424,10 @@ export class ChartBinding {
     return this.view !== null && this.document !== null && JSON.stringify(this.view.scale.config) !== JSON.stringify(this.zone(this.document));
   }
 
-  /** The engine is built once bars and the exchange's zone are known, and again when the zone or date mode changes. */
-  private build(resetAfterBuild = false): void {
+  /** The engine is built once bars and the exchange's zone are known, and again when the zone or date mode changes.
+      `centerOverride` places the view at a time whatever the window's own place is: the deferred window of a
+      timeframe switch whose backfill found nothing older settles on the earliest bar it has that way. */
+  private build(resetAfterBuild = false, centerOverride?: number | null): void {
     const document = this.document!, feed = chartEntry(this.chartId).feed;
     const hasBars = feed.bars.time.length > 0;
     const readyWindow = hasBars && !feed.partial;
@@ -431,8 +439,16 @@ export class ChartBinding {
       timeframe: this.barsTimeframe,
     });
     const pendingCenter = readyWindow && !seriesChanged && !brickChanged ? this.keepCenterAt : null;
-    const center = keepCenter ? (this.keepCenterAt ?? visibleCenterTime(this.view)) : pendingCenter;
-    const awaitingBackfill = center !== null && readyWindow && center < feed.bars.time[0] && feed.hasMoreBefore && !feed.limitReached;
+    // A rebuild of the same series (a zone or date-mode change: the calendar's zone arriving, the display zone) keeps
+    // the place the view shows; opening at the newest bar is only for the first window and for another series.
+    const preserved = readyWindow && !seriesChanged && !brickChanged && this.view
+      ? (this.keepCenterAt ?? visibleCenterTime(this.view))
+      : null;
+    const center = centerOverride !== undefined
+      ? centerOverride
+      : keepCenter ? (this.keepCenterAt ?? visibleCenterTime(this.view)) : pendingCenter ?? preserved;
+    const awaitingBackfill = centerOverride === undefined && center !== null && readyWindow
+      && center < feed.bars.time[0] && feed.hasMoreBefore && !feed.limitReached;
     this.teardown();
     if (readyWindow) {
       this.barsSeries = document.series.seriesId;
@@ -519,6 +535,11 @@ export class ChartBinding {
       this.view.syncCenterOn(earliest);
       return;
     }
+    if (time > latest && feed.hasMoreAfter) {
+      this.keepCenterAt = time;
+      this.fetchOlder({ after: time });
+      return;
+    }
     this.keepCenterAt = null;
     if (!this.view.syncCenterOn(time) && time > latest) {
       this.view.syncCenterOn(latest);
@@ -579,14 +600,24 @@ export class ChartBinding {
         if (!this.pointerPressed && this.dragCoasting) this.lastCoastRangeAt = Date.now();
       }
       if (range && range.from < 30) this.backfill();
+      else if (range && this.view) {
+        const shown = this.view.visibleBars(), feedNow = chartEntry(this.chartId)?.feed;
+        if (shown && !shown.following && feedNow?.hasMoreAfter && range.to >= feedNow.bars.time.length - 30) {
+          forwardChartHistory(this.historyHost());
+        }
+      }
       setAtStart(this.chartId, range !== null && range.from < 1);
+      this.updateHistoryWatermark();
       this.updateAwayFromLatest();
       this.viewSync.send(this.view);
       this.orderFlow?.onVisibleRangeChanged();
-      if (interactive && range && this.events.visibleRange) {
-        const fromTime = view.timeMap.toTime(range.from);
+      if (interactive && range && range.to >= 0 && this.events.visibleRange) {
+        // Sync by real bars only: a runway view left of the first bar would otherwise broadcast extrapolated
+        // times that land siblings at fake dates (the engine keeps to >= 1, so toTime(range.to) stays real).
+        const fromIndex = Math.max(0, range.from);
+        const fromTime = view.timeMap.toTime(fromIndex);
         const toTime = view.timeMap.toTime(range.to);
-        const centerTime = view.timeMap.toTime((range.from + range.to) / 2);
+        const centerTime = view.timeMap.toTime(Math.max(fromIndex, (range.from + range.to) / 2));
         if (fromTime !== null && toTime !== null && centerTime !== null) {
           this.events.visibleRange({ fromTime, toTime, centerTime });
         }
@@ -621,7 +652,32 @@ export class ChartBinding {
     const scales = document.display.scales ?? {};
     this.view!.setLastPrice(scales.lastPriceLabel !== false, scales.lastPriceLine !== false);
     this.view!.setAlertLook(document.display.alertLine ?? {});
-    this.view!.setWatermark(document.display.appearance?.watermark ? `${document.instrument.displaySymbol}, ${timeframeLabel(document.series.timeframe!)}` : null);
+    this.updateHistoryWatermark();
+  }
+
+  /** The pane watermark in its three states: symbol only, symbol plus the no-earlier-data note at the far end
+      of history (view at or left of the first bar with nothing left to fetch), or the note alone. Re-derived on
+      range changes, document changes and history settles; the view is only touched when the text changes. */
+  private updateHistoryWatermark(): void {
+    if (!this.view || !this.document) return;
+    const feed = chartEntry(this.chartId)?.feed;
+    const base = this.document.display.appearance?.watermark
+      ? this.document.instrument.displaySymbol + ", " + timeframeLabel(this.document.series.timeframe!)
+      : null;
+    const from = typeof this.view.visibleRange === "function" ? (this.view.visibleRange()?.from ?? null) : null;
+    const text = historyWatermarkText({
+      base,
+      loaded: feed?.loaded ?? false,
+      partial: feed?.partial ?? false,
+      hasMoreBefore: feed?.hasMoreBefore ?? false,
+      limitReached: feed?.limitReached ?? false,
+      from,
+    });
+    const align = historyWatermarkAlign(from);
+    if (text === this.watermarkText && align === this.watermarkAlign) return;
+    this.watermarkText = text;
+    this.watermarkAlign = align;
+    if (typeof this.view.setWatermark === "function") this.view.setWatermark(text, align);
   }
 
   private drawingOptions() {
@@ -655,10 +711,14 @@ export class ChartBinding {
     this.research.load(document, () => this.view);
     const seriesChanged = !previous || previous.series.seriesId !== document.series.seriesId;
     if (seriesChanged) {
+      const centre = visibleCenterTime(this.view) ?? this.keepCenterAt;
+      // The store has already reset the feed for the new series, so the bars the view still shows are the ones to
+      // clamp against (a runway view reads an extrapolated time with no data in any timeframe).
+      const times = this.view?.barTimes?.() ?? chartEntry(this.chartId)?.feed.bars.time ?? [];
       this.keepCenterAt = keepsCenterOnTimeframe(document, {
         instrumentId: this.barsInstrument,
         timeframe: this.barsTimeframe,
-      }) ? (visibleCenterTime(this.view) ?? this.keepCenterAt) : null;
+      }) && centre !== null ? keptCenterTime(centre, times) : null;
       void chartAction(this.chartId, () => this.loadCalendar(document));
     }
     if (!this.view) { if (chartEntry(this.chartId).feed.loaded && this.futureFor === document.series.seriesId) this.build(); return; }
@@ -722,7 +782,7 @@ export class ChartBinding {
   };
 
   private queueFlush(): void {
-    if (!this.flushQueued) this.flushQueued = requestAnimationFrame(this.flushFeed);
+    if (!this.flushQueued) this.flushQueued = requestAnimationFrame(() => this.flushFeed());
   }
 
   private createFlushHost(): FeedFlushHost {
@@ -741,7 +801,7 @@ export class ChartBinding {
       get keepCenterAt() { return self.keepCenterAt; },
       setKeepCenter: (time: number | null) => { self.keepCenterAt = time; },
       clearKeepCenter: () => { self.keepCenterAt = null; },
-      fetchOlder: (range: { to: number } | { bars: number }) => self.fetchOlder(range),
+      fetchOlder: (range: HistoryRange) => self.fetchOlder(range),
       documentChanged: chart => this.documentChanged(chart),
       scaleStale: () => this.scaleStale(),
       build: reset => this.build(reset),
@@ -757,14 +817,19 @@ export class ChartBinding {
     };
   }
 
-  private readonly flushFeed = () => {
+  private flushFeed(): void {
     this.flushQueued = 0;
     if (this.disposed) return;
     const pending = this.pending, document = this.pendingDocument;
     this.pending = createPendingFeedBatch();
     this.pendingDocument = null;
-    flushFeedBatch(this.flushHost, pending, document);
-  };
+    if (flushFeedBatch(this.flushHost, pending, document)) return;
+    // A window split across stream frames is still arriving: keep this frame (nothing was applied) and flush it
+    // again with the whole window. The next piece queues the flush; a stream that dies mid-window reconnects with
+    // a fresh replace, so the pending frame is never lost.
+    this.pending = pending;
+    this.pendingDocument = document;
+  }
 
   private historyHost() {
     const self = this;
@@ -780,13 +845,14 @@ export class ChartBinding {
       get backfillToken() { return self.backfillToken; },
       set backfillToken(v: number) { self.backfillToken = v; },
       showFocus: () => this.showFocus(),
-      settleKeepCenter: (completedRange?: { to: number } | { bars: number }, failed?: boolean) => this.settleKeepCenter(completedRange, failed),
-      fetchOlder: (range: { to: number } | { bars: number }) => this.fetchOlder(range),
+      updateWatermark: () => this.updateHistoryWatermark(),
+      settleKeepCenter: (completedRange?: HistoryRange, failed?: boolean) => this.settleKeepCenter(completedRange, failed),
+      fetchOlder: (range: HistoryRange) => this.fetchOlder(range),
       onNotice: (title: string, detail: string) => this.onNotice?.(title, detail),
     };
   }
 
-  private settleKeepCenter(completedRange?: { to: number } | { bars: number }, failed = false): void {
+  private settleKeepCenter(completedRange?: HistoryRange, failed = false): void {
     const target = this.keepCenterAt;
     if (target === null) return;
     const feed = chartEntry(this.chartId)?.feed;
@@ -805,6 +871,12 @@ export class ChartBinding {
       return;
     }
     this.keepCenterAt = null;
+    // The window was never put on the engine (a timeframe switch waiting for history that did not come): take the
+    // newest window now, with the place to keep (clamped to its earliest bar) as its centre.
+    if (this.document && this.barsSeries !== "" && this.barsSeries !== this.document.series.seriesId) {
+      this.build(false, target);
+      return;
+    }
     const latest = feed.bars.time[feed.bars.time.length - 1];
     if (!this.view.centerOn(Math.max(target, earliest), false) && target > latest) {
       this.view.centerOn(latest, false);
@@ -814,5 +886,5 @@ export class ChartBinding {
 
   private showFocus(): void { showChartFocus(this.historyHost()); }
   private backfill(): void { backfillChartHistory(this.historyHost()); }
-  private fetchOlder(range: { to: number } | { bars: number }): void { fetchOlderHistory(this.historyHost(), range); }
+  private fetchOlder(range: HistoryRange): void { fetchOlderHistory(this.historyHost(), range); }
 }

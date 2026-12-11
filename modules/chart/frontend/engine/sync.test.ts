@@ -725,14 +725,17 @@ describe("Chart multi-chart sync & crosshair regression rules", () => {
     batch1.replace = true;
     flushFeedBatch(flushHost, batch1, null);
 
-    // Flush immediately chained request #2 for T2 = 10_000 without prematurely centering on T1.
+    // The window that arrived still does not reach T2 = 10_000: no premature centering, and the newer target is held.
     expect(centerOn).not.toHaveBeenCalled();
-    expect(requests).toEqual([{ chartId: "c3", to: 30_000 }, { chartId: "c3", to: 10_000 }]);
+    expect(requests).toEqual([{ chartId: "c3", to: 30_000 }]);
     expect(state.backfilling).toBe(true);
+    expect(state.keepCenterAt).toBe(10_000);
 
-    // Request #1's HTTP response settles late; stale token must NOT wipe request #2's backfilling or dataLoading state.
+    // Request #1's HTTP response settles; the waiting target chains request #2 for T2 (one paging loop at a time),
+    // and the request that settled must not wipe request #2's backfilling or dataLoading state.
     resolvers[0]({ loaded: true, reachedStart: false, limitReached: false });
     await new Promise(resolve => setTimeout(resolve, 0));
+    expect(requests).toEqual([{ chartId: "c3", to: 30_000 }, { chartId: "c3", to: 10_000 }]);
     expect(state.backfilling).toBe(true);
     expect(store.getState().charts.c3.dataLoading).toBe("history");
 

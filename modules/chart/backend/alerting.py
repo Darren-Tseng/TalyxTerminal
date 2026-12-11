@@ -34,7 +34,10 @@ from .pine.indicators import ALERT_CONDITION, Indicators, Pins
 from .store import Store
 from .timemap import TimeMap
 from .watchlists import MAX_CHART_WATCHLIST_MEMBERS, Watchlists, member_count
-from .wire import MAX_WINDOW
+
+# Alerts judge the newest bars (lookbacks are at most a few thousand, indicator warmup aside);
+# their tap keeps its own bounded history, decoupled from the chart window's resident budget.
+ALERT_WINDOW = 30_000
 
 LOG = logging.getLogger(__name__)
 KEEP_FIRED_MS = 90 * 24 * 3_600_000
@@ -264,7 +267,7 @@ class Tap:
                     col = self.values.setdefault(key, [None] * prev_len)
                     vals = incoming_values.get(key)
                     col.insert(idx, vals[pos] if vals is not None and pos < len(vals) else None)
-        drop = len(self.times) - MAX_WINDOW
+        drop = len(self.times) - ALERT_WINDOW
         if drop > 0:
             del self.times[:drop]
             for col in self.values.values():

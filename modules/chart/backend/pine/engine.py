@@ -36,7 +36,7 @@ DESCRIBE_SECONDS = 15.0
 SMOKE_SECONDS = 8.0
 RETIRE_SECONDS = 60.0  # a replaced history file stays this long: children of the runs it fed may still read it
 SLEEP_JUMP_SECONDS = 3.0  # monotonic gap larger than this indicates OS sleep/suspend/process freeze
-MAX_BARS = 30_000
+MAX_BARS = 100_000  # mirrors wire.RESIDENT_BUDGET: Pine covers the chart window's resident budget
 MAX_SECONDARY_BARS = 200_000
 POOL = min(8, max(2, (os.cpu_count() or 2) // 2))  # default worker processes
 
@@ -618,7 +618,7 @@ class PineEngine:
                         worker.process.send({"op": "feed_drop", "symbol": need[0], "timeframe": need[1]})
 
     def drop_series(self, key: str) -> None:
-        del self.feeds[key]
+        self.feeds.pop(key, None)  # a coalesced replace may never have reached set_series
         for worker in self.workers.values():
             if key in worker.series:
                 worker.series.discard(key)

@@ -14,6 +14,44 @@ const NON_NEGATIVE_ASSET_CLASSES = new Set(["equity", "tokenized_equity", "fund"
 export const FUTURE_BARS = 600;
 export const BACKFILL_BARS = 5000;
 
+/** One backfill step: half the loaded window (5000..50000). Each step resends the whole window
+ *  and reruns the indicators over it, so a fixed step makes scrolling far back quadratic; growing
+ *  steps reach any depth in O(log) steps with O(window) total traffic. The window slides past the
+ *  resident budget instead of stopping, so every step makes progress at any depth. */
+export function nextBackfillBars(currentRows: number): number {
+  return Math.min(50_000, Math.max(BACKFILL_BARS, Math.round(currentRows / 2)));
+}
+
+export type HistoryRange = { to: number } | { bars: number } | { after: number } | { ahead: number };
+
+export interface HistoryWatermarkState {
+  /** The symbol watermark text, or null when the Canvas watermark setting is off. */
+  base: string | null;
+  loaded: boolean;
+  partial?: boolean;
+  hasMoreBefore: boolean;
+  limitReached: boolean;
+  /** Logical from of the view (negative inside the left runway), or null when unreadable. */
+  from: number | null;
+}
+
+/** The pane watermark: at the far end of history (loaded window, nothing earlier to fetch, view at or left of
+    the first bar) the "No earlier data" note rides along so the blank runway says why it is blank;
+    anywhere else the plain symbol watermark (or none) shows. */
+export function historyWatermarkText(state: HistoryWatermarkState): string | null {
+  const atStart = state.loaded && !state.partial && !state.hasMoreBefore && !state.limitReached
+    && state.from !== null && state.from < 1;
+  if (!atStart) return state.base;
+  const note = t("No earlier data");
+  return state.base ? state.base + " \u00b7 " + note : note;
+}
+
+/** Where the watermark sits: at the left edge while the view is left of the first bar (the blank runway), so the note
+    reads in the empty space where the bars will land, and centred over the pane everywhere else. */
+export function historyWatermarkAlign(from: number | null): "left" | "center" {
+  return from !== null && from < 0 ? "left" : "center";
+}
+
 /** Whether prices for this asset class are strictly non-negative so Y-axis auto margins should not show negative ticks. */
 export function isNonNegativeAsset(assetClass?: string | null): boolean {
   return Boolean(assetClass && NON_NEGATIVE_ASSET_CLASSES.has(assetClass));
@@ -41,8 +79,11 @@ export interface HistoryHost {
   backfilling: boolean;
   backfillToken?: number;
   showFocus(): void;
-  settleKeepCenter?(completedRange?: { to: number } | { bars: number }, failed?: boolean): void;
-  fetchOlder(range: { to: number } | { bars: number }): void;
+  /** Re-derive the pane watermark after a history fetch settles (a loaded: 0 answer changes hasMoreBefore
+      without any new window, so no range event follows). */
+  updateWatermark?(): void;
+  settleKeepCenter?(completedRange?: HistoryRange, failed?: boolean): void;
+  fetchOlder(range: HistoryRange): void;
   onNotice?(title: string, detail: string): void;
 }
 
@@ -67,6 +108,11 @@ export function showChartFocus(host: HistoryHost): void {
       );
     }
   }
+  const last = feed.bars.time[feed.bars.time.length - 1];
+  if (last !== undefined && start > last && feed.hasMoreAfter) {
+    host.fetchOlder({ after: start });
+    return;
+  }
   focusChart(host.chartId, null);
   if ("at" in focus) view.centerOn(Math.max(focus.at, feed.bars.time[0] ?? focus.at));
   else view.showTimes(Math.max(focus.from, feed.bars.time[0] ?? focus.from), focus.to ?? feed.bars.time[feed.bars.time.length - 1]);
@@ -79,10 +125,21 @@ export function backfillChartHistory(host: HistoryHost): void {
   if (!entry?.chart) return;
   const feed = entry.feed;
   if (!feed.loaded || !feed.current || feed.partial || !feed.hasMoreBefore || feed.limitReached) return;
-  host.fetchOlder({ bars: BACKFILL_BARS });
+  host.fetchOlder({ bars: nextBackfillBars(feed.bars.time.length) });
 }
 
-export function fetchOlderHistory(host: HistoryHost, range: { to: number } | { bars: number }): void {
+/** Panned to the newest loaded bar of a slid-back window: Market's newer bars come forward as a
+    replace of the slid window (the live tail rejoins when the fetch reaches it). */
+export function forwardChartHistory(host: HistoryHost): void {
+  if (host.disposed) return;
+  const entry = chartEntry(host.chartId);
+  if (!entry?.chart) return;
+  const feed = entry.feed;
+  if (!feed.loaded || !feed.current || feed.partial || !feed.hasMoreAfter) return;
+  host.fetchOlder({ ahead: nextBackfillBars(feed.bars.time.length) });
+}
+
+export function fetchOlderHistory(host: HistoryHost, range: HistoryRange): void {
   if (host.backfilling) return;
   const feed = chartEntry(host.chartId).feed;
   if (!feed.loaded || !feed.current || feed.partial) return;
@@ -92,21 +149,35 @@ export function fetchOlderHistory(host: HistoryHost, range: { to: number } | { b
   const isCurrent = () => host.backfillToken === undefined || host.backfillToken === token;
   const seriesId = host.document?.series.seriesId;
   setDataLoading(host.chartId, "history");
-  const body = "to" in range ? { to: Math.round(range.to) } : { bars: Math.round(range.bars) };
+  const body = "to" in range ? { to: Math.round(range.to) }
+    : "after" in range ? { after: Math.round(range.after) }
+    : "ahead" in range ? { ahead: Math.round(range.ahead) }
+    : { bars: Math.round(range.bars) };
   post(host.ctx, "/charts/backfill", { chartId: host.chartId, ...body }).then(result => {
     if (host.disposed || !isCurrent() || feed !== chartEntry(host.chartId)?.feed || seriesId !== host.document?.series.seriesId) return;
     if (!result.loaded) {
       feed.hasMoreBefore = !result.reachedStart;
       feed.limitReached = result.limitReached;
+      feed.hasMoreAfter = result.hasMoreAfter === true;
       host.backfilling = false;
-      if ("to" in range) {
-        const pending = chartEntry(host.chartId)?.focus;
-        if (pending && focusMatchesChart(pending, host.document, host.barsSeries)) {
-          if (result.reachedStart || result.limitReached) host.showFocus();
-          else focusChart(host.chartId, null);
+      const pending = chartEntry(host.chartId)?.focus;
+      if (pending && focusMatchesChart(pending, host.document, host.barsSeries)) {
+        if (result.reachedStart || result.limitReached || (("after" in range || "ahead" in range) && !result.hasMoreAfter)) {
+          host.showFocus();
+        } else if ("after" in range || "ahead" in range) {
+          // Nothing loaded at or before the target (a closure, or Market retries later): settle
+          // on the newest loaded bar rather than leaving the focus pending.
+          focusChart(host.chartId, null);
+          const lastBar = feed.bars.time[feed.bars.time.length - 1];
+          if (lastBar !== undefined) host.view?.centerOn(lastBar, false);
+        } else {
+          focusChart(host.chartId, null);
         }
       }
       host.settleKeepCenter?.(range, false);
+      // After the settle: a loaded: 0 answer changed hasMoreBefore without any new window or range event,
+      // so the watermark re-derives here (in the real binding the settle centering may already have done so).
+      host.updateWatermark?.();
     }
   }).catch(error => {
     const current = chartEntry(host.chartId)?.feed;
@@ -124,6 +195,10 @@ export function fetchOlderHistory(host: HistoryHost, range: { to: number } | { b
     if (current?.feed === feed && (seriesId === undefined || current.chart?.document.series.seriesId === seriesId)) {
       clearDataLoading(host.chartId, "history");
     }
+    // The one-request guard is free again: a place still waiting for older history (a target set while this
+    // request was in flight, e.g. a second time-sync click) chains its own request now instead of waiting for
+    // the next window. A settle that already chained its request moved the token on, so this is a no-op then.
+    host.settleKeepCenter?.(range, false);
   });
 }
 

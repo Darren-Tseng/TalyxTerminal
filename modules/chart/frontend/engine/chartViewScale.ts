@@ -76,12 +76,26 @@ export const SUBPANE_SCALE_MARGINS = { top: 0.16, bottom: 0.14 } as const;
     moves when the view comes within one margin of its start or is more than four margins past it. */
 export const WINDOW_MARGIN = 1000;
 
-/** Where the view is, kept across a new window: following the newest bar (`right` bars of margin), else from a time. */
+/** Where the view is, kept across a new window: following the newest bar (`right` bars of margin), else from a time.
+    `fromLogical`/`anchorTime` anchor by slot, not by time: the logical `from` (negative inside the left runway,
+    before the first bar) and the first bar's time it counts from, so a prepended window restores the exact slot
+    (monthly bars have variable lengths; a time extrapolated into the runway would drift by a bar or more). */
 export interface TimeWindow {
   following: boolean;
   right: number;
   width: number;
   from: number | null;
+  fromLogical: number | null;
+  anchorTime: number | null;
+}
+
+/** Empty bar slots allowed left of the first bar while earlier history loads (or is exhausted). With
+    fixLeftEdge off the engine itself stops the right edge at the first bars (its offset correction keeps
+    to >= 1), so the runway is just under one screen: panning/zooming can continue into the blank and the
+    new bars land where the user already scrolled to. The navigation controller clamps every range path
+    (pan, pinch, wheel, placing) to `-leftRunwaySlots(width)` as a safety net matching that wall. */
+export function leftRunwaySlots(visibleWidth: number): number {
+  return Math.max(0, Math.ceil(Math.max(1, visibleWidth)) - 1);
 }
 
 export interface WheelRangeState {
@@ -104,6 +118,8 @@ export interface WheelZoomInput {
   anchor?: number | null;
   /** Pointer horizontal position as a fraction of plot width (`0` at left edge, `1` at right edge). */
   anchorRatio?: number;
+  /** Lowest logical `from` allowed (negative inside the left runway); defaults to 0 (first bar at the edge). */
+  minFrom?: number;
 }
 
 /** Decide whether leaving Footprint should restore normal candlestick barSpacing, including on narrow/860px viewports. */
@@ -134,17 +150,18 @@ export function clampNonNegativeScaleMargins(
 }
 
 /** Compute the next logical range and target barSpacing for a wheel event, aligned with Lightweight Charts'
-    `barSpacing = width / (to - from + 1)` and `fixLeftEdge` (`from >= 0`) so zooming is strictly monotonic. */
+    `barSpacing = width / (to - from + 1)` and the left runway bound (`from >= minFrom`) so zooming is strictly monotonic. */
 export function computeWheelRange({
-  range, spacing, width, appliedBars, deltaX, deltaY, deltaMode, sensitivity = DEFAULT_WHEEL_ZOOM, anchor, anchorRatio,
+  range, spacing, width, appliedBars, deltaX, deltaY, deltaMode, sensitivity = DEFAULT_WHEEL_ZOOM, anchor, anchorRatio, minFrom: minFromInput = 0,
 }: WheelZoomInput): WheelRangeState {
   const safeWidth = Math.max(1, width);
   const safeSpacing = Math.max(MIN_BAR_SPACING, spacing);
+  const minFrom = Math.min(0, minFromInput);
   if (Math.abs(deltaX) > Math.abs(deltaY)) {
     const shift = deltaX / safeSpacing;
     const span = Math.max(0, range.to - range.from);
-    const maxFrom = appliedBars >= 2 ? appliedBars - 2 : Math.max(0, range.from);
-    const from = Math.max(0, Math.min(Math.max(range.from, maxFrom), range.from + shift));
+    const maxFrom = appliedBars >= 2 ? appliedBars - 2 : Math.max(minFrom, range.from);
+    const from = Math.max(minFrom, Math.min(Math.max(range.from, maxFrom), range.from + shift));
     return { from, to: from + span, spacing: safeSpacing };
   }
   if (deltaY === 0) return { from: range.from, to: range.to, spacing: safeSpacing };
@@ -160,7 +177,7 @@ export function computeWheelRange({
   if (deltaY < 0 && safeSpacing >= upperSpacing - 1e-9) {
     return { from: range.from, to: range.to, spacing: safeSpacing };
   }
-  if (deltaY > 0 && safeSpacing <= minSpacing + 1e-9 && range.from <= 1e-9) {
+  if (deltaY > 0 && safeSpacing <= minSpacing + 1e-9 && range.from <= minFrom + 1e-9) {
     return { from: range.from, to: range.to, spacing: safeSpacing };
   }
   const targetSpacing = Math.max(minSpacing, Math.min(upperSpacing, safeSpacing * factor));
@@ -170,13 +187,15 @@ export function computeWheelRange({
   const span = Math.max(0, safeWidth / targetSpacing - 1);
   if (anchor !== undefined && anchor !== null && Number.isFinite(anchor) && anchorRatio !== undefined && Number.isFinite(anchorRatio)) {
     // Exact Lightweight Charts coordinate formula: x=0 -> from - 0.5, x=width -> to + 0.5, visibleBars = span + 1.
-    // Clamp from >= 0 so zooming near the left edge never fights fixLeftEdge.
+    // Clamp at the runway bound so zooming near the left edge stops at the same wall as panning.
     const ratio = Math.max(0, Math.min(1, anchorRatio));
-    const from = Math.max(0, anchor + 0.5 - ratio * (span + 1));
+    const from = Math.max(minFrom, anchor + 0.5 - ratio * (span + 1));
     return { from, to: from + span, spacing: targetSpacing };
   }
-  const to = Math.max(range.to, span);
-  return { from: to - span, to, spacing: targetSpacing };
+  // No pointer anchor: keep the right edge fixed, clamped at the runway bound (zooming out from inside the
+  // runway widens leftwards into it instead of snapping back to the first bar).
+  const from = Math.max(minFrom, range.to - span);
+  return { from, to: from + span, spacing: targetSpacing };
 }
 
 /** Comfortable TradingView-like initial footprint bar spacing (~18–26 columns on screen). */
@@ -224,7 +243,9 @@ export function computeFutureWhitespaceTimes(
   const last = barTimes[barTimes.length - 1];
   if (last === undefined) return [];
   const times: { time: number }[] = [];
-  for (let index = 0; index < firstRow; index++) times.push({ time: barTimes[index] });
+  // Only rows that exist: a first row past the window (a window that lost the view's bars) must not put an undefined
+  // time on the scale — Lightweight Charts would read the internal time of it and fail the whole paint.
+  for (let index = 0; index < firstRow && index < barTimes.length; index++) times.push({ time: barTimes[index] });
   if (!isSnapshot && !isBrick) {
     if (future.kind === "continuous") {
       for (let step = 1; step <= FUTURE_AHEAD; step++) times.push({ time: last + step * future.step });
@@ -272,7 +293,9 @@ export function buildChartOptions(
       minBarSpacing: MIN_BAR_SPACING,
       enableConflation: false,
       shiftVisibleRangeOnNewBar: false,
-      fixLeftEdge: true,
+      // Interactive charts leave the left edge free: the view scrolls into the runway left of the first bar while
+      // earlier history loads (the navigation controller bounds it). Snapshots keep the first bar pinned.
+      fixLeftEdge: !!options.snapshot,
       fixRightEdge: !!options.snapshot,
       lockVisibleTimeRangeOnResize: !!options.snapshot,
     },
