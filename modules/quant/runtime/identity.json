@@ -2,9 +2,18 @@
   "python": "3.12",
   "qlibCommit": "54355232463878d2eebb91fe0ee5fa7fa1f5976c",
   "qlib": {
-    "path": "wheels/pyqlib-0.9.8-1talyx-cp312-cp312-win_amd64.whl",
-    "sha256": "2264af80cc08a419ea5ee89ab4bd07e3334cbd03ee42c8674d434cb1df48d475",
-    "upstreamSha256": "7f7d82c5338adc9a1a87c3276f805e20e830d430e920b8185a7d8b7b68ad1f87"
+    "platforms": {
+      "win_amd64": {
+        "path": "wheels/pyqlib-0.9.8-1talyx-cp312-cp312-win_amd64.whl",
+        "sha256": "2264af80cc08a419ea5ee89ab4bd07e3334cbd03ee42c8674d434cb1df48d475",
+        "upstreamSha256": "7f7d82c5338adc9a1a87c3276f805e20e830d430e920b8185a7d8b7b68ad1f87"
+      },
+      "macosx_11_0_arm64": {
+        "path": "wheels/pyqlib-0.9.8-1talyx-cp312-cp312-macosx_11_0_arm64.whl",
+        "sha256": "ede46c330b95135e9fd3c1faa531787ed3c80ebe8426eb4bb87d6423e6716e0a",
+        "upstreamSha256": "42d116837c3bfe10f268edf4b73936a9f89229896be63d72d495f24f65b1ac64"
+      }
+    }
   },
   "alphalens": {
     "path": "wheels/alphalens_reloaded-0.5.1-1talyx-py3-none-any.whl",
@@ -12,18 +21,34 @@
     "upstreamSha256": "1455c630a8a5822bcbc605c08d6ddab37360f27a317c8b64e936be6bc1d50c66"
   },
   "source": {
+    "builds": {
+      "win_amd64": {
+        "exit_code": 0,
+        "elapsed_seconds": 29.93,
+        "compiler": "MSVC 14.44.35207 Hostx64/x64 (tools/native-build/assets.lock.json)",
+        "wheel": [
+          {
+            "file": "pyqlib-0.9.8-cp312-cp312-win_amd64.whl",
+            "sha256": "7f7d82c5338adc9a1a87c3276f805e20e830d430e920b8185a7d8b7b68ad1f87"
+          }
+        ]
+      },
+      "macosx_11_0_arm64": {
+        "platform": "macos",
+        "exit_code": 0,
+        "elapsed_seconds": 8.61,
+        "compiler": "clang (Xcode SDK, -mmacosx-version-min=11.0, arm64)",
+        "wheel": [
+          {
+            "file": "pyqlib-0.9.8-cp312-cp312-macosx_11_0_arm64.whl",
+            "sha256": "42d116837c3bfe10f268edf4b73936a9f89229896be63d72d495f24f65b1ac64"
+          }
+        ]
+      }
+    },
     "commit": "54355232463878d2eebb91fe0ee5fa7fa1f5976c",
     "version": "0.9.8",
-    "source_sha256": "2630d3b12feaef95665c2f2127814768593e6850847a88bf4a7ddf8b4dbadec1",
-    "exit_code": 0,
-    "elapsed_seconds": 29.93,
-    "compiler": "MSVC 14.44.35207 Hostx64/x64 (tools/native-build/assets.lock.json)",
-    "wheel": [
-      {
-        "file": "pyqlib-0.9.8-cp312-cp312-win_amd64.whl",
-        "sha256": "7f7d82c5338adc9a1a87c3276f805e20e830d430e920b8185a7d8b7b68ad1f87"
-      }
-    ]
+    "source_sha256": "2630d3b12feaef95665c2f2127814768593e6850847a88bf4a7ddf8b4dbadec1"
   },
   "skfolio": {
     "version": "1.8.1",

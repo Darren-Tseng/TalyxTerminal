@@ -1,7 +1,10 @@
 """Apply the two approved presentation/calendar patches to fixed native wheels.
 
-The Qlib wheel is built from the recorded v0.9.8 commit with the existing
-Microsoft tools; this recipe reuses that wheel and retains upstream metadata.
+The Qlib wheel is built from the recorded v0.9.8 commit by `modules/quant/runtime/build_qlib_upstream.py` with the
+platform's own compiler (MSVC on Windows, clang on macOS); this recipe reuses that wheel, patches it and retains
+upstream metadata. The research locks are resolved per platform: the unsuffixed `research.pins.txt` / `research.lock`
+are the Windows ones, and `--platform macos` writes `research-macos.*` from the same pinned dependency set minus the
+Windows-only packages.
 """
 from __future__ import annotations
 
@@ -12,8 +15,10 @@ import difflib
 import hashlib
 import io
 import json
+import os
 import shutil
 import subprocess
+import sys
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -21,6 +26,22 @@ from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / "modules/quant/runtime"
+
+# Per platform: the binary tag that selects the upstream/patched wheel, the uv resolution platform, and the research
+# pins/lock names. The unsuffixed names stay the Windows ones so an existing checkout keeps resolving.
+PLATFORMS = {
+    "windows": {"tag": "win_amd64", "uv": "windows", "pins": "research.pins.txt", "lock": "research.lock"},
+    # The macOS floor comes from the pinned research packages: Open Source Risk Engine 1.8.16.0 ships its cp312 arm64
+    # wheel as macosx_14_0 and uv resolves aarch64-apple-darwin for macOS 13.0, so the lock asks for 14.0 explicitly.
+    "macos": {"tag": "macosx_11_0_arm64", "uv": "aarch64-apple-darwin", "pins": "research-macos.pins.txt", "lock": "research-macos.lock", "target": "14.0"},
+}
+# Pinned dependencies that only exist on Windows (the platform's own IPC/console/colouring packages).
+WINDOWS_ONLY = {"pywin32", "pywinpty", "win32-setctime"}
+
+
+def current_platform():
+    """The platform this checkout is running on, named as in PLATFORMS."""
+    return "macos" if sys.platform == "darwin" else "windows"
 
 
 def bundled_uri(path):
@@ -158,23 +179,55 @@ def patched_wheel(upstream, modifications):
             entry.external_attr = 0o644 << 16
             archive.writestr(entry, content)
     (RUNTIME / "patches").mkdir(exist_ok=True)
-    (RUNTIME / "patches" / (parts[0] + ".patch")).write_text("".join(patches), encoding="utf-8")
+    record = RUNTIME / "patches" / (parts[0] + ".patch")
+    text = "".join(patches)
+    # Keep the committed file when only its line endings would change (the Windows-era record used CRLF).
+    if not record.is_file() or record.read_text(encoding="utf-8").replace("\r\n", "\n") != text:
+        record.write_text(text, encoding="utf-8", newline="\n")
     return {"path": "wheels/" + filename, "sha256": hashlib.sha256(target.read_bytes()).hexdigest(), "upstreamSha256": hashlib.sha256(upstream.read_bytes()).hexdigest()}
+
+
+def platform_identity(previous):
+    """The identity with a per-platform Qlib wheel and build record, adopting the flat single-platform record of the
+    Windows-only era instead of dropping the identity of the wheels that are already committed."""
+    if "platforms" in previous.get("qlib", {}):
+        return previous
+    for key in ("qlib", "source"):
+        if key not in previous:
+            previous[key] = {}
+    identity = {**previous, "qlib": {"platforms": {}}, "source": {"builds": {}}}
+    if "path" in previous["qlib"]:
+        identity["qlib"]["platforms"]["win_amd64"] = {key: previous["qlib"][key] for key in ("path", "sha256", "upstreamSha256") if key in previous["qlib"]}
+        record = {key: value for key, value in previous["source"].items() if key not in {"commit", "version", "source_sha256"}}
+        if record:
+            identity["source"]["builds"]["win_amd64"] = record
+    for key in ("commit", "version", "source_sha256"):
+        if key in previous["source"]:
+            identity["source"][key] = previous["source"][key]
+    return identity
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--handoff", type=Path, help="Optional explicit import directory for new upstream materials")
+    parser.add_argument("--platform", choices=sorted(PLATFORMS), default=current_platform(), help="Which platform's wheel to publish and which research lock to resolve")
     args = parser.parse_args()
+    chosen = PLATFORMS[args.platform]
     handoff = args.handoff.resolve() if args.handoff else RUNTIME
     upstream = RUNTIME / "upstream"
     upstream.mkdir(parents=True, exist_ok=True)
-    qlib_wheel = next(upstream.glob("pyqlib*.whl"), None)
-    if qlib_wheel is None:
-        if not args.handoff:
-            raise RuntimeError("Missing upstream Qlib wheel; rebuild with modules/quant/runtime/build_qlib_upstream.py and explicitly import its output with --handoff.")
-        qlib_wheel = next((handoff / "wheels").glob("pyqlib*.whl"))
-        shutil.copy2(qlib_wheel, upstream / qlib_wheel.name)
+    recorded = json.loads((RUNTIME / "identity.json").read_text())
+    qlib_wheel = next(upstream.glob(f"pyqlib*-{chosen['tag']}.whl"), None)
+    if args.handoff:
+        # The handoff is the build that was just made: it replaces the imported upstream wheel of that platform.
+        imported = next((handoff / "wheels").glob(f"pyqlib*-{chosen['tag']}.whl"))
+        for stale in upstream.glob(f"pyqlib*-{chosen['tag']}.whl"):
+            if stale.name != imported.name:
+                stale.unlink()
+        shutil.copy2(imported, upstream / imported.name)
+        qlib_wheel = upstream / imported.name
+    elif qlib_wheel is None:
+        raise RuntimeError("Missing upstream Qlib wheel; rebuild with modules/quant/runtime/build_qlib_upstream.py and explicitly import its output with --handoff.")
     alphalens_wheel = upstream / "alphalens_reloaded-0.5.1-py3-none-any.whl"
     if not alphalens_wheel.exists():
         metadata = json.load(urllib.request.urlopen("https://pypi.org/pypi/alphalens-reloaded/0.5.1/json"))
@@ -193,21 +246,39 @@ def main():
             "qlib/contrib/model/pytorch_add.py": qlib_add_patch,
         },
     )
-    alphalens = patched_wheel(alphalens_wheel, {"alphalens/performance.py": alphalens_performance, "alphalens/tears.py": alphalens_tears})
+    # The Alphalens patch is platform-independent: a platform whose committed wheel still matches its identity reuses
+    # it instead of rewriting bytes the other platforms' locks pin.
+    recorded_alphalens = recorded.get("alphalens", {})
+    committed = RUNTIME / recorded_alphalens["path"] if recorded_alphalens.get("path") else None
+    if committed is not None and committed.is_file() and hashlib.sha256(committed.read_bytes()).hexdigest() == recorded_alphalens.get("sha256"):
+        alphalens = recorded_alphalens
+    else:
+        alphalens = patched_wheel(alphalens_wheel, {"alphalens/performance.py": alphalens_performance, "alphalens/tears.py": alphalens_tears})
     if not (upstream / "qlib-v0.9.8.tar.gz").exists():
         shutil.copy2(handoff / "qlib-v0.9.8.tar.gz", upstream / "qlib-v0.9.8.tar.gz")
     # The other engines' entries (skfolio, QuantLib, ORE) are kept as recorded.
-    recorded = json.loads((RUNTIME / "identity.json").read_text())
-    identity = {**recorded, "python": "3.12", "qlibCommit": "54355232463878d2eebb91fe0ee5fa7fa1f5976c", "qlib": qlib, "alphalens": alphalens, "source": json.loads((handoff / "qlib-build.json").read_text()) if (handoff / "qlib-build.json").is_file() else recorded["source"]}
+    identity = platform_identity(recorded)
+    identity.update({"python": "3.12", "qlibCommit": "54355232463878d2eebb91fe0ee5fa7fa1f5976c", "alphalens": alphalens})
+    identity["qlib"]["platforms"][chosen["tag"]] = qlib
+    receipt = handoff / "qlib-build.json"
+    if receipt.is_file():
+        built = json.loads(receipt.read_text(encoding="utf-8"))
+        identity["source"]["builds"][chosen["tag"]] = {key: value for key, value in built.items() if key not in {"commit", "version", "source_sha256"}}
     (RUNTIME / "identity.json").write_text(json.dumps(identity, indent=2), encoding="utf-8")
-    requirements = (handoff / "research-dependencies.txt").read_text(encoding="utf-8") if (handoff / "research-dependencies.txt").is_file() else (RUNTIME / "research.pins.txt").read_text(encoding="utf-8")
-    requirements = "\n".join(line for line in requirements.splitlines() if not line.startswith("pyqlib @"))
-    requirements = "\n".join("alphalens-reloaded @ " + bundled_uri(RUNTIME / alphalens["path"]) if line.startswith("alphalens-reloaded @") else line for line in requirements.splitlines())
-    requirements += "\npyqlib @ " + bundled_uri(RUNTIME / qlib["path"]) + "\n"
-    pins = RUNTIME / "research.pins.txt"
-    pins.write_text(requirements, encoding="utf-8")
+    if chosen["pins"] == "research.pins.txt":
+        base = (handoff / "research-dependencies.txt").read_text(encoding="utf-8") if (handoff / "research-dependencies.txt").is_file() else (RUNTIME / "research.pins.txt").read_text(encoding="utf-8")
+    else:
+        # The same pinned dependency set as the Windows lock, minus the packages that only exist there.
+        base = (RUNTIME / "research.pins.txt").read_text(encoding="utf-8")
+        base = "".join(line for line in base.splitlines(True) if line.split("==")[0].strip() not in WINDOWS_ONLY)
+    requirements = [line for line in base.splitlines() if not line.startswith(("pyqlib @", "alphalens-reloaded @"))]
+    requirements.append("alphalens-reloaded @ " + bundled_uri(RUNTIME / alphalens["path"]))
+    requirements.append("pyqlib @ " + bundled_uri(RUNTIME / qlib["path"]))
+    pins = RUNTIME / chosen["pins"]
+    pins.write_text("\n".join(requirements) + "\n", encoding="utf-8")
+    environment = {**os.environ, "MACOSX_DEPLOYMENT_TARGET": chosen["target"]} if "target" in chosen else None
     # Run from the repository root: file:./ references and the lock header stay relative.
-    subprocess.run([shutil.which("uv"), "pip", "compile", pins.relative_to(ROOT).as_posix(), "--python-version", "3.12", "--python-platform", "windows", "--generate-hashes", "--no-deps", "--output-file", (RUNTIME / "research.lock").relative_to(ROOT).as_posix()], cwd=ROOT, check=True)
+    subprocess.run([shutil.which("uv"), "pip", "compile", pins.relative_to(ROOT).as_posix(), "--python-version", "3.12", "--python-platform", chosen["uv"], "--generate-hashes", "--no-deps", "--output-file", (RUNTIME / chosen["lock"]).relative_to(ROOT).as_posix()], cwd=ROOT, env=environment, check=True)
     print(json.dumps(identity))
 
 
