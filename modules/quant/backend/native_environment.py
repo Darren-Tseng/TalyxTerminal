@@ -24,7 +24,10 @@ from .work_records import digest
 # (file:./modules/quant/runtime/wheels/...). Locks copied into older projects
 # may still carry an absolute file:///<old root>/modules/quant/runtime/wheels/...
 # One research environment (research.lock) serves every research engine.
-RESEARCH_IMPORTS = ["qlib", "alphalens", "statsmodels", "arch", "linearmodels", "skfolio", "QuantLib", "ORE", "ipykernel", "jupyter_client"]
+# lightgbm and xgboost are part of Qlib's own model package (it imports them when qlib.contrib.model is first touched),
+# so an environment that cannot import them cannot run a neural network either.
+RESEARCH_IMPORTS = ["qlib", "alphalens", "statsmodels", "arch", "linearmodels", "skfolio", "QuantLib", "ORE", "lightgbm", "xgboost",
+                    "ipykernel", "jupyter_client"]
 
 RUNTIME = Path(__file__).resolve().parents[1] / "runtime"
 BUNDLED_WHEEL = re.compile(r"file:(?:///[^\s]+/|\./)modules/quant/runtime/(wheels/[^\s]+)")

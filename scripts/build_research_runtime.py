@@ -4,7 +4,8 @@ The Qlib wheel is built from the recorded v0.9.8 commit by `modules/quant/runtim
 platform's own compiler (MSVC on Windows, clang on macOS); this recipe reuses that wheel, patches it and retains
 upstream metadata. The research locks are resolved per platform: the unsuffixed `research.pins.txt` / `research.lock`
 are the Windows ones, and `--platform macos` writes `research-macos.*` from the same pinned dependency set minus the
-Windows-only packages.
+Windows-only packages, pointing lightgbm and xgboost at the builds `scripts/build_openmp_wheels.py` republished with
+the OpenMP runtime their macOS wheels expect.
 """
 from __future__ import annotations
 
@@ -274,6 +275,12 @@ def main():
     requirements = [line for line in base.splitlines() if not line.startswith(("pyqlib @", "alphalens-reloaded @"))]
     requirements.append("alphalens-reloaded @ " + bundled_uri(RUNTIME / alphalens["path"]))
     requirements.append("pyqlib @ " + bundled_uri(RUNTIME / qlib["path"]))
+    if chosen["tag"] == "macosx_11_0_arm64":
+        # lightgbm's and xgboost's macOS wheels look for Homebrew's libomp; scripts/build_openmp_wheels.py republishes
+        # them with that runtime inside, and this lock installs those builds (same versions, so nothing else moves).
+        for name in ("lightgbm", "xgboost"):
+            requirements = [line for line in requirements if line.split("==")[0].strip().lower() != name]
+            requirements.append(f"{name} @ " + bundled_uri(RUNTIME / identity[name]["path"]))
     pins = RUNTIME / chosen["pins"]
     pins.write_text("\n".join(requirements) + "\n", encoding="utf-8")
     environment = {**os.environ, "MACOSX_DEPLOYMENT_TARGET": chosen["target"]} if "target" in chosen else None
