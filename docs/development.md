@@ -10,6 +10,8 @@ Windows x64 with:
 - Microsoft Edge WebView2 (present on current Windows; the installer adds it when missing)
 - Optional: VS Code with the Python extension and `code` on PATH, for Developer's "Open in VS Code" and breakpoint debugging
 
+For macOS (Apple Silicon) the requirements are listed in the macOS section below instead.
+
 Missing tools can be installed with winget:
 
 ```powershell
