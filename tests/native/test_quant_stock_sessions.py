@@ -186,7 +186,7 @@ print(json.dumps({"fills": strat.fills}))
     script = tmp_path / "scenario.py"
     script.write_text(code, encoding="utf-8")
     env = dict(os.environ)
-    env["PYTHONPATH"] = f"{root};{root / 'sdk'};{root / 'modules' / 'quant'}"
+    env["PYTHONPATH"] = os.pathsep.join([str(root), str(root / "sdk"), str(root / "modules" / "quant")])
     completed = subprocess.run(
         [str(interpreter()), "-B", str(script), str(tmp_path)],
         capture_output=True, text=True, timeout=120, env=env,

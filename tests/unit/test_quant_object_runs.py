@@ -19,9 +19,9 @@ from vocabulary.instruments import MarketInstrument, ohlcv_series
 
 @pytest.fixture(autouse=True)
 def _committed_runtime_locks(monkeypatch):
-    """The run flow tested here is platform-neutral. Where a native runtime has not been rebuilt for this platform yet
-    (macOS has no strategy lock until the Nautilus runtime is), the flow reads the committed lock rather than stopping
-    before the code under test; the platform's own answer is covered in test_quant_native_environment."""
+    """The run flow tested here is platform-neutral. Where a native runtime is not rebuilt for this platform, the flow
+    reads the committed lock rather than stopping before the code under test; the platform's own answer is covered in
+    test_quant_native_environment."""
     real = packages_module.runtime_lock
 
     def runtime_lock(name, label=None):

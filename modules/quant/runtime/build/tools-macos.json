@@ -1,0 +1,49 @@
+{
+  "format": "talyx.quant.execution-toolchain.v1",
+  "scope": "private build tools only, not shipped in the runtime wheel",
+  "platform": "macos",
+  "note": "The macOS arm64 counterpart of tools.json: the same Rust, CMake and maturin versions the Windows build pins, from vendor archives for aarch64-apple-darwin and macOS. NASM and the Microsoft compiler/SDK are not needed; clang comes from the installed Xcode.",
+  "archives": [
+    {
+      "id": "rustc",
+      "version": "1.99.1",
+      "filename": "rustc-1.99.1-aarch64-apple-darwin.tar.xz",
+      "url": "https://static.rust-lang.org/dist/2026-10-15/rustc-1.99.1-aarch64-apple-darwin.tar.xz",
+      "digest": "23948a0a9c162fd2952defb3fb0462c44e8fcfd1a4ab8a274a1e1bdb2cf810a3"
+    },
+    {
+      "id": "cargo",
+      "version": "1.99.1",
+      "filename": "cargo-1.99.1-aarch64-apple-darwin.tar.xz",
+      "url": "https://static.rust-lang.org/dist/2026-10-15/cargo-1.99.1-aarch64-apple-darwin.tar.xz",
+      "digest": "685e563d94db1f003ffa5f5831439eec02569b9950b69867953c8213269c1eaf"
+    },
+    {
+      "id": "rust-std",
+      "version": "1.99.1",
+      "filename": "rust-std-1.99.1-aarch64-apple-darwin.tar.xz",
+      "url": "https://static.rust-lang.org/dist/2026-10-15/rust-std-1.99.1-aarch64-apple-darwin.tar.xz",
+      "digest": "fe79d6ab5a0321de26463999d8c112b8ad3eafbcbcf822d66a2300b45dde1031"
+    },
+    {
+      "id": "cmake",
+      "version": "3.31.9",
+      "filename": "cmake-3.31.9-macos-universal.tar.gz",
+      "url": "https://github.com/Kitware/CMake/releases/download/v3.31.9/cmake-3.31.9-macos-universal.tar.gz",
+      "digest": "eb9d0b2b6a5b900e2f5811326a86ea393a146e4cb2384d15512c226e9c98f8bf"
+    },
+    {
+      "id": "maturin",
+      "version": "1.15.0",
+      "filename": "maturin-1.15.0-py3-none-macosx_10_12_x86_64.macosx_11_0_arm64.macosx_10_12_universal2.whl",
+      "url": "https://files.pythonhosted.org/packages/eb/1f/2b431554e11687cdb1077e0cdadcc118c53f611086b3af00c8545a67c6a5/maturin-1.15.0-py3-none-macosx_10_12_x86_64.macosx_11_0_arm64.macosx_10_12_universal2.whl",
+      "digest": "cd35772633f489841132bc8e71d6fc7f842df30b9c05cd5cdf1ee1ddcb744cc7"
+    }
+  ],
+  "metadataSources": {
+    "rustManifest": "https://static.rust-lang.org/dist/channel-rust-1.99.1.toml",
+    "cmakeChecksums": "https://github.com/Kitware/CMake/releases/download/v3.31.9/cmake-3.31.9-SHA-256.txt",
+    "pypiMaturin": "https://pypi.org/pypi/maturin/1.15.0/json",
+    "compiler": "clang from the installed Xcode command line tools (xcode-select -p); no fixed compiler archive is downloaded"
+  }
+}

@@ -100,6 +100,11 @@ def dependencies(app: Path) -> dict:
     return {"fingerprint": hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest(), "python": python, "parts": parts}
 
 
+def runtime_attachments(identity: dict) -> list[tuple[str, dict]]:
+    """The Windows Nautilus wheel and the source archive both platforms share, as release attachments."""
+    return [("wheels", identity["platforms"]["win_amd64"]["wheel"]), ("upstream", identity["sourceArchive"])]
+
+
 def stage(work: Path) -> Path:
     """The installed program and its dependencies, built from the committed checkout."""
     app = work / "app"
@@ -116,8 +121,7 @@ def stage(work: Path) -> Path:
     # The large patched Nautilus wheel and its corresponding source are release attachments.
     runtime = Path("modules/quant/runtime")
     identity = json.loads((app / runtime / "strategy.identity.json").read_text(encoding="utf8"))
-    for field, folder in [("wheel", "wheels"), ("sourceArchive", "upstream")]:
-        asset = identity[field]
+    for folder, asset in runtime_attachments(identity):
         path = runtime / folder / asset["filename"]
         check_hash(ROOT / path, asset["sha256"])
         (app / path).parent.mkdir(parents=True, exist_ok=True)
@@ -205,8 +209,8 @@ def build(work: Path, out: Path) -> dict:
     for old in out.glob(UPDATE.format("*")):
         old.unlink()
     identity = json.loads((app / "modules/quant/runtime/strategy.identity.json").read_text(encoding="utf8"))
-    for field, folder in [("wheel", "wheels"), ("sourceArchive", "upstream")]:
-        shutil.copy2(app / "modules/quant/runtime" / folder / identity[field]["filename"], out)
+    for folder, asset in runtime_attachments(identity):
+        shutil.copy2(app / "modules/quant/runtime" / folder / asset["filename"], out)
     shutil.copy2(app / "dependencies.json", out)
     for installer in installers:
         installer.replace(out / installer.name)

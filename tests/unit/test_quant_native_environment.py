@@ -12,11 +12,12 @@ from modules.quant.backend.native_environment import project_lock
 from modules.quant.backend.project_paths import local_path
 
 
-def test_the_lock_of_a_runtime_is_the_platforms_own_file(tmp_path, monkeypatch):
+@pytest.mark.parametrize("name", ["research", "strategy"])
+def test_the_lock_of_a_runtime_is_the_platforms_own_file(tmp_path, monkeypatch, name):
     monkeypatch.setattr(native_environment, "RUNTIME", tmp_path)
-    (tmp_path / "research.lock").write_text("", encoding="utf-8")
-    (tmp_path / "research-macos.lock").write_text("", encoding="utf-8")
-    assert native_environment.runtime_lock("research").name == ("research-macos.lock" if sys.platform == "darwin" else "research.lock")
+    (tmp_path / f"{name}.lock").write_text("", encoding="utf-8")
+    (tmp_path / f"{name}-macos.lock").write_text("", encoding="utf-8")
+    assert native_environment.runtime_lock(name).name == (f"{name}-macos.lock" if sys.platform == "darwin" else f"{name}.lock")
 
 
 def test_a_runtime_the_platform_has_not_rebuilt_says_so(tmp_path, monkeypatch):
@@ -24,10 +25,6 @@ def test_a_runtime_the_platform_has_not_rebuilt_says_so(tmp_path, monkeypatch):
     with pytest.raises(ContractError) as error:
         native_environment.runtime_lock("deep-xpu", label="deep learning")
     assert (error.value.code, error.value.message) == ("unavailable", "The deep learning runtime is not available on this platform yet")
-    if sys.platform == "darwin":
-        with pytest.raises(ContractError) as error:
-            native_environment.runtime_lock("strategy")
-        assert (error.value.code, error.value.message) == ("unavailable", "The strategy runtime is not available on this platform yet")
 
 
 def test_relocated_local_version_wheel_is_a_real_file(tmp_path, monkeypatch):
