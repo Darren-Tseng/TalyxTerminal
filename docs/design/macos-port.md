@@ -193,7 +193,7 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 - [x] 隱藏時停渲染（3b）：不需程式碼——實測 WKWebView 在視窗 `orderOut`（或被完全遮住）時把 `document.visibilityState` 轉為 `hidden`，頁面動畫／計時器依此暫停，視窗回來再轉 `visible`；Windows 要手動隱藏 WebView2 控制項才拿到的行為，macOS 由系統自己給
 - [x] `capture.py`（3b）：WKWebView `takeSnapshotWithConfiguration`（AppKit 主執行緒、`AppHelper.callAfter`）→ `NSBitmapImageRep` 記憶體轉 PNG，沿用同一段 panel rect JS 與 `crop_box`；Windows 的 WebView2 路徑保持不變。隱藏視窗快照會回最後一張畫面（不懸掛），整張空白則明確報錯
 - [x] `settings.py`／`desktop_effects.py`（3c）：`launchOnLogin` 在 macOS 寫 `~/Library/LaunchAgents/com.talyx.desktop.<identity>.plist`（`RunAtLoad`、`--start-in-tray`、`TALYX_DATA_DIR`、WorkingDirectory、日誌路徑；原子寫入、關閉時刪除）。不在啟用時呼叫 `launchctl bootstrap`，避免立刻多開一個實例（等同 Windows Run key 下次登入才生效）；`caffeinate` 參數收斂為 `-i`（只防系統閒置睡眠，對齊 Windows `SYSTEM_REQUIRED` 不防螢幕睡眠）
-- [x] Dock 圖示（3b；形狀與光澤於 3b 追加修正）：選單列項目仍用 `.ico` 的方形徽章（status item 原樣畫圖）；Dock／Cmd+Tab／About 改用依 macOS Big Sur 圖示格線產生的 `host/desktop/talyx-macos.png`——1024 畫布、824 的圓角磚置中、圓角為磚寬的 22.5%、磚下帶系統式陰影，再加上 macOS 圖示的玻璃光澤（頂部柔光、頂端亮帶、磚上方橢圓高光、下半部漸暗、上緣 2 px 反光），由 `scripts/build_app_icon.py` 從 `.github/assets/logo.png` 產生（重跑即可更新；階段 6 的 `AppIcon.icns` 直接由同一張 PNG 出）。`app.py` 的 `_app_icon()` 直接交這張 PNG 給 pywebview（`cocoa.APP_ICON`）；`.ico` 轉方形 PNG 只在缺檔時當備援（`DOCK_ICON_SIZE`）。之前把 `.ico` 直接轉 PNG，Dock 顯示成正方形、與其他 App 不一致
+- [x] Dock 圖示（3b；形狀與光澤於 3b 追加修正）：選單列項目仍用 `.ico` 的方形徽章（status item 原樣畫圖）；Dock／Cmd+Tab／About 改用依 macOS Big Sur 圖示格線產生的 `host/desktop/talyx-macos.png`——1024 畫布、824 的圓角磚置中、圓角為磚寬的 22.5%、磚下帶系統式陰影，再加上 macOS 圖示的玻璃光澤（頂部柔光、頂端亮帶、磚上方橢圓高光、下半部漸暗、上緣 2 px 反光，以及下緣的向上柔光、磚下方橢圓回光與 2 px 反光，磚的底部也像玻璃一樣受光），由 `scripts/build_app_icon.py` 從 `.github/assets/logo.png` 產生（重跑即可更新；階段 6 的 `AppIcon.icns` 直接由同一張 PNG 出）。`app.py` 的 `_app_icon()` 直接交這張 PNG 給 pywebview（`cocoa.APP_ICON`）；`.ico` 轉方形 PNG 只在缺檔時當備援（`DOCK_ICON_SIZE`）。之前把 `.ico` 直接轉 PNG，Dock 顯示成正方形、與其他 App 不一致
 - [ ] `install.py`：新更新流程的 helper（與階段 6 一起）
 
 **3a 驗收（2026-12-10 實測）：** `python -m host.desktop` 在 macOS 開出視窗，Host（:8000）與 Vite（:5173）都起來，WKWebView 載入 UI 後前端已呼叫桌面 JS API（`window_maximized`／`listen_exit`），log 沒有 traceback；`tests/unit/test_desktop_posix.py` 8 個測試通過（host／desktop 單一實例、第二次啟動喚醒、喚醒 socket 清理、`caffeinate` keep-awake、Frame stub、套件在非 win32 可 import）。`pyproject.toml` 的 `pywebview`／`pystray` 改為 `win32 or darwin`，`uv.lock` 帶進 pyobjc 13.1（Cocoa／WebKit／Quartz／Security／UniformTypeIdentifiers）。
@@ -225,6 +225,7 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 - [ ] Deep learning locks 重建（CPU arm64）
 - [ ] MT5 功能旗標
 - [x] Chart 警示音（macOS 走系統 `afplay`，Windows 維持 `winmm`；`afplay` 不可用時明確靜音）
+- [x] 價格軸「＋」在 WKWebView 的閃爍修正：按鈕掛在靜止游標下方時，WebKit 會重新 hit-test，canvas 的 `mouseleave`（Lightweight Charts 清除 crosshair）比 `pointerleave` 更早到，binding 誤判「游標離開圖表」→ 清 `pricePointer` → 卸載 → 又命中 canvas，形成約 200 ms 的固定頻率掛載／卸載循環（Chromium 不重算 hover，故只在桌面殼出現）。改在 `.chart-canvas` 的 **capture 階段**用 `pointerout`／`pointerover` 維護 `pointerInside`（一定早於 LWC 的 bubble handler），游標移到「＋」上不再算離開圖表；離開按鈕由 `PricePlus` 自己的 `onMouseLeave` 清 pointer。以真實 WKWebView ＋ Quartz 注入的滑鼠事件驗證：靜止停留 6 秒 add 1／remove 0，±1 px 抖動不卸載，移開正常消失（`tests/unit/chart` 223 passed，前端 chart 268 passed）
 
 **驗收：** Chart 指標與警示音已在 macOS（arm64）可執行（`tests/unit/chart` 223 passed）；Quant 回測與策略待 Qlib／Nautilus 重建。
 
