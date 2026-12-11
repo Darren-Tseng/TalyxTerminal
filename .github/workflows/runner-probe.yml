@@ -1,7 +1,8 @@
 name: Runner probe
 
 on:
-  workflow_dispatch:
+  push:
+    branches: [ci/runner-probe]
 
 jobs:
   probe:
