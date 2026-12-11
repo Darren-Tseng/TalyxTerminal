@@ -15,6 +15,11 @@ QUANT = ROOT / "modules" / "quant"
 SMOKE = ROOT / "output" / "native-smoke"
 
 
+def smoke_dir() -> Path:
+    override = os.environ.get("TALYX_NATIVE_CACHE_DIR")
+    return Path(override) if override else SMOKE
+
+
 def lock_file(lock_name):
     """The bundled lock a check names ('research.lock', 'strategy.lock', 'deep-cpu.lock'), on this platform: a platform
     whose native runtimes were rebuilt has suffixed locks of its own."""
@@ -29,7 +34,7 @@ def environment(lock_name, python):
     path = lock_file(lock_name)
     lock = bundled_wheels(path.read_text(encoding="utf-8"), QUANT / "runtime")
     key = hashlib.sha256((python + lock).encode()).hexdigest()[:16]
-    target = SMOKE / f"{path.stem}-{key}"
+    target = smoke_dir() / f"{path.stem}-{key}"
     interpreter = target / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python")
     if not (target / "ready").is_file():
         shutil.rmtree(target, ignore_errors=True)
