@@ -43,6 +43,9 @@ jobs:
       - name: Install frontend dependencies
         run: npm --prefix web ci --no-audit --no-fund
 
+      - name: Install the Playwright browser
+        run: cd web && npx playwright install chromium
+
       - name: Typecheck and build the frontend
         run: npm --prefix web run build
 
