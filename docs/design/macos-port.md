@@ -4,7 +4,7 @@
 > 分支：`feat/macos-integration` ＝ `feat/macos-chart`（階段 5-1）＋`feat/macos-sdk`（階段 2）＋`fix/macos-pine-soft-kill`（Pine worker 軟停止）；三條都基於 `feat/macos-port`（基底為 upstream `v0.3.3`（`ce81b0d`）＋本地 commit：macOS 計畫、docsq、階段 0/1 環境與驗證）
 > 目標：讓 TalyxTerminal 在 macOS（Apple Silicon）上以同等功能執行，並能打包成可安裝的 `.app` / DMG。
 
-TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出移植風險，並把工作切成可獨立驗收的階段。每個階段都能單獨合併，不必等整個移植完成。
+TalyxTerminal 原本只支援 Windows x64（macOS arm64 的進度見下方階段）。本文盤點 Windows 綁定、列出移植風險，並把工作切成可獨立驗收的階段。每個階段都能單獨合併，不必等整個移植完成。
 
 > **驗證基準**：2026-12-09 於 `feat/macos-port`（`v0.3.3` 基底＋本地 commits）重跑本盤點；行數用 `wc -l`／python 逐檔計算，Win32 綁定用 grep 樣式統計（樣式與總數見 §1.6），native wheel 的 macOS 可用性查 PyPI JSON。舊版以 0.3.1 為基底，其基底、檔案清單與行數已全部作廢。
 
@@ -259,6 +259,8 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 
 **已知限制（階段 6）：** ① 簽章是 ad-hoc（建置機沒有 Apple Developer 身分），可用於本機啟動但不是散布簽章，也沒有公證；從網路下載的 DMG 在別的 Mac 上會帶 quarantine，第一次開啟需手動放行。② **系統通知未能驗證**：macOS 27.2 的 `usernotificationsd` 對本機 ad-hoc bundle 回 `Entitlement 'com.apple.private.usernotifications.bundle-identifiers' required to request user notifications`，`requestAuthorization` 以 `UNErrorDomain Code=1` 失敗（`output/evidence/macos-final-notifications.log`）；bundle 身分本身正確（`NSBundle.mainBundle` 為 TALYX.app、identifier `com.talyx.terminal`）。要驗證送達與點擊需要 Developer ID／Apple 授權的簽章，目前仍走 in-app banner。③ Keychain item 的 ACL 綁定「建立它的 binary」：同一版 build 的跨 process 存取無提示（已驗收），換版後第一次存取可能跳「允許取用鑰匙串」；要免提示需穩定的 Developer ID 簽章／access group。④ 更新是整包 .app（452 MB），沒有 delta；helper 需要 `/Applications/TALYX.app` 可寫，否則寫入 `install.json` 的錯誤並保留舊版。⑤ DMG 以 `hdiutil` 建立（macOS 27 標示 deprecated 但仍可用；`diskutil image create from` 沒有等價的 `-srcfolder`／`-volname` 相容性，暫不更換）。⑥ 建置機需要完整 Xcode Command Line Tools（clang／iconutil）、hdiutil、Node/npm，以及 Nautilus 的 macOS 輪與 source 發布附件。⑦ Intel Mac 仍無 wheel，MT5 仍只在 Windows。
 
+**發佈到 GitHub（不經 App Store）：** 不需要 Apple Developer 帳號，階段 7 的 macOS job 用預設 ad-hoc 簽章就能上傳 release assets；代價只是使用者第一次開啟要自行放行（macOS 15 起右鍵「打開」的捷徑已移除，得在「系統設定 › 隱私權與安全性」按「仍要開啟」，或先執行 `xattr -dr com.apple.quarantine /Applications/TALYX.app`）。因為 ad-hoc 簽章每次都不同，更新 helper 在解開的 bundle 只帶 ad-hoc 簽章時，換裝前先執行 `xattr -dr com.apple.quarantine`，讓更新後的新版本不必再放行一次；Developer ID 簽章的更新不碰 quarantine，交給 Gatekeeper／公證（`host/desktop/install.py`；2026-12-11 實測：標記在 app 與內部檔案上都會被清除、helper exit 0，`output/evidence/macos-quarantine-strip.log`）。README（含六種語言）的 Quick start 已列出 Windows 與 macOS 的安裝與首次放行步驟。
+
 ### 階段 7：CI
 
 - [ ] `.github/workflows/release-installers.yml`（現為 windows-latest）：拆成 Windows / macOS 兩個 job
@@ -271,7 +273,7 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 
 1. **CPU 架構（已定）**：只支援 Apple Silicon（arm64）。原生引擎的客製輪只有 arm64；Intel Mac 沒有 Chart／Qlib／Nautilus 輪，暫不支援。
 2. **最低 macOS 版本（已定）**：app bundle 宣告 macOS 12（pyarrow 25.0.1 的 arm64 輪是 `macosx_12_0`，策略 runtime 也是 12）；Quant 的研究與深度學習環境需要 macOS 14（ORE／torch 的 arm64 輪標籤），使用時才下載，會明確回報不可用。
-3. **程式碼簽章 / 公證（流程已實作，帳號待決）**：本機預設 ad-hoc 簽章，足以啟動但不可散布；`installer/macos.py --identity "Developer ID Application: …" --notarize` 會用 hardened runtime＋entitlements 簽章並以 `notarytool` 公證，需要 Apple Developer 帳號（$99/年）。沒有簽章的 DMG 使用者需手動放行；系統通知在 macOS 27.2 也還沒辦法用 ad-hoc 驗證（見階段 6 已知限制）。
+3. **程式碼簽章 / 公證（流程已實作，帳號待決）**：本機預設 ad-hoc 簽章，足以啟動但不可散布；`installer/macos.py --identity "Developer ID Application: …" --notarize` 會用 hardened runtime＋entitlements 簽章並以 `notarytool` 公證，需要 Apple Developer 帳號（$99/年）。沒有簽章的 DMG 使用者需手動放行；系統通知在 macOS 27.2 也還沒辦法用 ad-hoc 驗證（見階段 6 已知限制）。**只發佈 GitHub Releases、不上 App Store 則不需要帳號**：ad-hoc 簽章就能發佈，公證只影響使用者第一次開啟的關卡與 Keychain 的跨版本授權。
 4. **MT5 交易源**：macOS 要隱藏，還是保留遠端 Windows 連線？（未定）
 5. **Packaging 工具（已定）**：自製 bundle 腳本（`installer/macos.py`），不用 py2app／PyInstaller。managed Python、site-packages、console scripts 與前端都能原樣放進 bundle，動態載入的模組與原生輪不受 freeze 工具影響。
 6. **更新機制（已定）**：自製（release 提供整個已簽章 app 的 zip；下載、SHA-256、解開、驗版本／簽章、替換、重開），不用 Sparkle；沒有 delta 更新。
@@ -295,7 +297,7 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 | `web/node_modules` | 已安裝（`npm ci`，Node 23.10.0） |
 | ripgrep | 已安裝（`rg` 14.1.1，`/opt/homebrew/bin/rg`；舊版記載為未安裝） |
 | PyPI | 預設線路 5–90 KB/s（很慢，13 秒只抓到 <1 MB）；**阿里雲 mirror 約 300 KB/s 可用**，`UV_DEFAULT_INDEX=https://mirrors.aliyun.com/pypi/simple/` |
-| 驗證產物 | `output/evidence/talyx-macos-home.png`（UI 截圖）；`output/trial/dev`（測試用 data-dir）；階段 6 的 `output/installer/TALYX.app`、`TALYX-Update-macOS-arm64.zip`、`TALYX-Setup-macOS-arm64.dmg` 與 `output/evidence/macos-final-*.log` |
+| 驗證產物 | `output/evidence/talyx-macos-home.png`（UI 截圖）；`output/trial/dev`（測試用 data-dir）；階段 6 的 `output/installer/TALYX.app`、`TALYX-Update-macOS-arm64.zip`、`TALYX-Setup-macOS-arm64.dmg` 與 `output/evidence/macos-final-*.log`、`output/evidence/macos-quarantine-strip.log` |
 
 ---
 

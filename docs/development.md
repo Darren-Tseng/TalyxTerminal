@@ -226,3 +226,9 @@ team ID and app-specific password in `TALYX_NOTARY_APPLE_ID`, `TALYX_NOTARY_TEAM
 `--identity -` (the default) signs ad-hoc and `--no-sign` leaves the bundle unsigned; `--skip-web` reuses the
 checkout's `web/dist` for a quicker iteration.
 
+An ad-hoc signed build is enough to publish on GitHub: users allow it once (System Settings › Privacy & Security ›
+Open Anyway, or `xattr -dr com.apple.quarantine /Applications/TALYX.app`), and the in-app updater clears the
+quarantine mark from later versions, whose ad-hoc signature always differs, so they open without asking again. A
+Developer ID signature plus notarization only removes that first step and keeps Keychain access stable across
+versions.
+

@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-1f1f1f?style=flat-square" alt="License: Apache-2.0"></a>
-  <img src="https://img.shields.io/badge/platform-Windows%20x64-1f1f1f?style=flat-square" alt="Platform: Windows x64">
+  <img src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20arm64-1f1f1f?style=flat-square" alt="Platform: Windows x64 and macOS arm64">
   <img src="https://img.shields.io/badge/python-3.13-1f1f1f?style=flat-square" alt="Python 3.13">
   <a href="https://github.com/talyxterminal/TalyxTerminal/releases"><img src="https://img.shields.io/github/v/release/talyxterminal/TalyxTerminal?style=flat-square&color=1f1f1f" alt="Latest release"></a>
   <a href="https://github.com/talyxterminal/TalyxTerminal/stargazers"><img src="https://img.shields.io/github/stars/talyxterminal/TalyxTerminal?style=flat-square&color=1f1f1f" alt="Stars"></a>
@@ -81,15 +81,21 @@ TalyxTerminal はひとつの巨大なアプリケーションではありませ
 
 ## クイックスタート
 
-[Releases](https://github.com/talyxterminal/TalyxTerminal/releases) からインストーラーをダウンロードして実行してください。ソースから動かすこともできます：
+[Releases](https://github.com/talyxterminal/TalyxTerminal/releases) からダウンロードしてインストールします：
 
-```powershell
+- **Windows x64**：`TALYX-Setup-x64.exe` を実行します。
+- **Apple シリコンの Mac**：`TALYX-Setup-macOS-arm64.dmg` を開き、TALYX を「アプリケーション」へドラッグして開きます。TALYX は Apple Developer ID ではなく ad-hoc 署名なので、初回の起動時に許可が必要です。**システム設定 › プライバシーとセキュリティ**で**このまま開く**を押すか、先に `xattr -dr com.apple.quarantine /Applications/TALYX.app` を実行してください。TALYX 自身がインストールする更新では、以降確認されません。
+
+ソースから動かすこともできます：
+
+```bash
 uv sync --python 3.13 --locked
 npm --prefix web ci
-.\.venv\Scripts\python.exe -m host.desktop
+.venv/bin/python -m host.desktop        # macOS
+.\.venv\Scripts\python.exe -m host.desktop    # Windows
 ```
 
-現在は Windows x64 に対応しています。Quant の実行ファイルを含む完全なセットアップは [docs/development.md](../development.md)（英語）にあります。
+現在は Windows x64 と Apple シリコンの Mac に対応しています。Quant の実行ファイルを含む完全なセットアップは [docs/development.md](../development.md)（英語）にあります。
 
 ## データの出どころ
 

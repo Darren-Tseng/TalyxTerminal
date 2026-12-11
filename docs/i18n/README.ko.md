@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-1f1f1f?style=flat-square" alt="License: Apache-2.0"></a>
-  <img src="https://img.shields.io/badge/platform-Windows%20x64-1f1f1f?style=flat-square" alt="Platform: Windows x64">
+  <img src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20arm64-1f1f1f?style=flat-square" alt="Platform: Windows x64 and macOS arm64">
   <img src="https://img.shields.io/badge/python-3.13-1f1f1f?style=flat-square" alt="Python 3.13">
   <a href="https://github.com/talyxterminal/TalyxTerminal/releases"><img src="https://img.shields.io/github/v/release/talyxterminal/TalyxTerminal?style=flat-square&color=1f1f1f" alt="Latest release"></a>
   <a href="https://github.com/talyxterminal/TalyxTerminal/stargazers"><img src="https://img.shields.io/github/stars/talyxterminal/TalyxTerminal?style=flat-square&color=1f1f1f" alt="Stars"></a>
@@ -81,15 +81,21 @@ TalyxTerminal은 하나의 거대한 애플리케이션이 아닙니다. 얇은 
 
 ## 빠른 시작
 
-[Releases](https://github.com/talyxterminal/TalyxTerminal/releases)에서 설치 파일을 내려받아 실행하세요. 소스에서 실행할 수도 있습니다:
+[Releases](https://github.com/talyxterminal/TalyxTerminal/releases)에서 내려받아 설치합니다:
 
-```powershell
+- **Windows x64**: `TALYX-Setup-x64.exe`를 실행합니다.
+- **Apple Silicon Mac**: `TALYX-Setup-macOS-arm64.dmg`를 열고 TALYX를 "응용 프로그램"으로 끌어다 놓은 뒤 실행합니다. TALYX는 Apple Developer ID가 아닌 ad-hoc 서명이므로 처음 실행할 때 허용이 필요합니다. **시스템 설정 › 개인정보 보호 및 보안**에서 **확인 없이 열기**를 누르거나, 먼저 `xattr -dr com.apple.quarantine /Applications/TALYX.app`를 실행하세요. TALYX가 직접 설치하는 업데이트는 이후 다시 묻지 않습니다.
+
+소스에서 실행할 수도 있습니다:
+
+```bash
 uv sync --python 3.13 --locked
 npm --prefix web ci
-.\.venv\Scripts\python.exe -m host.desktop
+.venv/bin/python -m host.desktop        # macOS
+.\.venv\Scripts\python.exe -m host.desktop    # Windows
 ```
 
-현재 Windows x64를 지원합니다. Quant 런타임 파일을 포함한 전체 설치 방법은 [docs/development.md](../development.md)(영문)에 있습니다.
+현재 Windows x64와 Apple Silicon Mac을 지원합니다. Quant 런타임 파일을 포함한 전체 설치 방법은 [docs/development.md](../development.md)(영문)에 있습니다.
 
 ## 데이터는 어디서 오나요
 
