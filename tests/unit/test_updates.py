@@ -1,6 +1,8 @@
-"""A newer TALYX: what GitHub's latest release says against this installation's version, which of its installers fits
-this installation (the update package only over the dependencies it was built for), downloading it against the published
-checksum and going on after a break, and this version's notes once (no network)."""
+"""A newer TALYX on Windows: what GitHub's latest release says against this installation's version, which of its
+installers fits this installation (the update package only over the dependencies it was built for), downloading it
+against the published checksum and going on after a break, and this version's notes once (no network).
+
+The macOS update (the whole signed app archive) is covered in tests/unit/test_updates_macos.py."""
 
 from __future__ import annotations
 
@@ -15,6 +17,8 @@ from talyx_sdk.errors import ContractError
 
 from host.desktop import install
 from host.updates import INSTALLER, REFUSED, Updates, current_version, release
+
+pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="the Windows installer and update package flow")
 
 SETUP = b"MZ" + bytes(range(256)) * 9000   # about 2.3 MB: several chunks, so progress is reported along the way
 UPDATE = b"MZ" + bytes(range(255, -1, -1)) * 2000   # the update package: the program alone, smaller

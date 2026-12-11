@@ -199,7 +199,7 @@ class PlatformClient:
         return await self.ctx.call("platform.updates.check", input, workspace=workspace)
 
     async def updates_download(self, input: dict, *, workspace: str | None = None) -> Any:
-        """Download the newer version's installer and check its SHA-256 against the release's; returns at once, the progress Returns the result."""
+        """Download the newer version's installer (or, on macOS, its app archive) and check its SHA-256 against the Returns the result."""
         return await self.ctx.call("platform.updates.download", input, workspace=workspace)
 
     async def updates_notes_seen(self, input: dict, *, workspace: str | None = None) -> Any:
@@ -207,7 +207,7 @@ class PlatformClient:
         return await self.ctx.call("platform.updates.notes_seen", input, workspace=workspace)
 
     async def updates_open(self, input: dict, *, workspace: str | None = None) -> Any:
-        """Open the newer version's release page (with its installer) in the default browser. Returns the result."""
+        """Open the newer version's release page (with what installs it on this platform) in the default browser. Returns the result."""
         return await self.ctx.call("platform.updates.open", input, workspace=workspace)
 
     async def updates_read(self, input: dict, *, workspace: str | None = None) -> Any:

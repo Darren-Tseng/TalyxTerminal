@@ -141,7 +141,7 @@ def info_plist(build_version: str) -> bytes:
 
 
 def icon_sizes() -> list[tuple[int, int]]:
-    """The iconset entries iconutil needs: (points, scale)."""
+    """The iconset entries iconutil needs: (points, scale); the PNG is points * scale pixels."""
     return [(16, 1), (16, 2), (32, 1), (32, 2), (128, 1), (128, 2), (256, 1), (256, 2), (512, 1), (512, 2)]
 
 
@@ -378,6 +378,11 @@ def stage(work: Path, *, web: bool = True) -> Path:
     return payload
 
 
+def directory_bytes(path: Path) -> int:
+    """What a directory holds (the .app bundle's files), for the build's summary."""
+    return sum(item.stat().st_size for item in path.rglob("*") if item.is_file() and not item.is_symlink())
+
+
 def uv_wheel(work: Path) -> Path:
     """The pinned uv wheel, downloaded once; TALYX_UV_WHEEL may name an already downloaded copy (slow or offline hosts)."""
     local = os.environ.get("TALYX_UV_WHEEL")
@@ -517,8 +522,10 @@ def build(work: Path, out: Path, *, identity: str = "-", notarize_dmg: bool = Fa
         notarize(written["dmg"], written["bundle"])
     for name in ("bundle", "update", "dmg"):
         path = written[name]
+        size = directory_bytes(path) if path.is_dir() else path.stat().st_size
         written[f"{name}Sha256"] = sha256(path) if path.is_file() else None
-        print(f"{path} ({path.stat().st_size:,} bytes)", flush=True)
+        written[f"{name}Bytes"] = size
+        print(f"{path} ({size:,} bytes)", flush=True)
     return written
 
 

@@ -1,11 +1,17 @@
 """Installing a downloaded update once the desktop has quit, then opening TALYX again.
 
-The installer replaces the program's own Python and files (installer/setup.iss) and will not run while TALYX holds its
-mutex, so neither it nor what waits for it can be part of TALYX: a hidden Windows PowerShell, started as the desktop
-ends, waits for this process to exit, runs the installer silently (Inno Setup still shows its progress window), writes
-the installer's name and exit code for the next start (``install.json``, read by host/updates.py: an update package
-that refused this installation is followed by the full installer) and opens TALYX the way it was opened: the installed
-launcher, or in a checkout the same command line.
+On Windows the installer replaces the program's own Python and files (installer/setup.iss) and will not run while
+TALYX holds its mutex, so neither it nor what waits for it can be part of TALYX: a hidden Windows PowerShell, started
+as the desktop ends, waits for this process to exit, runs the installer silently (Inno Setup still shows its progress
+window), writes the installer's name and exit code for the next start (``install.json``, read by host/updates.py: an
+update package that refused this installation is followed by the full installer) and opens TALYX the way it was
+opened: the installed launcher, or in a checkout the same command line.
+
+On macOS the update is the whole signed app bundle in a zip (installer/macos.py), so it is replaced as a whole: a
+detached /bin/sh helper waits for this process to end, verifies the archive's version and signature, moves the old
+bundle aside, moves the new one in (restoring the old one if that fails), writes the same result file and opens the
+app again. The helper cannot live in the bundle it replaces, so it is written into the update folder and started in
+its own session.
 """
 
 from __future__ import annotations
@@ -13,11 +19,18 @@ from __future__ import annotations
 import base64
 import json
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
 
-WAIT_MS = 180_000   # how long the helper waits for the desktop to end before installing anyway (the installer then refuses)
+WAIT_MS = 180_000   # how long the Windows helper waits for the desktop to end before installing anyway (the installer then refuses)
+MACOS_WAIT_SECONDS = 300   # how long the macOS helper waits for the desktop to end before giving up
+# An installed macOS app's data root when nothing overrides it (installer/launch.py keeps the same path).
+MACOS_DATA_ROOT = Path.home() / "Library" / "Application Support" / "TALYX" / "Data"
+
+
+# --- Windows ---------------------------------------------------------------------------------------------------
 
 
 def relaunch() -> tuple[list[str], str]:
@@ -87,8 +100,8 @@ def script(
     ])
 
 
-def start(installer: Path, version: str, folder: Path) -> None:
-    """Leave the helper running; this process is about to end."""
+def start_windows(installer: Path, version: str, folder: Path) -> None:
+    """Leave the Windows helper running; this process is about to end."""
     command, working = relaunch()
     text = script(os.getpid(), installer, version, folder / "install.json", command, working)
     powershell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
@@ -101,3 +114,110 @@ def start(installer: Path, version: str, folder: Path) -> None:
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
     except OSError:   # a job that allows no breakaway; one that kills on close would end the helper too, as before
         subprocess.Popen(args, creationflags=flags, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+
+
+# --- macOS -----------------------------------------------------------------------------------------------------
+
+
+def app_bundle() -> Path | None:
+    """The .app this process runs from, when it is a packaged build."""
+    launcher = os.environ.get("TALYX_RELEASE_LAUNCHER")
+    if not launcher:
+        return None
+    path = Path(launcher).resolve()
+    if path.parent.name != "Resources" or path.parent.parent.name != "Contents":
+        return None
+    app = path.parent.parent.parent
+    return app if app.suffix == ".app" and app.is_dir() else None
+
+
+def macos_script(pid: int, installer: Path, version: str, result: Path, app: Path, data_root: str = "") -> str:
+    """The detached helper: wait for TALYX to end, check the archive, swap the bundle, record the result, reopen.
+
+    Every value is quoted for /bin/sh; the error messages it can record are its own (no quotes or backslashes)."""
+    quote = shlex.quote
+    return f"""#!/bin/sh
+# TALYX update helper, written by host/desktop/install.py.
+set -u
+APP={quote(str(app))}
+ARCHIVE={quote(str(installer))}
+RESULT={quote(str(result))}
+VERSION={quote(version)}
+DATA_ROOT={quote(data_root)}
+LOG={quote(str(result.parent / "install.log"))}
+exec >>"$LOG" 2>&1
+
+write_result() {{
+    code=$1
+    error=${{2-}}
+    if [ -n "$error" ]; then
+        printf '{{\"version\": \"%s\", \"installer\": \"%s\", \"code\": %s, \"error\": \"%s\"}}\n' "$VERSION" "${{ARCHIVE##*/}}" "$code" "$error" > "$RESULT.tmp"
+    else
+        printf '{{\"version\": \"%s\", \"installer\": \"%s\", \"code\": %s}}\n' "$VERSION" "${{ARCHIVE##*/}}" "$code" > "$RESULT.tmp"
+    fi
+    /bin/mv "$RESULT.tmp" "$RESULT"
+}}
+
+fail() {{
+    write_result "$1" "${{2-}}"
+    exit "$1"
+}}
+
+deadline=$(( $(/bin/date +%s) + {MACOS_WAIT_SECONDS} ))
+while kill -0 {pid} 2>/dev/null; do
+    [ "$(/bin/date +%s)" -lt "$deadline" ] || fail 1 "TALYX did not quit before the update could be installed"
+    /bin/sleep 0.2
+done
+
+work=$(/usr/bin/mktemp -d "${{APP%/*}}/.talyx-update.XXXXXX") || fail 1 "The update could not find a writable folder next to TALYX"
+trap '/bin/rm -rf "$work"' EXIT
+/usr/bin/ditto -x -k "$ARCHIVE" "$work" || fail 1 "The update archive could not be unpacked"
+new="$work/TALYX.app"
+[ -d "$new/Contents" ] || fail 1 "The update archive does not contain the TALYX app"
+found=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$new/Contents/Info.plist" 2>/dev/null || true)
+[ "$found" = "$VERSION" ] || fail 1 "The update archive holds version ${{found:-unknown}}, expected $VERSION"
+/usr/bin/codesign --verify --deep --strict "$new" >/dev/null 2>&1 || fail 1 "The update archive's app is not correctly signed"
+backup="${{APP}}.old-$$"
+/bin/mv "$APP" "$backup" || fail 1 "TALYX could not be moved out of the way; download the update from the release page"
+if ! /bin/mv "$new" "$APP"; then
+    /bin/mv "$backup" "$APP"
+    fail 1 "The update could not be put in place; TALYX was left as it was"
+fi
+/bin/rm -rf "$backup"
+write_result 0
+if [ -n "$DATA_ROOT" ]; then
+    /usr/bin/open -n "$APP" --args --data-root "$DATA_ROOT"
+else
+    /usr/bin/open -n "$APP"
+fi
+"""
+
+
+def start_macos(installer: Path, version: str, folder: Path) -> None:
+    """Leave the macOS helper running; this process is about to end."""
+    app = app_bundle()
+    if app is None:
+        raise RuntimeError("TALYX is not installed as an app bundle; download the update from the release page")
+    folder.mkdir(parents=True, exist_ok=True)
+    data_root = folder.parents[1] if len(folder.parents) > 1 else None
+    override = "" if data_root is None or data_root.resolve() == MACOS_DATA_ROOT.resolve() else str(data_root)
+    helper = folder / "install-macos.sh"
+    helper.write_text(macos_script(os.getpid(), Path(installer), version, folder / "install.json", app, override),
+                      encoding="utf8")
+    helper.chmod(0o700)
+    try:
+        with (folder / "install.log").open("a", encoding="utf8") as log:
+            subprocess.Popen(["/bin/sh", str(helper)], stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                             start_new_session=True, close_fds=True)
+    except OSError as exc:
+        (folder / "install.json").write_text(json.dumps({
+            "version": version, "installer": Path(installer).name, "code": -1, "error": str(exc),
+        }), encoding="utf8")
+
+
+def start(installer: Path, version: str, folder: Path) -> None:
+    """Quit (the desktop does that after this returns) and let a helper replace TALYX; it opens the new version."""
+    if sys.platform == "darwin":
+        start_macos(Path(installer), version, Path(folder))
+    else:
+        start_windows(Path(installer), version, Path(folder))

@@ -784,9 +784,11 @@ class Release(Model):
     url: str = Field(description="The release page, with the installer")
     notes: str = Field(description="What changed, as the release says (Markdown)")
     publishedAt: str | None
-    installer: bool = Field(description="Whether the release has a Windows installer with a published SHA-256, so TALYX can download and install it itself")
-    size: int | None = Field(description="How many bytes updating downloads: the update package (the program alone) when the "
-                                         "dependencies installed here are the ones it was built for, else the full installer; null without one")
+    installer: bool = Field(description="Whether the release has a package for this platform with a published SHA-256, so "
+                                        "TALYX can download and install it itself")
+    size: int | None = Field(description="How many bytes updating downloads: on Windows the update package (the program alone) "
+                                        "when the dependencies installed here are the ones it was built for, else the full "
+                                        "installer; on macOS the app archive; null without one")
 
 
 class UpdateDownload(Model):
@@ -795,7 +797,7 @@ class UpdateDownload(Model):
     received: int = Field(description="Bytes downloaded so far")
     total: int | None = Field(description="The installer's size in bytes, or null when unknown")
     problem: str | None = Field(description="Why it failed (a checksum that does not match deletes the download), or null")
-    path: str | None = Field(description="The checked installer on this machine, once ready")
+    path: str | None = Field(description="The checked installer or app archive on this machine, once ready")
 
 
 class ReleaseNotes(Model):
@@ -808,7 +810,7 @@ class UpdateState(Model):
     latest: Release | None = Field(description="A newer published version, or null when none is known")
     checkedAt: int | None = Field(description="When GitHub was last asked (ms), or null")
     problem: str | None = Field(description="Why the last check (or the last update's installer) failed, or null")
-    download: UpdateDownload | None = Field(description="The newer version's installer being downloaded, or null")
+    download: UpdateDownload | None = Field(description="The newer version's installer or app archive being downloaded, or null")
     notes: ReleaseNotes | None = Field(description="This version's notes, until they have been seen once after it was installed; null otherwise")
 
 
@@ -826,15 +828,16 @@ async def updates_check(input: Empty, call) -> UpdateState:
 
 @module.action("updates.open", effects=["external"], examples=[{}])
 async def updates_open(input: Empty, call) -> Empty:
-    """Open the newer version's release page (with its installer) in the default browser."""
+    """Open the newer version's release page (with what installs it on this platform) in the default browser."""
     s.HOST.updates.open_download()
     return {}
 
 
 @module.action("updates.download", effects=["external", "write"], examples=[{}])
 async def updates_download(input: Empty, call) -> UpdateState:
-    """Download the newer version's installer and check its SHA-256 against the release's; returns at once, the progress
-    follows on updates.changes. The desktop installs it when the user asks (it quits, installs and opens again)."""
+    """Download the newer version's installer (or, on macOS, its app archive) and check its SHA-256 against the
+    release's; returns at once, the progress follows on updates.changes. The desktop installs it when the user asks
+    (it quits, installs and opens again)."""
     return await s.HOST.updates.download()
 
 
