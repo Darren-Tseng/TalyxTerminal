@@ -7,6 +7,7 @@ import hashlib
 import os
 import re
 import shutil
+import sys
 import tomllib
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -27,6 +28,19 @@ RESEARCH_IMPORTS = ["qlib", "alphalens", "statsmodels", "arch", "linearmodels", 
 
 RUNTIME = Path(__file__).resolve().parents[1] / "runtime"
 BUNDLED_WHEEL = re.compile(r"file:(?:///[^\s]+/|\./)modules/quant/runtime/(wheels/[^\s]+)")
+# The Windows locks keep their committed names; a platform whose native runtimes were rebuilt gets a suffixed lock of
+# its own (the research lock is research-macos.lock), so one checkout serves both without picking the wrong bytes.
+PLATFORM_LOCK_SUFFIX = {"darwin": "-macos"}
+
+
+def runtime_lock(name, label=None):
+    """The bundled lock for a runtime ('research', 'strategy' or a deep-learning variant) on this platform. A runtime
+    that has not been rebuilt for this platform has no lock, and says so instead of resolving one that cannot install."""
+    suffix = PLATFORM_LOCK_SUFFIX.get(sys.platform, "")
+    path = RUNTIME / f"{name}{suffix}.lock"
+    if not path.is_file():
+        raise ContractError("unavailable", t("The {name} runtime is not available on this platform yet", name=label or name), {"lock": str(path)})
+    return path
 
 
 def bundled_wheels(lock, runtime):

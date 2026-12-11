@@ -1,10 +1,14 @@
 """The Host side of neural networks: device detection from recorded output, which PyTorch build is offered, the algorithm table, the estimate."""
 from __future__ import annotations
 
+import sys
 from types import SimpleNamespace
+
+import pytest
 
 from modules.quant.backend import model_prep as P
 from modules.quant.backend import packages
+from modules.quant.backend.native_environment import runtime_lock
 from modules.quant.native import model_algorithms as A
 from modules.quant.native import model_check as C
 
@@ -64,8 +68,9 @@ def test_no_nvidia_card_offers_cpu_only():
     assert offer["variant"] == "cpu" and "choices" not in offer
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="the deep-learning locks are rebuilt for macOS in phase 5")
 def test_each_deep_lock_is_the_research_lock_plus_one_torch():
-    research = packages.lock_blocks((packages.RUNTIME / "research.lock").read_text(encoding="utf-8"))
+    research = packages.lock_blocks(runtime_lock("research").read_text(encoding="utf-8"))
     assert not (packages.RUNTIME / "deep-xpu.lock").exists()
     for variant, extra in (("cpu", {"torch"}), ("cuda", {"torch"})):
         text = (packages.RUNTIME / f"deep-{variant}.lock").read_text(encoding="utf-8")

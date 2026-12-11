@@ -1,6 +1,5 @@
 """The factor formula box: what it marks while typing (and where), the code it turns into, and the editor stub that covers its operators."""
 import ast
-import sys
 from pathlib import Path
 
 import pytest
@@ -70,10 +69,6 @@ print(json.dumps({"public": public, "offered": sorted(F.OPERATORS)}))
 
 
 @pytest.mark.slow
-@pytest.mark.skipif(
-    sys.platform != "win32",
-    reason="the research environment resolves Qlib from a Windows-only lock (phase 5)",
-)
 def test_every_qlib_operator_is_offered(tmp_path):
     """Qlib's own operators, one by one, are in the formula language (Mask and PFeature are Qlib's internals, not offered); run in the research environment."""
     import json

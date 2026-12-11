@@ -19,6 +19,7 @@ from ..native import figures as F
 from ..native import metrics as M
 from . import object_data, run_flow, strategy_settings, sweep_figures
 from .object_history import parameter_diff
+from .redaction import clean_details
 from .strategy_checks import StrategyChecks
 
 STATUS = {"queued": "queued", "preparing": "running", "running": "running", "cancel_requested": "running",
@@ -460,7 +461,7 @@ class StrategyViews:
         if record["state"] != "failed" or not error:
             return None
         context = record.get("failureContext") or {}
-        return {**({"internalDetails": error["details"]} if error["code"] == "internal_error" else {}),
+        return {**({"internalDetails": clean_details(error["details"])} if error["code"] == "internal_error" else {}),
                 "file": error.get("file"), "line": context.get("line") or error.get("line"), "error": error.get("message"), "stage": error.get("stage"),
                 "simulatedAt": context.get("simulatedAt"), "instrument": context.get("instrument"), "cause": context.get("traceback") or error.get("message"),
                 "tradesBefore": context.get("tradesBefore"), "equityBefore": context.get("equityBefore"), "locals": context.get("locals") or [],

@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -23,13 +24,17 @@ from talyx_sdk.i18n import mark, t
 from talyx_sdk.uv import uv_environment
 
 from .materials import plain
-from .native_environment import bundled_wheels, prepare_lock
+from .native_environment import bundled_wheels, prepare_lock, runtime_lock
 from .object_store import OBJECT
 from .project_paths import MODULE
 
 RUNTIME = MODULE / "runtime"
-BASE_LOCKS = {"research": RUNTIME / "research.lock", "strategy": RUNTIME / "strategy.lock"}
-# What uv resolves for, and the interpreter version an environment is named by (runs use the same names, so a lock without user packages is the same environment).
+# What uv resolves for on this platform (a target triple for macOS), and the interpreter version an environment is named by
+# (runs use the same names, so a lock without user packages is the same environment).
+RESOLVE_PLATFORM = {"win32": "windows", "darwin": "aarch64-apple-darwin"}
+# The research packages pin Open Source Risk Engine 1.8.16.0, whose cp312 arm64 wheel is macosx_14_0, while uv resolves
+# aarch64-apple-darwin for macOS 13.0: a macOS resolution names the deployment target its lock was built for.
+MACOS_TARGET = "14.0"
 RESOLVE_FOR = {"research": "3.12", "strategy": "3.13"}
 PYTHON = {"research": "3.12", "strategy": "3.13.13", "deep": "3.12"}
 DEEP_VARIANTS = {"cpu": {"lock": "deep-cpu.lock", "torch": "2.15.0+cpu", "size": "about 1.5 GB", "label": mark("PyTorch 2.15 (CPU)")},
@@ -212,9 +217,10 @@ class UserPackages:
     def effective(self, environment):
         """The lock new kernels, runs and backtests use: the bundled one, or it with the user's packages once those are installed."""
         installed = self.state[environment]
-        text = Path(installed["lockPath"]).read_text(encoding="utf-8") if installed else BASE_LOCKS[environment].read_text(encoding="utf-8")
+        base = None if installed else runtime_lock(environment)
+        text = Path(installed["lockPath"]).read_text(encoding="utf-8") if installed else base.read_text(encoding="utf-8")
         origin = {"kind": "bundled-research", "pythonVersion": PYTHON[environment], "engine": "research" if environment == "research" else "strategy"}
-        return {"lock": text, "digest": hashlib.sha256(text.encode()).hexdigest(), "origin": origin, "lockPath": installed["lockPath"] if installed else str(BASE_LOCKS[environment])}
+        return {"lock": text, "digest": hashlib.sha256(text.encode()).hexdigest(), "origin": origin, "lockPath": installed["lockPath"] if installed else str(base)}
 
     async def research_environment(self, publish=None):
         """The research environment for the effective lock (the same one when it was already prepared)."""
@@ -292,7 +298,7 @@ class UserPackages:
     def deep_lock(self, variant):
         if variant not in DEEP_VARIANTS:
             raise ContractError("invalid_input", t("This machine cannot use the {variant} build.", variant=variant))
-        text = (RUNTIME / DEEP_VARIANTS[variant]["lock"]).read_text(encoding="utf-8")
+        text = runtime_lock(f"deep-{variant}", label=mark("deep learning")).read_text(encoding="utf-8")
         return {"lock": text, "digest": hashlib.sha256(text.encode()).hexdigest(),
                 "origin": {"kind": "bundled-research", "pythonVersion": PYTHON["deep"], "engine": "deep"}}
 
@@ -331,7 +337,7 @@ class UserPackages:
             lock_path = installed["lockPath"]
         else:
             effective = self.deep_lock(installed["variant"])
-            lock_path = str(RUNTIME / DEEP_VARIANTS[installed["variant"]]["lock"])
+            lock_path = str(runtime_lock(f"deep-{installed['variant']}", label=mark("deep learning")))
         return {**await prepare_lock(self.ctx, bundled_wheels(effective["lock"], RUNTIME), effective["origin"], publish),
                 "lockDigest": effective["digest"], "lockPath": lock_path}
 
@@ -398,7 +404,10 @@ class UserPackages:
         uv = shutil.which("uv")
         if uv is None:
             raise ContractError("unavailable", t("Install uv to add packages."))
-        process = await asyncio.create_subprocess_exec(uv, *arguments, cwd=cwd, env=await asyncio.to_thread(uv_environment),
+        environment = await asyncio.to_thread(uv_environment)
+        if sys.platform == "darwin":
+            environment["MACOSX_DEPLOYMENT_TARGET"] = MACOS_TARGET
+        process = await asyncio.create_subprocess_exec(uv, *arguments, cwd=cwd, env=environment,
                                                        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         try:
             _, stderr = await process.communicate()
@@ -411,7 +420,7 @@ class UserPackages:
 
     async def resolve(self, environment, requested, *, base_lock=None):
         """The environment's lock with the requested packages added, or why it cannot be."""
-        base = base_lock if base_lock is not None else BASE_LOCKS[environment].read_text(encoding="utf-8")
+        base = base_lock if base_lock is not None else runtime_lock(environment).read_text(encoding="utf-8")
         directory = self.root / "resolve" / environment
         directory.mkdir(parents=True, exist_ok=True)
         (directory / "constraints.txt").write_text(bundled_wheels(base, RUNTIME), encoding="utf-8")
@@ -419,7 +428,7 @@ class UserPackages:
         output = directory / "resolved.lock"
         output.unlink(missing_ok=True)
         python_ver = RESOLVE_FOR.get(environment, PYTHON["deep"])
-        code, message = await self.uv(["pip", "compile", "requested.in", "-c", "constraints.txt", "--python-version", python_ver, "--python-platform", "windows",
+        code, message = await self.uv(["pip", "compile", "requested.in", "-c", "constraints.txt", "--python-version", python_ver, "--python-platform", RESOLVE_PLATFORM.get(sys.platform, "windows"),
                                        "--generate-hashes", "--no-header", "-o", "resolved.lock"], directory)
         if code != 0:
             cause = next((line.strip() for line in message.splitlines() if line.strip().startswith("cause:")), message.strip()[-1500:]).removeprefix("cause:").strip()
