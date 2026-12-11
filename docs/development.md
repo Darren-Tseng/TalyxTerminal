@@ -32,13 +32,14 @@ Chart's PyneCore and Quant's Qlib wheels ship in the repository. To run Quant st
 
 ## macOS (port in progress)
 
-The backend, the browser UI and the desktop shell run on Apple Silicon today; the native engines (Qlib, Nautilus) and the Windows-only system integrations (Credential Manager, toast notifications, the update installer) are not ported yet. Work is tracked in [design/macos-port.md](design/macos-port.md).
+The backend, the browser UI, the desktop shell and the native engines (Chart's PyneCore, Quant's Qlib research environment plus the Nautilus strategy runtime) run on Apple Silicon today; the Windows-only system integrations (Credential Manager, toast notifications, the update installer) and the MT5 trading source are not ported yet. Work is tracked in [design/macos-port.md](design/macos-port.md).
 
 Requirements: macOS on Apple Silicon, Xcode Command Line Tools, Homebrew, [uv](https://docs.astral.sh/uv/), Node.js LTS. On a slow network, point uv at a mirror first (here 5-90 KB/s against PyPI vs ~300 KB/s through the mirror):
 
 ```bash
 export UV_DEFAULT_INDEX=https://mirrors.aliyun.com/pypi/simple/
-export UV_CACHE_DIR="$PWD/.cache/uv"      # keep caches inside the checkout
+export UV_CACHE_DIR="$PWD/.cache/uv"       # keep caches inside the checkout
+export UV_PYTHON_INSTALL_DIR="$PWD/.cache/uv-python"   # managed 3.13.13 for the native checks
 ```
 
 Install and run in a new terminal at the repository root:
@@ -56,6 +57,7 @@ The Host checks the browser's Origin against its UI URL (5173 by default in a so
 Known gaps on macOS:
 
 - Chart is supported on Apple Silicon: `pyproject.toml` selects the Talyx-patched `pynesys-pynecore` wheel per platform (Windows, macOS arm64), so Pine indicators work and `tests/unit/chart` passes. Intel Macs have no wheel yet. Alert sounds play through the system `afplay`; see [design/macos-port.md](design/macos-port.md) phase 5.
+- Quant is supported on Apple Silicon. The research environment installs from `research-macos.lock` (macOS 14 or later, because of the Open Source Risk Engine wheel) and the strategy runtime from `strategy-macos.lock`, a rebuilt `2.0.0rc8+talyx.21` Nautilus wheel for macOS 12 or later; `backend/native_environment.py` picks each platform's lock, and `python modules/quant/runtime/build/nautilus.py` rebuilds the strategy wheel with the pinned toolchain. `tests/native` strategy checks need `TALYX_NATIVE_SMOKE=1` and the repository `uv` on `PATH`/its cache inside the checkout (see below). MT5 remains Windows-only, and the deep-learning environment needs macOS 14.
 - The desktop shell runs on macOS: `python -m host.desktop` opens a native Cocoa window (WKWebView) with TALYX's menu bar item, keeps its native macOS title bar and traffic lights (the app's top bar no longer draws its own window buttons), applies `layoutScale` as the web view's page zoom, captures panels with WKWebView snapshots, and writes a launchd LaunchAgent when "Start TALYX when you sign in" is turned on (removed when turned off). Closing the window hides it; the menu bar item, a second launch or the Dock icon brings it back. Quit from the menu bar item, Cmd+Q or the Dock stops the backend cleanly. `Ctrl+C` in the terminal does not end a Cocoa app (the AppKit run loop owns the main thread), so use those instead. Still Windows-only: the update installer, native notifications and the Credential Manager (keys stay in memory). The Windows lifecycle test is skipped and the Windows-only unit tests are gated with `pytest.mark.skipif`, so `pytest tests/unit` runs on macOS; see [design/macos-port.md](design/macos-port.md) phases 2, 3 and 4.
 - Windows-only features report unavailable instead of failing: Credential Manager falls back to memory and notifications use the in-app banner. macOS reads the system proxy from `scutil --proxy` (manual HTTP/HTTPS/SOCKS proxies plus the exception list); PAC/WPAD is not supported yet and fails with `network_pac_unsupported` instead of silently going direct. Route changes are polled every 3 s.
 - Deleting a workspace or a project moves its folder to `~/.Trash`. A folder on another volume is left in place and the failure is reported; TALYX never deletes it permanently.
