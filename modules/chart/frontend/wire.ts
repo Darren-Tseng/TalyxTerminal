@@ -168,7 +168,7 @@ export interface Routes {
   "/charts/undo": [{ chartId: string }, ChartState];
   "/charts/redo": [{ chartId: string }, ChartState];
   "/charts/save": [{ charts: { chartId: string; revision: number }[] }, Empty];
-  "/charts/backfill": [{ chartId: string; to?: number; bars?: number }, { loaded: number; reachedStart: boolean; limitReached: boolean }];
+  "/charts/backfill": [{ chartId: string; to?: number; bars?: number; after?: number; ahead?: number }, { loaded: number; reachedStart: boolean; limitReached: boolean; hasMoreAfter?: boolean }];
   /** The visible range for indicators that read it: first and last visible bar times, or the newest `bars` while the
       right edge is on the newest bar, plus empty bar slots visible to the right of the last bar. */
   "/charts/view": [{ chartId: string; left: number; right: number; rightMargin?: number } | { chartId: string; bars: number; rightMargin?: number }, Empty];
@@ -207,7 +207,7 @@ export interface MarketProblem { program?: string | null; code: string; message:
 
 export type ChartItem =
   | { type: "document"; revision: number; document: ChartDocument; drawingGroup: string; canUndo: boolean; canRedo: boolean }
-  | ({ type: "bars"; op: "replace" | "append" | "splice"; replay: boolean; start?: number; priceFormat?: PriceFormat; hasMoreBefore?: boolean; limitReached?: boolean; partial?: boolean; windowRows?: number; boxSize?: number | null } & BarColumnsItem)
+  | ({ type: "bars"; op: "replace" | "append" | "splice"; replay: boolean; start?: number; priceFormat?: PriceFormat; hasMoreBefore?: boolean; hasMoreAfter?: boolean; limitReached?: boolean; partial?: boolean; windowRows?: number; boxSize?: number | null } & BarColumnsItem)
   | { type: "price_format"; priceFormat: PriceFormat }
   | { type: "update"; replay: boolean; bar: { time: number; closeTime: number; open: number; high: number; low: number; close: number; volume: number | null } }
   | { type: "status"; state: MarketState; problem: MarketProblem | null; since: number; delayMinutes?: number | null }

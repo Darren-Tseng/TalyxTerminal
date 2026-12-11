@@ -19,7 +19,7 @@ import threading
 from pathlib import Path
 
 VIEW = "@visibleRange"  # the params key; never a script input's id
-MAX_BARS = 30_000
+MAX_BARS = 100_000  # mirrors wire.RESIDENT_BUDGET: Pine covers the chart window's resident budget
 NAMES = re.compile(r"\b(?:left|right)_visible_bar_time\b")
 _local = threading.local()
 _uses: dict[str, bool] = {}

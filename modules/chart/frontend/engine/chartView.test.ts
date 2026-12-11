@@ -346,3 +346,110 @@ describe("BrokenLineSeries (linebr / areabr / steplinebr)", () => {
     }
   });
 });
+
+describe("left runway clamp and slot-anchored restore", () => {
+  function harness(times: number[]) {
+    const step = 60_000;
+    const state = {
+      bars: {
+        time: times, closeTime: times.map(t => t + step),
+        open: times.map(() => 10), high: times.map(() => 12), low: times.map(() => 9),
+        close: times.map(() => 11), volume: times.map(() => 1),
+      },
+      range: { from: 0, to: 50 } as { from: number; to: number },
+    };
+    const rangeCbs: ((r: { from: number; to: number } | null) => void)[] = [];
+    const timeScale = {
+      getVisibleLogicalRange: () => state.range,
+      setVisibleLogicalRange: (next: { from: number; to: number }) => {
+        state.range = next;
+        for (const cb of rangeCbs) cb(state.range);
+      },
+      subscribeVisibleLogicalRangeChange: (cb: (r: { from: number; to: number } | null) => void) => rangeCbs.push(cb),
+      unsubscribeVisibleLogicalRangeChange: () => undefined,
+      options: () => ({ barSpacing: 8 }),
+      applyOptions: () => undefined,
+      width: () => 800,
+    };
+    const chart = {
+      timeScale: () => timeScale,
+      subscribeCrosshairMove: () => undefined,
+      unsubscribeCrosshairMove: () => undefined,
+    };
+    const element = { addEventListener: () => undefined, removeEventListener: () => undefined, clientWidth: 800 } as unknown as HTMLElement;
+    const nav = new ChartNavigationController({
+      element, chart: chart as never,
+      getMain: () => ({} as never),
+      getBars: () => state.bars,
+      getTimeMap: () => new TimeMap(state.bars, { kind: "continuous", step }),
+      getType: () => "candles", getBox: () => null,
+      getApplied: () => state.bars.time.length,
+      getPricePaneHeight: () => 200, setAutoScale: () => undefined,
+    });
+    return { nav, state, rangeCbs };
+  }
+
+  it("clamps pan ranges at the runway wall (right edge stops at bar 1, width kept)", () => {
+    const { nav, state, rangeCbs } = harness(Array.from({ length: 100 }, (_, i) => (i + 1) * 60_000));
+    const seen: { from: number; to: number }[] = [];
+    nav.onVisibleRange(r => { if (r) seen.push(r); });
+    rangeCbs[0]({ from: -5000, to: -4800 });
+    expect(state.range).toEqual({ from: -199, to: 1 });
+    expect(seen.some(r => r.from === -5000)).toBe(false);
+    nav.dispose();
+  });
+
+  it("restores a runway view by slot delta when earlier bars prepend", () => {
+    vi.stubGlobal("requestAnimationFrame", () => 1);
+    vi.stubGlobal("cancelAnimationFrame", () => undefined);
+    const step = 60_000, first = 10_000_000;
+    const times = Array.from({ length: 180 }, (_, i) => first + (i - 80) * step);
+    const { nav, state } = harness(times);
+    const keep = {
+      following: false, right: 0, width: 50,
+      from: first - 30 * step, fromLogical: -30, anchorTime: first,
+    };
+    expect(nav.restoredFrom(keep)).toBe(50);
+    nav.restoreWindow(keep);
+    expect(state.range).toEqual({ from: 50, to: 100 });
+    expect(nav.restoredFrom({ ...keep, anchorTime: 999 })).toBeNull();
+    nav.dispose();
+  });
+
+  it("anchors a view that reaches the newest bar by slot when the window prepends older bars", () => {
+    vi.stubGlobal("requestAnimationFrame", () => 1);
+    vi.stubGlobal("cancelAnimationFrame", () => undefined);
+    const step = 60_000, first = 10_000_000;
+    const times = Array.from({ length: 180 }, (_, i) => first + (i - 80) * step);
+    const { nav, state } = harness(times);
+    // At max zoom-out the visible span is wider than the window: a head-pinned view (from -40, 250 slots wide) reaches
+    // past the newest bar, which reads as "following" (right = 179 - 210 = -31).
+    const keep = {
+      following: true, right: -31, width: 250,
+      from: first - 40 * step, fromLogical: -40, anchorTime: times[50],
+    };
+    // Slot anchoring keeps the bars the user sees: the old first bar is at index 50 in the prepended window.
+    expect(nav.restoredFrom(keep)).toBeNull();
+    expect(nav.restoredFrom(keep, true)).toBe(10);
+    nav.restoreWindow(keep, true);
+    expect(state.range).toEqual({ from: 10, to: 260 });
+    // A plain window replacement (nothing prepended) still keeps the right margin where it was.
+    nav.restoreWindow(keep);
+    expect(state.range).toEqual({ from: -40, to: 210 });
+    nav.dispose();
+  });
+
+  it("restores the newest bars, never a range past the window, when the window dropped the view's bars", () => {
+    vi.stubGlobal("requestAnimationFrame", () => 1);
+    vi.stubGlobal("cancelAnimationFrame", () => undefined);
+    const step = 60_000, first = 10_000_000;
+    const times = Array.from({ length: 120 }, (_, i) => first + i * step);
+    const { nav, state } = harness(times);
+    // The view sat far ahead of this window (a forward slide dropped its bars): the restored slot is past the last bar.
+    const keep = { following: false, right: 0, width: 50, from: first, fromLogical: 500, anchorTime: first };
+    expect(nav.restoredFrom(keep)).toBe(500);
+    nav.restoreWindow(keep);
+    expect(state.range).toEqual({ from: 69, to: 119 });
+    nav.dispose();
+  });
+});

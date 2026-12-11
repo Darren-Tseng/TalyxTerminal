@@ -145,8 +145,41 @@ def test_bars_do_not_wait_for_the_price_increment(tmp_path):
 
         # Market has nothing older: scrolling back changes nothing and resends nothing.
         result = await app.backfill("w1", Backfill(chartId=chart_id, bars=500))
-        assert result == {"loaded": 0, "reachedStart": True, "limitReached": False}
+        assert result == {"loaded": 0, "reachedStart": True, "limitReached": False, "hasMoreAfter": False}
         assert len(market.sessions) == 1
+        await app.close()
+    asyncio.run(main())
+
+
+def test_a_switched_backfill_sends_one_window_not_the_pages_it_reads(tmp_path):
+    """A chart scrolled back gets a window of its own; paging it to the target reads several Market pages, but the
+    screen hears one window when the paging is done (not the short newest page its new subscription opens with)."""
+    async def main():
+        market = FakeMarket()
+        app = ChartApp(market, tmp_path / "data", tmp_path / "indicators")
+        chart_id = (await app.create_chart("w1", ChartCreate(instrumentId=BTC["instrumentId"], timeframe="1m")))["chartId"]
+        reader = Reader(await app.chart_stream("w1", chart_id))
+        await reader.until(lambda item: item["type"] == "document")
+        rows = bars(6_000, 5)
+        session = await market.session(BTC["instrumentId"])
+        session.replace(rows[-1_000:], has_more_before=True)
+        assert len((await reader.until(lambda item: item["type"] == "bars"))["time"]) == 1_000
+        market.older = rows[:5_000]
+
+        seen = len(reader.items)
+        backfill = asyncio.ensure_future(app.backfill("w1", Backfill(chartId=chart_id, to=rows[100]["time"])))
+        for _ in range(500):
+            if len(market.sessions) > 1:
+                break
+            await asyncio.sleep(0.01)
+        assert len(market.sessions) > 1  # the flow owns a scrolled-back window now
+        market.sessions[-1].replace(rows[-3_000:], has_more_before=True)
+        result = await backfill
+        assert result["loaded"] > 0
+        window = await reader.until(lambda item: item["type"] == "bars")
+        assert window["op"] == "replace" and window["time"][0] <= rows[100]["time"]
+        assert len(window["time"]) == 6_000  # the 3,000 the new subscription sent + the 3,000 older rows read
+        assert [item for item in reader.items[seen:] if item["type"] == "bars"] == [window]
         await app.close()
     asyncio.run(main())
 

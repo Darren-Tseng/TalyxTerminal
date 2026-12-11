@@ -19,6 +19,14 @@ export function visibleCenterTime(view: CenterableChart | null | undefined): num
   return value === null ? null : Math.round(value);
 }
 
+/** The place to keep, held inside the loaded bars: a view in the blank runway before the first bar reads an
+    extrapolated time earlier than any bar, and no timeframe has data for it; the time the screen actually shows is
+    the first bar's. The last bar's time is the other end (nothing exists after it yet). */
+export function keptCenterTime(center: number, times: readonly number[]): number {
+  if (!times.length) return center;
+  return Math.min(Math.max(center, times[0]), times[times.length - 1]);
+}
+
 /** Whether a series change is a change of timeframe on the same instrument with the setting on: only then does the view
     keep its middle. A symbol change (another instrument), a brick change and the first window still open at the newest
     bar; the setting itself keeps the default (the newest bar) when it is off. */

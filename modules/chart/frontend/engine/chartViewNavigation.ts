@@ -12,6 +12,7 @@ import {
   computeAnchoredRange,
   computeWheelRange,
   footprintInitialSpacing,
+  leftRunwaySlots,
   shouldRestoreNormalBarSpacing,
   type TimeWindow,
   type WheelRangeState,
@@ -200,8 +201,19 @@ export class ChartNavigationController {
       const interactive = placing.interactive;
       this.placing = null;
       const range = this.host.chart.timeScale().getVisibleLogicalRange();
+      // A restored runway range past the wall re-emits through the normal range path once clamped.
+      if (range && this.clampToRunway(range)) return;
       for (const listener of this.rangeListeners) listener(range, interactive);
     });
+  }
+
+  /** The runway wall as a clamp: shifts a range whose left edge passed the runway back to it, width kept. */
+  private clampToRunway(range: LogicalRange): boolean {
+    const minFrom = -leftRunwaySlots(Math.max(1, range.to - range.from));
+    if (range.from >= minFrom) return false;
+    const delta = minFrom - range.from;
+    this.host.chart.timeScale().setVisibleLogicalRange({ from: minFrom, to: range.to + delta });
+    return true;
   }
 
   fitSnapshot(): void {
@@ -277,7 +289,9 @@ export class ChartNavigationController {
 
   /** The place to keep across a change of the series: the one a window being placed asked for, else the view's. */
   keptWindow(): TimeWindow | null {
-    if (this.anchoredShort && !this.userDriven) return null;
+    // A short window re-anchors its spacing when the next full window arrives — but only while the view still follows
+    // the newest bar. Once the user has scrolled into history the place is theirs, whatever the window size.
+    if (this.anchoredShort && !this.userDriven && this.isFollowing()) return null;
     return this.placing ? this.placing.keep : this.host.getApplied() > 0 ? this.timeWindow() : null;
   }
 
@@ -285,17 +299,39 @@ export class ChartNavigationController {
     const range = this.host.chart.timeScale().getVisibleLogicalRange();
     if (!range) return null;
     const right = this.host.getApplied() - 1 - range.to;
-    return { following: this.isFollowing(), right, width: range.to - range.from, from: this.host.getTimeMap().toTime(range.from) };
+    return {
+      following: this.isFollowing(), right, width: range.to - range.from,
+      from: this.host.getTimeMap().toTime(range.from),
+      fromLogical: range.from, anchorTime: this.host.getBars().time[0] ?? null,
+    };
   }
 
-  restoreWindow(keep: TimeWindow): void {
+  /** The logical `from` the kept view lands on in the bars now on the scale: the kept slot offset from the old
+      first bar, shifted by that bar's index in the new window. Exact for prepends (the backfill case) and inside
+      the runway, where a time-based anchor would extrapolate. Null when the anchor bar is gone (a forward slide
+      dropped the window's head), or when the view follows the newest bar — unless the window prepended older rows
+      (`grewOlder`): then the tail did not move, so the slot still is the place the user sees. That matters at max
+      zoom-out, where the visible span is wider than the window and a head-pinned view reaches past the newest bar
+      (which would otherwise read as "following" and be dragged right by every prepended row). */
+  restoredFrom(keep: TimeWindow, grewOlder = false): number | null {
+    if (keep.fromLogical === null || keep.anchorTime === null) return null;
+    if (keep.following && !grewOlder) return null;
+    const times = this.host.getBars().time;
+    const at = upperBound(times, keep.anchorTime) - 1;
+    return at >= 0 && times[at] === keep.anchorTime ? at + keep.fromLogical : null;
+  }
+
+  restoreWindow(keep: TimeWindow, grewOlder = false): void {
     this.resetPendingWheel();
     this.anchoredShort = false;
     this.preShortSpacing = null;
     const last = this.host.getBars().time.length - 1;
-    const from = keep.following || keep.from === null
+    const target = this.restoredFrom(keep, grewOlder) ?? ((keep.following && !grewOlder) || keep.from === null
       ? last - keep.right - keep.width
-      : this.host.getTimeMap().toLogical(keep.from);
+      : this.host.getTimeMap().toLogical(keep.from));
+    // A window that dropped the bars the view was on cannot restore the old slot: the view shows the newest bars the
+    // window has instead of a range past its end.
+    const from = target !== null && last >= 0 && target > last ? Math.max(0, last - keep.width) : target;
     if (from === null) return;
     this.suppressRangeSync();
     this.host.chart.timeScale().setVisibleLogicalRange({ from, to: from + keep.width });
@@ -432,6 +468,7 @@ export class ChartNavigationController {
       range: baseRange, spacing: baseSpacing, width: effectiveWidth,
       appliedBars: this.host.getApplied(), deltaX: event.deltaX, deltaY: event.deltaY, deltaMode: event.deltaMode,
       sensitivity: this.wheelZoom, ...this.pointerAnchor(event, baseRange),
+      minFrom: -leftRunwaySlots(Math.max(1, baseRange.to - baseRange.from)),
     });
     if (Math.abs(next.from - baseRange.from) < 1e-7 && Math.abs(next.to - baseRange.to) < 1e-7) return;
     this.pendingWheelRange = next;
@@ -463,6 +500,9 @@ export class ChartNavigationController {
 
   private readonly range = (range: LogicalRange | null) => {
     if (this.placing) return;
+    // The runway wall: panning (the engine's own scroll) may not carry the view further left than the runway,
+    // however long the history load takes. The clamped range re-emits on the next paint within bounds.
+    if (range && this.clampToRunway(range)) return;
     const interactive = this.userDriven && !this.syncSuppressed;
     for (const listener of this.rangeListeners) listener(range, interactive);
   };
@@ -543,7 +583,17 @@ export class ChartNavigationController {
     if (start === null || end === null) return;
     this.resetPendingWheel();
     this.markUserDriven();
-    if (this.placing) this.placing.interactive = true;
+    if (this.placing) {
+      this.placing.interactive = true;
+      const applied = this.host.getApplied();
+      this.placing.keep = {
+        following: end + 2 >= applied - 1,
+        right: applied - 1 - (end + 2),
+        width: end + 2 - start,
+        from: timeMap.toTime(start),
+        fromLogical: start, anchorTime: this.host.getBars().time[0] ?? null,
+      };
+    }
     this.host.chart.timeScale().setVisibleLogicalRange({ from: start, to: end + 2 });
   }
 
@@ -583,6 +633,7 @@ export class ChartNavigationController {
         right: applied - 1 - target.to,
         width: target.to - target.from,
         from: this.host.getTimeMap().toTime(target.from),
+        fromLogical: target.from, anchorTime: this.host.getBars().time[0] ?? null,
       };
     }
     this.host.chart.timeScale().setVisibleLogicalRange(target);
@@ -606,6 +657,7 @@ export class ChartNavigationController {
         right: applied - 1 - target.to,
         width: target.to - target.from,
         from: this.host.getTimeMap().toTime(target.from),
+        fromLogical: target.from, anchorTime: this.host.getBars().time[0] ?? null,
       };
     }
     if (Math.abs((range.from + range.to) / 2 - (target.from + target.to) / 2) < 1e-4) return true;

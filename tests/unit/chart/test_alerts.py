@@ -13,11 +13,11 @@ from talyx_sdk import ContractError
 from modules.chart.backend import entry, models, object_actions, wire
 from modules.chart.backend import feeds as chart_feeds
 from modules.chart.backend.alert_rules import Rule, Values
+from modules.chart.backend.alerting import ALERT_WINDOW as MAX_BARS
 from modules.chart.backend.alerting import SeriesWatch, Tap, Watching
 from modules.chart.backend.app import ChartApp
 from modules.chart.backend.document import COMMANDS
 from modules.chart.backend.feeds import Feed
-from modules.chart.backend.pine.engine import MAX_BARS
 from modules.chart.backend.watchlists import Watchlists
 from modules.chart.backend.wire import (
     AlertCreate,

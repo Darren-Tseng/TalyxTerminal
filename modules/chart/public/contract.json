@@ -4,7 +4,7 @@
  "deleteWorkspace": true,
  "actions": {
   "backfill_chart": {
-   "description": "Extend an open chart's historical window by bars or back to an ISO date (one required). Read the added\nhistory with read_data or export_chart. Returns loaded, reachedStart and limitReached.",
+   "description": "Extend an open chart's historical window by bars, back to an ISO date, or forward to an ISO date\n``after`` (one required; forward rejoins the live tail a slid-back window dropped). There is no\ntotal-history limit: past the resident budget the window slides and hasMoreAfter reports the newer\nbars it dropped. Returns loaded, reachedStart, hasMoreAfter and limitReached (always false).",
    "effects": [
     "write"
    ],
@@ -1497,10 +1497,23 @@
      "description": "ISO-8601 date or time, instead of bars",
      "title": "To"
     },
+    "after": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "ISO-8601 date or time to extend forward to, instead of to/bars",
+     "title": "After"
+    },
     "bars": {
      "anyOf": [
       {
-       "maximum": 30000,
+       "maximum": 100000,
        "minimum": 1,
        "type": "integer"
       },
@@ -1520,7 +1533,7 @@
   },
   "BackfillResult": {
    "additionalProperties": false,
-   "description": "``reachedStart``: Market has nothing older. ``limitReached``: the window is at 30,000 bars;\n``to`` was not reached when either is true.",
+   "description": "``reachedStart``: Market has nothing older. ``hasMoreAfter``: Market has newer bars than\nthe (slid) window's end; fetch forward to rejoin the live tail. ``limitReached`` is kept\nfor compatibility and is always false now: history has no total limit, only the resident\nbudget, which slides rather than refuses.",
    "properties": {
     "loaded": {
      "title": "Loaded",
@@ -1532,6 +1545,11 @@
     },
     "limitReached": {
      "title": "Limitreached",
+     "type": "boolean"
+    },
+    "hasMoreAfter": {
+     "default": false,
+     "title": "Hasmoreafter",
      "type": "boolean"
     }
    },

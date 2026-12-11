@@ -66,6 +66,8 @@ export class ChartOverlayManager {
   private closeTime: number | null = null;
   private watermark: ITextWatermarkPluginApi<number> | null = null;
   private watermarkText: string | null = null;
+  /** Where the watermark sits horizontally: centred over the pane, or left in the blank runway before the first bar. */
+  private watermarkAlign: "left" | "center" = "center";
   private lastPrice = { label: true, line: true };
   private alertLook: AlertLook = {};
   /** The alert lines drawn: one per active price level, with the alert each belongs to. */
@@ -295,16 +297,19 @@ export class ChartOverlayManager {
     return [...last, ...this.alertData.map(line => ({ price: line.price, color: alert }))];
   };
 
-  /** The symbol and interval drawn faintly in the middle of the price pane (Canvas › Watermark), or none. */
-  setWatermark(text: string | null): void {
+  /** The symbol and interval drawn faintly on the price pane (Canvas › Watermark), or none. `align` puts it over the
+      pane's middle, or at its left edge inside the blank runway in front of the first bar (the engine's own left-aligned
+      offset keeps it off the very edge), where the bars have not arrived yet. */
+  setWatermark(text: string | null, align: "left" | "center" = "center"): void {
     this.watermarkText = text;
+    this.watermarkAlign = align;
     if (text === null) {
       this.watermark?.detach();
       this.watermark = null;
       return;
     }
     const options = {
-      horzAlign: "center" as const,
+      horzAlign: align,
       vertAlign: "center" as const,
       lines: [{ text, color: this.host.getColors().watermark, fontSize: 48, fontFamily: tokenValue("--tx-font") }],
     };
@@ -313,7 +318,7 @@ export class ChartOverlayManager {
   }
 
   restyleWatermark(): void {
-    if (this.watermarkText !== null) this.setWatermark(this.watermarkText);
+    if (this.watermarkText !== null) this.setWatermark(this.watermarkText, this.watermarkAlign);
   }
 
   /** The countdown under the last price label to this close time (the forming bar's), or none. Called every second. */

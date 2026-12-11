@@ -15,7 +15,7 @@ class ChartClient:
         self.ctx = ctx
 
     async def backfill_chart(self, input: dict, *, workspace: str | None = None) -> Any:
-        """Extend an open chart's historical window by bars or back to an ISO date (one required). Read the added Returns the result."""
+        """Extend an open chart's historical window by bars, back to an ISO date, or forward to an ISO date Returns the result."""
         return await self.ctx.call("chart.backfill_chart", input, workspace=workspace)
 
     async def export_chart(self, input: dict, *, workspace: str | None = None) -> Any:
