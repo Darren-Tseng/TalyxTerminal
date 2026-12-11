@@ -1,5 +1,8 @@
 """Build the Windows installers from the committed checkout and the locked native release materials.
 
+On macOS this module hands over to installer/macos.py, which builds the .app bundle, the update archive and the DMG
+from the same committed checkout.
+
 Two installers come from one build (output/installer):
 
 - ``TALYX-Setup-x64.exe``, the full installer: the program and its dependencies.
@@ -20,6 +23,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import tomllib
@@ -219,7 +223,8 @@ def build(work: Path, out: Path) -> dict:
     return found
 
 
-if __name__ == "__main__":
+def main() -> None:
+    """The Windows installer build (the macOS build lives in installer/macos.py)."""
     OUT.mkdir(parents=True, exist_ok=True)
     temp = ROOT / "output/tmp"
     temp.mkdir(exist_ok=True)
@@ -227,3 +232,12 @@ if __name__ == "__main__":
                       npm_config_cache=str(ROOT / "output/npm-cache"))
     with tempfile.TemporaryDirectory(prefix="build-", dir=OUT) as scratch:
         build(Path(scratch), OUT)
+
+
+if __name__ == "__main__":
+    if sys.platform == "darwin":
+        sys.path.insert(0, str(ROOT))   # running this file directly puts installer/, not the checkout, on sys.path
+        from installer import macos
+
+        raise SystemExit(macos.main())
+    main()

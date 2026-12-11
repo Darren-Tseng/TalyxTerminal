@@ -59,6 +59,36 @@ def test_a_release_launcher_replaces_the_desktop_module(tmp_path, node, monkeypa
 
 
 @launchd
+def test_a_bundled_release_launcher_starts_the_app_executable(tmp_path, node, monkeypatch):
+    """A packaged TALYX starts through its own executable, so LaunchServices (and with it the app's identity) owns it."""
+    app = tmp_path / "TALYX.app"
+    launcher = app / "Contents/Resources/launch.py"
+    executable = app / "Contents/MacOS/TALYX"
+    launcher.parent.mkdir(parents=True)
+    executable.parent.mkdir(parents=True)
+    launcher.touch()
+    executable.touch()
+    monkeypatch.setenv("TALYX_RELEASE_LAUNCHER", str(launcher))
+    assert startup_for(tmp_path).command() == [str(executable.resolve()), "--start-in-tray"]
+
+
+@launchd
+def test_a_bundled_login_item_keeps_an_isolated_data_root(tmp_path, node, monkeypatch):
+    app = tmp_path / "TALYX.app"
+    launcher = app / "Contents/Resources/launch.py"
+    (app / "Contents/MacOS").mkdir(parents=True)
+    launcher.parent.mkdir(parents=True)
+    launcher.touch()
+    (app / "Contents/MacOS/TALYX").touch()
+    monkeypatch.setenv("TALYX_RELEASE_LAUNCHER", str(launcher))
+    startup = startup_for(tmp_path)
+    startup.configure(True)
+    plist = startup.read()
+    assert plist["ProgramArguments"] == [str((app / "Contents/MacOS/TALYX").resolve()), "--start-in-tray"]
+    assert plist["EnvironmentVariables"] == {"TALYX_DATA_DIR": str(startup.data_root)}
+
+
+@launchd
 def test_an_unavailable_node_makes_the_command_unavailable(tmp_path, monkeypatch):
     monkeypatch.delenv("TALYX_RELEASE_LAUNCHER", raising=False)
     monkeypatch.setattr(desktop_settings.shutil, "which", lambda name: None)

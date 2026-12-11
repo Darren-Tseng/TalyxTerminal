@@ -30,6 +30,23 @@ ROOT = Path(__file__).resolve().parents[2]
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 CONTINUOUS = 0x80000000
 SYSTEM_REQUIRED = 0x00000001
+# Where an installed macOS app keeps its data when no override is set (installer/launch.py uses the same path).
+MACOS_DATA_ROOT = Path.home() / "Library" / "Application Support" / "TALYX" / "Data"
+
+
+def bundle_executable(launcher: str | Path) -> Path | None:
+    """The .app's own executable when the release launcher runs from inside a bundle: Contents/MacOS/TALYX.
+
+    A LaunchAgent that starts the embedded interpreter directly would not start through the app bundle, so the app's
+    identity (Dock, notifications) would be missing; starting the bundle executable keeps it."""
+    path = Path(launcher).resolve()
+    if path.parent.name != "Resources" or path.parent.parent.name != "Contents":
+        return None
+    app = path.parent.parent.parent
+    if app.suffix != ".app":
+        return None
+    executable = path.parent.parent / "MacOS" / "TALYX"
+    return executable if executable.is_file() else None
 
 
 class LoginStartup:
@@ -42,9 +59,15 @@ class LoginStartup:
 
     def command(self):
         if sys.platform == "darwin":
+            launcher = os.environ.get("TALYX_RELEASE_LAUNCHER")
+            if launcher:
+                executable = bundle_executable(launcher)
+                if executable is not None:
+                    # The bundle supplies its own interpreter and node; launching the app executable keeps its identity.
+                    return [str(executable), "--start-in-tray"]
             node = shutil.which("node")
             arguments = [sys.executable, "-B", "-X", "utf8"]
-            if launcher := os.environ.get("TALYX_RELEASE_LAUNCHER"):
+            if launcher:
                 arguments += [launcher, "--start-in-tray"]
             else:
                 if not Path(sys.executable).is_file() or node is None:
@@ -93,7 +116,11 @@ class LoginStartup:
                 "StandardOutPath": str(self.data_root / "desktop.log"),
                 "StandardErrorPath": str(self.data_root / "desktop.log"),
             }
-            if self.data_root != (ROOT / "data/store").resolve():
+            default = (ROOT / "data/store").resolve()
+            launcher = os.environ.get("TALYX_RELEASE_LAUNCHER")
+            if launcher and bundle_executable(launcher) is not None:
+                default = MACOS_DATA_ROOT
+            if self.data_root != default.resolve():
                 plist["EnvironmentVariables"] = {"TALYX_DATA_DIR": str(self.data_root)}
             self.agents_dir.mkdir(parents=True, exist_ok=True)
             content = plistlib.dumps(plist, fmt=plistlib.FMT_XML)
