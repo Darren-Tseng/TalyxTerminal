@@ -11,7 +11,8 @@ On macOS the update is the whole signed app bundle in a zip (installer/macos.py)
 detached /bin/sh helper waits for this process to end, verifies the archive's version and signature, moves the old
 bundle aside, moves the new one in (restoring the old one if that fails), writes the same result file and opens the
 app again. The helper cannot live in the bundle it replaces, so it is written into the update folder and started in
-its own session.
+its own session. An app without an Apple-issued signature is also cleared of the browser's quarantine mark: its
+signature differs from the installed bundle's, so Gatekeeper would otherwise ask again after every update.
 """
 
 from __future__ import annotations
@@ -134,7 +135,9 @@ def app_bundle() -> Path | None:
 def macos_script(pid: int, installer: Path, version: str, result: Path, app: Path, data_root: str = "") -> str:
     """The detached helper: wait for TALYX to end, check the archive, swap the bundle, record the result, reopen.
 
-    Every value is quoted for /bin/sh; the error messages it can record are its own (no quotes or backslashes)."""
+    Every value is quoted for /bin/sh; the error messages it can record are its own (no quotes or backslashes).
+    A bundle that is only ad hoc signed is cleared of the quarantine mark before it is put in place (see the
+    module docstring)."""
     quote = shlex.quote
     return f"""#!/bin/sh
 # TALYX update helper, written by host/desktop/install.py.
@@ -176,6 +179,11 @@ new="$work/TALYX.app"
 [ -d "$new/Contents" ] || fail 1 "The update archive does not contain the TALYX app"
 found=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$new/Contents/Info.plist" 2>/dev/null || true)
 [ "$found" = "$VERSION" ] || fail 1 "The update archive holds version ${{found:-unknown}}, expected $VERSION"
+if /usr/bin/codesign -dvv "$new" 2>&1 | /usr/bin/grep -q 'Signature=adhoc'; then
+    # No Apple-issued signature, so no Gatekeeper pass: a browser-added quarantine mark would be asked about
+    # again on every update (each ad hoc signature differs). The archive is verified below before it is used.
+    /usr/bin/xattr -dr com.apple.quarantine "$new" 2>/dev/null || true
+fi
 /usr/bin/codesign --verify --deep --strict "$new" >/dev/null 2>&1 || fail 1 "The update archive's app is not correctly signed"
 backup="${{APP}}.old-$$"
 /bin/mv "$APP" "$backup" || fail 1 "TALYX could not be moved out of the way; download the update from the release page"

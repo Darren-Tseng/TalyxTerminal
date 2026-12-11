@@ -150,6 +150,18 @@ def test_the_helper_waits_verifies_swaps_and_reopens(tmp_path):
     assert str(app) in text and str(tmp_path / "data dir") in text
 
 
+def test_a_bundle_without_an_apple_signature_is_not_quarantined_again_by_the_update(tmp_path):
+    app = tmp_path / "Applications dir" / "TALYX.app"
+    text = install.macos_script(4242, tmp_path / "TALYX-Update-9.9.9.zip", "9.9.9", tmp_path / "install.json", app, "")
+    condition = "if /usr/bin/codesign -dvv \"$new\" 2>&1 | /usr/bin/grep -q 'Signature=adhoc'; then"
+    assert condition in text, "only a bundle with no Apple-issued signature is cleared; a Developer ID one is left to Gatekeeper"
+    cleared = text.index('/usr/bin/xattr -dr com.apple.quarantine "$new"')
+    assert cleared < text.index('/usr/bin/codesign --verify --deep --strict "$new"'), \
+        "the archive is verified before it is used, whatever its quarantine mark"
+    assert cleared < text.index('/bin/mv "$new" "$APP"'), "the mark goes before the bundle is put in place"
+    assert '/usr/bin/xattr -dr com.apple.quarantine "$APP"' not in text, "the installed bundle is never touched"
+
+
 def test_a_path_with_a_quote_cannot_break_out_of_the_helper(tmp_path):
     update = tmp_path / "it's.zip"
     text = install.macos_script(1, update, "9.9.9", tmp_path / "install.json", tmp_path / "TALYX.app", "")
