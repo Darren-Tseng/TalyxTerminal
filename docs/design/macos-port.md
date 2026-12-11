@@ -1,6 +1,6 @@
 # macOS 移植計畫
 
-> 狀態：階段 0、1、2 已在 macOS 驗證通過（2026-12-10）；Chart 的 PyneCore 引擎與警示音已在 Apple Silicon 落地（階段 5-1）；Quant 的 Qlib 與研究環境已於 macOS（arm64）可執行（階段 5-2，2026-12-11），深度學習環境（PyTorch 2.15 CPU，含 lightgbm／xgboost 的 OpenMP runtime 修復）亦已可執行（階段 5-3，2026-12-11）；桌面殼階段 3a／3b／3c 完成（Cocoa 視窗、托盤、原生標題列、page zoom、截圖、LaunchAgent、單一實例喚醒，Dock 圖示為 macOS 圓角＋玻璃光澤）；階段 4 完成（Keychain、macOS 原生通知 backend、代理設定讀寫；未打包時系統通知被 macOS 拒絕，走 in-app banner）；階段 5-4 完成（NautilusTrader `+talyx.21` 已以 macOS arm64 重建並通過原生策略測試，策略 runtime 可在 macOS 使用）；階段 6 完成（TALYX.app／DMG／更新用 app zip、ad-hoc 或 Developer ID 簽章與 notarytool 流程、macOS 更新機制；DMG 安裝與啟動已驗收，系統通知仍待 Developer ID／Apple 授權），MT5 與 CI（階段 7）仍未移植
+> 狀態：階段 0、1、2 已在 macOS 驗證通過（2026-12-10）；Chart 的 PyneCore 引擎與警示音已在 Apple Silicon 落地（階段 5-1）；Quant 的 Qlib 與研究環境已於 macOS（arm64）可執行（階段 5-2，2026-12-11），深度學習環境（PyTorch 2.15 CPU，含 lightgbm／xgboost 的 OpenMP runtime 修復）亦已可執行（階段 5-3，2026-12-11）；桌面殼階段 3a／3b／3c 完成（Cocoa 視窗、托盤、原生標題列、page zoom、截圖、LaunchAgent、單一實例喚醒，Dock 圖示為 macOS 圓角＋玻璃光澤）；階段 4 完成（Keychain、macOS 原生通知 backend、代理設定讀寫；未打包時系統通知被 macOS 拒絕，走 in-app banner）；階段 5-4 完成（NautilusTrader `+talyx.21` 已以 macOS arm64 重建並通過原生策略測試，策略 runtime 可在 macOS 使用）；階段 6 完成（TALYX.app／DMG／更新用 app zip、ad-hoc 或 Developer ID 簽章與 notarytool 流程、macOS 更新機制；DMG 安裝與啟動已驗收，系統通知仍待 Developer ID／Apple 授權；2026-12-12 另重建含 quarantine 修正的產物）；階段 7 完成（release workflow 拆成 Windows／macOS 建置＋publish job、`macos-14` 測試 workflow、`scripts/release.py`；workflow 尚未在 GitHub Actions 實跑），MT5 仍未移植
 > 分支：`feat/macos-integration` ＝ `feat/macos-chart`（階段 5-1）＋`feat/macos-sdk`（階段 2）＋`fix/macos-pine-soft-kill`（Pine worker 軟停止）；三條都基於 `feat/macos-port`（基底為 upstream `v0.3.3`（`ce81b0d`）＋本地 commit：macOS 計畫、docsq、階段 0/1 環境與驗證）
 > 目標：讓 TalyxTerminal 在 macOS（Apple Silicon）上以同等功能執行，並能打包成可安裝的 `.app` / DMG。
 
@@ -263,11 +263,17 @@ TalyxTerminal 原本只支援 Windows x64（macOS arm64 的進度見下方階段
 
 **發佈到 GitHub（不經 App Store）：** 不需要 Apple Developer 帳號，階段 7 的 macOS job 用預設 ad-hoc 簽章就能上傳 release assets；代價只是使用者第一次開啟要自行放行（macOS 15 起右鍵「打開」的捷徑已移除，得在「系統設定 › 隱私權與安全性」按「仍要開啟」，或先執行 `xattr -dr com.apple.quarantine /Applications/TALYX.app`）。因為 ad-hoc 簽章每次都不同，更新 helper 在解開的 bundle 只帶 ad-hoc 簽章時，換裝前先執行 `xattr -dr com.apple.quarantine`，讓更新後的新版本不必再放行一次；Developer ID 簽章的更新不碰 quarantine，交給 Gatekeeper／公證（`host/desktop/install.py`；2026-12-11 實測：標記在 app 與內部檔案上都會被清除、helper exit 0，`output/evidence/macos-quarantine-strip.log`）。README（含六種語言）的 Quick start 已列出 Windows 與 macOS 的安裝與首次放行步驟。
 
-### 階段 7：CI
+### 階段 7：CI（2026-12-12 完成，未在 GitHub Actions 實跑）
 
-- [ ] `.github/workflows/release-installers.yml`（現為 windows-latest）：拆成 Windows / macOS 兩個 job
-- [ ] 新增 `macos-14`（arm64）測試 job：pytest、web build、web test
-- [ ] macOS 發佈 job：build + codesign + notarize + 上傳 assets
+- [x] `.github/workflows/release-installers.yml` 拆成三個 job：`build-windows`（windows-latest）、`build-macos`（macos-14，arm64）與 `publish`（ubuntu-latest，`needs` 兩個建置 job）。兩個建置 job 各自只上傳自己平台的 assets，`publish` 驗證兩邊都在、逐一確認 `state=uploaded` 與 `sha256:` digest，才發布 draft 並對每個 `browser_download_url` 做 Range 下載探測。
+- [x] 新增 `macos-14`（arm64）測試 job：`.github/workflows/tests-macos.yml` 在 push 到 `main`、PR 與手動觸發時跑 `uv sync --locked`、`npm ci`、`npm run build`（typecheck＋vite）、`npm test`、`pytest tests/unit -n 4 -m "not timing"`、`-m timing`、`ruff check .`、contracts `--check` 與 i18n `--strict`。
+- [x] macOS 發佈 job：`installer/build.py`（managed Python 3.13.13 安裝到 `.cache/uv-python`，與 `installer/macos.py` 的 `UV_PYTHON_INSTALL_DIR` 一致）＋ `codesign`／`notarytool`＋上傳 `TALYX-Setup-macOS-arm64.dmg`、`TALYX-Update-macOS-arm64.zip` 與 macOS 的 Nautilus 輪。沒有簽章 secrets 時以 ad-hoc 建置並在 log 印 warning；有 secrets 時簽 Developer ID，notary 憑證齊備才加 `--notarize`。
+- [x] `scripts/release.py`（僅標準函式庫）：`fetch-attachments`（依 `sys.platform` 從 `strategy.identity.json` 選平台，從 release assets 下載 Nautilus 輪與 source 並驗 size／SHA-256，已存在就跳過）、`upload`（串流上傳、逐一驗 digest，draft 內不符就換掉）、`publish`（兩平台 asset 集合必須與 identity 推出的一致、只允許一個 `TALYX-Update-x64-<fingerprint>.exe`，發布後探測公開下載）。順帶修掉舊 Windows workflow 直接讀 `identity["wheel"]` 的問題（identity 已改成 `platforms.<platform>.wheel`，舊寫法在目前的 identity 上會 KeyError）。
+- [ ] 首次在 GitHub Actions 實跑（本機沒有 GitHub runner）：YAML 以 PyYAML 驗證語法、`scripts/release.py` 的 9 個單元測試通過、`fetch-attachments` 在已備妥附件的 checkout 上實跑通過；簽章／公證／上傳仍需在 repo 設定 secrets 後由 workflow 驗證。
+
+**本機驗證（2026-12-12）：** 兩個 workflow 以 PyYAML 驗證語法；`scripts/release.py` 有 9 個單元測試（平台選擇、各平台 asset 清單、release asset 集合、publish 對缺失／多餘 asset 與 digest 的檢查、draft 發布），`ruff check .` 乾淨，`fetch-attachments` 在附件已備妥的 checkout 上實跑（正確跳過下載）。單元測試序列跑 **2,764 passed／92 skipped**（509.6 s），`-m timing` **20 passed／4 skipped**；平行 `-n 4` 的兩次各有一個無關的 market／MT5 時序測試 flake（單獨跑都過，序列跑全過）。前端 `npm run build` 通過；`npm test` 需要 Playwright 的 Chromium（workflow 已加安裝步驟），裝好後 637 個測試全過；`contracts --check`、`i18n --strict` 乾淨。GitHub Actions 尚未實跑（本機沒有 runner），簽章／公證／上傳需在 repo 設定 secrets 後由 workflow 驗證；證據在 `output/evidence/macos-phase7-ci.log`。
+
+**需要的 repository secrets（可全部不設，走 ad-hoc）：** `MACOS_CERTIFICATE_P12`（Developer ID Application 憑證的 base64 p12）、`MACOS_CERTIFICATE_PASSWORD`、`MACOS_SIGNING_IDENTITY`（如 `Developer ID Application: Name (TEAMID)`）；公證另加 `TALYX_NOTARY_APPLE_ID`、`TALYX_NOTARY_TEAM_ID`、`TALYX_NOTARY_PASSWORD`（app-specific password）。workflow 會匯入臨時 keychain 並在 job 結束後由 runner 丟棄。
 
 ---
 
@@ -299,7 +305,7 @@ TalyxTerminal 原本只支援 Windows x64（macOS arm64 的進度見下方階段
 | `web/node_modules` | 已安裝（`npm ci`，Node 23.10.0） |
 | ripgrep | 已安裝（`rg` 14.1.1，`/opt/homebrew/bin/rg`；舊版記載為未安裝） |
 | PyPI | 預設線路 5–90 KB/s（很慢，13 秒只抓到 <1 MB）；**阿里雲 mirror 約 300 KB/s 可用**，`UV_DEFAULT_INDEX=https://mirrors.aliyun.com/pypi/simple/` |
-| 驗證產物 | `output/evidence/talyx-macos-home.png`（UI 截圖）；`output/trial/dev`（測試用 data-dir）；`output/installer/TALYX.app`、`TALYX-Update-macOS-arm64.zip`、`TALYX-Setup-macOS-arm64.dmg`（2026-12-12 重建）與 `output/evidence/macos-final-*.log`、`macos-quarantine-strip.log`、`macos-rebuild-phase6b.log` |
+| 驗證產物 | `output/evidence/talyx-macos-home.png`（UI 截圖）；`output/trial/dev`（測試用 data-dir）；`output/installer/TALYX.app`、`TALYX-Update-macOS-arm64.zip`、`TALYX-Setup-macOS-arm64.dmg`（2026-12-12 重建）與 `output/evidence/macos-final-*.log`、`macos-quarantine-strip.log`、`macos-rebuild-phase6b.log`、`macos-phase7-ci.log` |
 
 ---
 

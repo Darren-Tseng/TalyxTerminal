@@ -232,3 +232,29 @@ quarantine mark from later versions, whose ad-hoc signature always differs, so t
 Developer ID signature plus notarization only removes that first step and keeps Keychain access stable across
 versions.
 
+### CI
+
+`.github/workflows/tests-macos.yml` runs on `macos-14` for pushes to `main`, pull requests and manual runs: locked
+`uv sync`, `npm ci`, the Playwright Chromium browser (the frontend tests drive it), the frontend build and tests,
+the unit suite (parallel and timing-sensitive runs separately), `ruff`, the contract check and the strict
+translation check.
+
+`.github/workflows/release-installers.yml` builds both platforms for a release tag: `build-windows` and
+`build-macos` each download the locked Nautilus attachments for their platform (`scripts/release.py
+fetch-attachments`), build, and upload their assets to the draft release (`scripts/release.py upload`); `publish`
+checks that both platforms' assets are attached and verified, publishes the draft and probes every public download
+URL. The macOS job is ad-hoc signed unless these repository secrets are set:
+
+| Secret | What |
+| --- | --- |
+| `MACOS_CERTIFICATE_P12` | the Developer ID Application certificate, base64 encoded (`.p12`) |
+| `MACOS_CERTIFICATE_PASSWORD` | its password |
+| `MACOS_SIGNING_IDENTITY` | e.g. `Developer ID Application: Your Name (TEAMID)` |
+| `TALYX_NOTARY_APPLE_ID`, `TALYX_NOTARY_TEAM_ID`, `TALYX_NOTARY_PASSWORD` | notarization (app-specific password) |
+
+With the certificate but without the notary credentials the app is signed and the DMG is not notarized (the job
+logs a warning); with neither it is ad-hoc signed.
+
+The workflow checks out the release tag for the build, so the tag must contain `scripts/release.py`; cut release
+tags after this workflow is on `main`.
+
