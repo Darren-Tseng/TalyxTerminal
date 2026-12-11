@@ -142,20 +142,31 @@ export class ChartBinding {
     element.addEventListener("contextmenu", this.contextMenu);
     element.addEventListener("click", this.handleCanvasClick, true);
     // A crosshair shown by layout sync is not the pointer: the "+" by the price scale follows only the pointer.
-    // Moving onto the "+" itself keeps it where it is (it then clears the pointer when the pointer leaves it).
     const enter = () => { this.pointerInside = true; };
     const leave = (event: PointerEvent) => {
       this.pointerInside = false;
       if (!(event.relatedTarget instanceof Element && event.relatedTarget.closest(".chart-price-plus"))) setPricePointer(chartId, null);
     };
+    // The "+" mounts underneath a stationary pointer, so WebKit re-hit-tests the pointer and can deliver the canvas
+    // mouseleave (and with it Lightweight Charts' crosshair clear) BEFORE the leave handler above. That handler then
+    // still sees pointerInside set, clears the pointer and unmounts the button; the pointer is over the canvas again,
+    // WebKit re-hit-tests once more, and the button blinks at a fixed rate. Keep the flag correct in the capture phase,
+    // which always runs before Lightweight Charts' own bubble handlers, so moving onto the "+" is never a "left the
+    // chart" to the crosshair handler. Leaving the button is what clears the pointer (PricePlus' own leave handler).
+    const out = (event: PointerEvent) => {
+      if (!(event.relatedTarget instanceof Node) || !element.contains(event.relatedTarget)) this.pointerInside = false;
+    };
+    const over = () => { this.pointerInside = true; };
     // Dragging the price scale turns Auto off and a double click on it turns it on again; the engine says neither.
     const scaled = () => { if (this.view) setAutoScale(chartId, this.view.autoScale()); };
     element.addEventListener("pointerenter", enter); element.addEventListener("pointerleave", leave);
+    element.addEventListener("pointerout", out, true); element.addEventListener("pointerover", over, true);
     element.addEventListener("pointerup", scaled); element.addEventListener("dblclick", scaled);
     this.stops.push(() => {
       element.removeEventListener("contextmenu", this.contextMenu);
       element.removeEventListener("click", this.handleCanvasClick, true);
       element.removeEventListener("pointerenter", enter); element.removeEventListener("pointerleave", leave);
+      element.removeEventListener("pointerout", out, true); element.removeEventListener("pointerover", over, true);
       element.removeEventListener("pointerup", scaled); element.removeEventListener("dblclick", scaled);
     });
     this.stops.push(store.subscribe((state, previous) => {
