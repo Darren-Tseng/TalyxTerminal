@@ -1,18 +1,22 @@
 """macOS native notifications for the Host, through the UserNotifications framework (pyobjc).
 
-The Host runs as a headless Python process: there is no NSApplication and, until TALYX ships as a .app bundle
-(phase 6), no LaunchServices application identity. This module imports UserNotifications/Foundation lazily on the
-first show() call, so importing it stays safe on Windows and Linux.
+The Host runs as a headless Python process: there is no NSApplication. In the packaged TALYX.app it does carry the
+app's LaunchServices identity (the interpreter and the host both live in Contents/MacOS, so NSBundle.mainBundle is
+TALYX.app). This module imports UserNotifications/Foundation lazily on the first show() call, so importing it stays
+safe on Windows and Linux.
 
 macOS owns the permission decision. An unbundled Python.app is not a notification client, so the framework denies
-the request ("Notifications are not allowed for this application"). show() then raises
-ContractError("unavailable", ...) with a message that names macOS notifications and the permission to fix, which
-lets Host's in-app banner fallback deliver the notification instead. Delivery is never faked through AppleScript.
+the request ("Notifications are not allowed for this application"). The packaged app gets through that first check,
+but on macOS 27.2 usernotificationsd additionally requires the private entitlement
+com.apple.private.usernotifications.bundle-identifiers, which a locally built (ad-hoc signed) bundle does not have;
+it answers with the same UNErrorDomain Code=1. show() then raises ContractError("unavailable", ...) with a message
+that names macOS notifications and the permission to fix, which lets Host's in-app banner fallback deliver the
+notification instead. Delivery is never faked through AppleScript.
 
 Click activation: the process-wide notification-center delegate maps a notification identifier back to the
 activate callback of the show() call that posted it. The system only delivers a click to a process that runs an
-application run loop, so click callbacks are best-effort in the headless Host; they become reliable once the desktop
-shell owns the .app bundle.
+application run loop, so click callbacks are best-effort in the headless Host; a Developer ID-signed build is
+needed before delivery and clicks can be verified at all.
 
 Every wait is bounded (a blocked notification must never hang the Host) and no title, message or notification content
 is ever logged.

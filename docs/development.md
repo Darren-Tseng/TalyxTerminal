@@ -30,9 +30,9 @@ npm.cmd --prefix web ci
 
 Chart's PyneCore and Quant's Qlib wheels ship in the repository. To run Quant strategies, download the NautilusTrader `.whl` from the same release on the Releases page into `modules/quant/runtime/wheels/`. The expected file name and SHA-256 are in `modules/quant/runtime/strategy.identity.json`; the runtime files are described in [modules/quant/runtime](../modules/quant/runtime/README.md).
 
-## macOS (port in progress)
+## macOS (Apple Silicon)
 
-The backend, the browser UI, the desktop shell and the native engines (Chart's PyneCore, Quant's Qlib research environment plus the Nautilus strategy runtime) run on Apple Silicon today; the Windows-only system integrations (Credential Manager, toast notifications, the update installer) and the MT5 trading source are not ported yet. Work is tracked in [design/macos-port.md](design/macos-port.md).
+The backend, the browser UI, the desktop shell and the native engines (Chart's PyneCore, Quant's Qlib research environment plus the Nautilus strategy runtime) run on Apple Silicon, and TALYX ships as a self-contained `TALYX.app` with its own Python (macOS 12 or later; the research and deep-learning environments need macOS 14). Credential Manager is the Keychain, the update flow replaces the app bundle, and system notifications depend on how the app is signed (see phase 6 in [design/macos-port.md](design/macos-port.md)). The MT5 trading source is still Windows-only. Work is tracked in [design/macos-port.md](design/macos-port.md).
 
 Requirements: macOS on Apple Silicon, Xcode Command Line Tools, Homebrew, [uv](https://docs.astral.sh/uv/), Node.js LTS. On a slow network, point uv at a mirror first (here 5-90 KB/s against PyPI vs ~300 KB/s through the mirror):
 
@@ -58,8 +58,8 @@ Known gaps on macOS:
 
 - Chart is supported on Apple Silicon: `pyproject.toml` selects the Talyx-patched `pynesys-pynecore` wheel per platform (Windows, macOS arm64), so Pine indicators work and `tests/unit/chart` passes. Intel Macs have no wheel yet. Alert sounds play through the system `afplay`; see [design/macos-port.md](design/macos-port.md) phase 5.
 - Quant is supported on Apple Silicon. The research environment installs from `research-macos.lock` (macOS 14 or later, because of the Open Source Risk Engine wheel) and the strategy runtime from `strategy-macos.lock`, a rebuilt `2.0.0rc8+talyx.21` Nautilus wheel for macOS 12 or later; `backend/native_environment.py` picks each platform's lock, and `python modules/quant/runtime/build/nautilus.py` rebuilds the strategy wheel with the pinned toolchain. `tests/native` strategy checks need `TALYX_NATIVE_SMOKE=1` and the repository `uv` on `PATH`/its cache inside the checkout (see below). MT5 remains Windows-only, and the deep-learning environment needs macOS 14.
-- The desktop shell runs on macOS: `python -m host.desktop` opens a native Cocoa window (WKWebView) with TALYX's menu bar item, keeps its native macOS title bar and traffic lights (the app's top bar no longer draws its own window buttons), applies `layoutScale` as the web view's page zoom, captures panels with WKWebView snapshots, and writes a launchd LaunchAgent when "Start TALYX when you sign in" is turned on (removed when turned off). Closing the window hides it; the menu bar item, a second launch or the Dock icon brings it back. Quit from the menu bar item, Cmd+Q or the Dock stops the backend cleanly. `Ctrl+C` in the terminal does not end a Cocoa app (the AppKit run loop owns the main thread), so use those instead. Still Windows-only: the update installer, native notifications and the Credential Manager (keys stay in memory). The Windows lifecycle test is skipped and the Windows-only unit tests are gated with `pytest.mark.skipif`, so `pytest tests/unit` runs on macOS; see [design/macos-port.md](design/macos-port.md) phases 2, 3 and 4.
-- Windows-only features report unavailable instead of failing: Credential Manager falls back to memory and notifications use the in-app banner. macOS reads the system proxy from `scutil --proxy` (manual HTTP/HTTPS/SOCKS proxies plus the exception list); PAC/WPAD is not supported yet and fails with `network_pac_unsupported` instead of silently going direct. Route changes are polled every 3 s.
+- The desktop shell runs on macOS: `python -m host.desktop` opens a native Cocoa window (WKWebView) with TALYX's menu bar item, keeps its native macOS title bar and traffic lights (the app's top bar no longer draws its own window buttons), applies `layoutScale` as the web view's page zoom, captures panels with WKWebView snapshots, and writes a launchd LaunchAgent when "Start TALYX when you sign in" is turned on (removed when turned off). Closing the window hides it; the menu bar item, a second launch or the Dock icon brings it back. Quit from the menu bar item, Cmd+Q or the Dock stops the backend cleanly. `Ctrl+C` in the terminal does not end a Cocoa app (the AppKit run loop owns the main thread), so use those instead. The packaged `.app` (below) is the installed build: it carries its own Python and the program, keeps its Dock identity, and updates itself by replacing the bundle. Native notifications are requested through UserNotifications; whether macOS allows them for a locally built (ad-hoc signed) app depends on the system (see [design/macos-port.md](design/macos-port.md) phase 6). The Windows lifecycle test is skipped and the Windows-only unit tests are gated with `pytest.mark.skipif`, so `pytest tests/unit` runs on macOS; see [design/macos-port.md](design/macos-port.md) phases 2, 3, 4 and 6.
+- Secrets are kept in the macOS Keychain (an unbundled run falls back to memory only when the Keychain refuses access). System notifications are requested through UserNotifications and fall back to the in-app banner when macOS refuses them; a locally built (ad-hoc signed) app is refused with a missing-entitlement error on current macOS, so verifying delivery needs a Developer ID-signed build. macOS reads the system proxy from `scutil --proxy` (manual HTTP/HTTPS/SOCKS proxies plus the exception list); PAC/WPAD is not supported yet and fails with `network_pac_unsupported` instead of silently going direct. Route changes are polled every 3 s.
 - Deleting a workspace or a project moves its folder to `~/.Trash`. A folder on another volume is left in place and the failure is reported; TALYX never deletes it permanently.
 - Chart's Pine workers are stopped with SIGTERM first (`Job.stop`), so CPython's multiprocessing resource tracker can unlink the named POSIX semaphores the `request.security` children register. A hard kill, a kernel panic or a power loss can still leave names behind; once the system-wide limit (`kern.posix.sem.max`, 10,000) is exhausted, chart runs fail with `OSError: [Errno 28] No space left on device`. `python scripts/check_semaphores.py` reports how many names are free, a reboot clears leaked ones, and `sudo sysctl -w kern.posix.sem.max=50000` buys headroom until then.
 - Module subprocesses started with `talyx_sdk.jobs.spawn()` each start a new POSIX session, so a module job's `terminate()` does not end them the way a Windows Job Object does; normal activity stop paths end them explicitly.
@@ -97,13 +97,13 @@ In development, module frontends under `modules/` are compiled by the dev server
 
 | What | Running from source | Installed app |
 | --- | --- | --- |
-| Data (workspaces, market data, logs) | `data/store` | `%LOCALAPPDATA%\TALYX\Data` |
+| Data (workspaces, market data, logs) | `data/store` | Windows: `%LOCALAPPDATA%\TALYX\Data`; macOS: `~/Library/Application Support/TALYX/Data` |
 | Your files | `user/` | inside the data folder |
-| API keys | Windows Credential Manager | Windows Credential Manager |
+| API keys | Windows Credential Manager / macOS Keychain | Windows Credential Manager / macOS Keychain |
 
 Inside your files folder: user indicators in `module-files/chart/indicators/`, global Agent skills in `module-files/agent/skills/<name>/SKILL.md`, workspace folders in `workspaces/` (each with its own `skills/`), and third-party module code in `installed-modules/`. Module data stays in the data folder under `modules/<id>/` when the module is uninstalled.
 
-On macOS the same folders live under `data/store` (or `$TALYX_DATA_DIR`), the sign-in item is `~/Library/LaunchAgents/com.talyx.desktop.<hash>.plist` (deleted when the setting is turned off), and API keys are still kept in memory until phase 4's Keychain work.
+On macOS the same folders live under `data/store` (or `$TALYX_DATA_DIR`), the installed app uses `~/Library/Application Support/TALYX/Data`, the sign-in item is `~/Library/LaunchAgents/com.talyx.desktop.<hash>.plist` (deleted when the setting is turned off), and API keys are kept in the Keychain.
 
 Set `TALYX_DATA_DIR` to use another folder for both data and your files. Keys with the same name are kept separate per data folder. Uninstalling the app keeps your data.
 
@@ -191,3 +191,36 @@ After installing from source, put the matching NautilusTrader source archive (`*
 ```
 
 The script builds from the current Git commit, verifies the native files, builds the frontend and downloads the packaging tools. The result is in `output/installer/`. A release uploads the installer together with the NautilusTrader wheel and its source archive.
+
+### macOS
+
+The same command builds TALYX on Apple Silicon. It stages the same committed tree, embeds the uv managed Python and
+the locked environment, compiles the frontend and writes one self-contained app (no Python or Node.js install is
+needed on the target Mac):
+
+```bash
+PATH="$PWD/.tools/bin:$PATH" .venv/bin/python -B installer/build.py
+```
+
+It needs Xcode Command Line Tools (`clang`, `iconutil`), `hdiutil`, Node.js/npm and, in `modules/quant/runtime/`,
+the macOS Nautilus wheel and source archive from the release (the build checks their SHA-256). The result is in
+`output/installer/`:
+
+- `TALYX.app`: the bundle (embedded Python under `Contents/MacOS/python` and `Contents/lib`, the program under
+  `Contents/Resources`, identifier `com.talyx.terminal`, macOS 12 or later).
+- `TALYX-Update-macOS-arm64.zip`: the same bundle for the in-app updater, which replaces the whole app.
+- `TALYX-Setup-macOS-arm64.dmg`: drag `TALYX.app` to Applications.
+
+The build signs ad-hoc by default, which is enough to launch it locally but is not a distribution signature and does
+not let the system grant notification permission. Distributing it needs an Apple Developer account:
+
+```bash
+.venv/bin/python -B installer/build.py \
+  --identity "Developer ID Application: Your Name (TEAMID)" --notarize
+```
+
+Notarization uses `xcrun notarytool`; give it either a keychain profile in `TALYX_NOTARY_PROFILE` or the Apple ID,
+team ID and app-specific password in `TALYX_NOTARY_APPLE_ID`, `TALYX_NOTARY_TEAM_ID` and `TALYX_NOTARY_PASSWORD`.
+`--identity -` (the default) signs ad-hoc and `--no-sign` leaves the bundle unsigned; `--skip-web` reuses the
+checkout's `web/dist` for a quicker iteration.
+

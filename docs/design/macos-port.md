@@ -1,6 +1,6 @@
 # macOS 移植計畫
 
-> 狀態：階段 0、1、2 已在 macOS 驗證通過（2026-12-10）；Chart 的 PyneCore 引擎與警示音已在 Apple Silicon 落地（階段 5-1）；Quant 的 Qlib 與研究環境已於 macOS（arm64）可執行（階段 5-2，2026-12-11），深度學習環境（PyTorch 2.15 CPU，含 lightgbm／xgboost 的 OpenMP runtime 修復）亦已可執行（階段 5-3，2026-12-11）；桌面殼階段 3a／3b／3c 完成（Cocoa 視窗、托盤、原生標題列、page zoom、截圖、LaunchAgent、單一實例喚醒，Dock 圖示為 macOS 圓角＋玻璃光澤）；階段 4 完成（Keychain、macOS 原生通知 backend、代理設定讀寫；未打包時系統通知被 macOS 拒絕，走 in-app banner）；階段 5-4 完成（NautilusTrader `+talyx.21` 已以 macOS arm64 重建並通過原生策略測試，策略 runtime 可在 macOS 使用），MT5 與打包仍未移植
+> 狀態：階段 0、1、2 已在 macOS 驗證通過（2026-12-10）；Chart 的 PyneCore 引擎與警示音已在 Apple Silicon 落地（階段 5-1）；Quant 的 Qlib 與研究環境已於 macOS（arm64）可執行（階段 5-2，2026-12-11），深度學習環境（PyTorch 2.15 CPU，含 lightgbm／xgboost 的 OpenMP runtime 修復）亦已可執行（階段 5-3，2026-12-11）；桌面殼階段 3a／3b／3c 完成（Cocoa 視窗、托盤、原生標題列、page zoom、截圖、LaunchAgent、單一實例喚醒，Dock 圖示為 macOS 圓角＋玻璃光澤）；階段 4 完成（Keychain、macOS 原生通知 backend、代理設定讀寫；未打包時系統通知被 macOS 拒絕，走 in-app banner）；階段 5-4 完成（NautilusTrader `+talyx.21` 已以 macOS arm64 重建並通過原生策略測試，策略 runtime 可在 macOS 使用）；階段 6 完成（TALYX.app／DMG／更新用 app zip、ad-hoc 或 Developer ID 簽章與 notarytool 流程、macOS 更新機制；DMG 安裝與啟動已驗收，系統通知仍待 Developer ID／Apple 授權），MT5 與 CI（階段 7）仍未移植
 > 分支：`feat/macos-integration` ＝ `feat/macos-chart`（階段 5-1）＋`feat/macos-sdk`（階段 2）＋`fix/macos-pine-soft-kill`（Pine worker 軟停止）；三條都基於 `feat/macos-port`（基底為 upstream `v0.3.3`（`ce81b0d`）＋本地 commit：macOS 計畫、docsq、階段 0/1 環境與驗證）
 > 目標：讓 TalyxTerminal 在 macOS（Apple Silicon）上以同等功能執行，並能打包成可安裝的 `.app` / DMG。
 
@@ -24,7 +24,7 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 | `settings.py` | 97 | `import winreg`（:14，macOS 直接 `ModuleNotFoundError`）、Run key 開機啟動（:24、:47-57）、`kernel32.SetThreadExecutionState`（:63-66）、`pythonw.exe`（:35） | `~/Library/LaunchAgents/*.plist`；`IOPMAssertionCreateWithName`（或 `caffeinate`） |
 | `dpi.py` | 35 | 僅 `sys.platform == "win32"` 時動作（:14 早退） | 不需修改 |
 | `capture.py` | 196 | `user32`：`GetWindowLongPtrW`/`SetWindowLongPtrW`/`IsIconic`/`ShowWindow`/`SetLayeredWindowAttributes`（:31-43）；`CoreWebView2.CapturePreviewAsync`（:167-168） | WKWebView `takeSnapshot`（或 CGWindowListCreateImage）；視窗隱藏/還原只為 Windows 的 layered window 行為 |
-| `install.py` | 103 | 更新安裝 helper：PowerShell `-EncodedCommand`（:94-96）、`Get-CimInstance Win32_Process`（:64）、`CREATE_NO_WINDOW`/`CREATE_NEW_PROCESS_GROUP`/`CREATE_BREAKAWAY_FROM_JOB`（:97-101）、`pythonw.exe`（:27）、Inno `/SILENT`（:77） | 隨更新機制重寫（Sparkle，或下載 DMG + 重啟 helper） |
+| `install.py` | 103 | 更新安裝 helper：PowerShell `-EncodedCommand`（:94-96）、`Get-CimInstance Win32_Process`（:64）、`CREATE_NO_WINDOW`/`CREATE_NEW_PROCESS_GROUP`/`CREATE_BREAKAWAY_FROM_JOB`（:97-101）、`pythonw.exe`（:27）、Inno `/SILENT`（:77） | **已完成（階段 6）**：macOS 走 detached `/bin/sh` helper——等 desktop 結束、`ditto` 解開 app zip、檢查 `CFBundleShortVersionString` 與 codesign、把舊 bundle 移開、換上新 bundle（失敗時還原）、寫 `install.json`、`open` 新版本；Windows 路徑未改 |
 | `login.py` | 48 | 無直接 Win32；docstring 仍假設 Windows 啟動工作目錄；需要 `--node` | 可沿用，僅改註解與啟動參數 |
 | `bridge.py` | 192 | 無（`/ws/bridge` websockets 二進位框架） | 直接沿用 |
 | `__main__.py` | 116 | `CREATE_NO_WINDOW` 啟動 Vite（:88）；其餘平台中立 | 去掉 `creationflags`；node 路徑由 --node 傳入 |
@@ -54,7 +54,7 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 | --- | --- | --- | --- |
 | `host/secrets.py` | 227 | `Advapi32` Credential Manager（`CredWriteW`/`CredReadW`/`CredDeleteW`/`CredFree`）；`sys.platform == "win32"` 用，darwin 現在用 Keychain，其他平台／取用被拒時才 `MemorySecrets` | **已完成（階段 4）**：`KeychainSecrets`（Security framework generic-password，service `TALYX`、account＝`Secrets.target()`、UTF-8、1..2560 bytes；update→add→update 處理競爭）；darwin 啟動時探測 Keychain，不可用才 warning＋`MemorySecrets`；Windows 路徑逐位元組未改（`tests/unit/test_secrets_keychain.py` 22 個測試，含真 Keychain 跨實例持久化） |
 | `host/notifications/` | 79+573+61+499+146+418 = 1,776 | 只有兩個檔是 Windows：`toast.py`（`windows_toasts.InteractableWindowsToaster`）、`aumid.py`（HKCU `AppUserModelId`）。`adapters.py`（Telegram/Feishu/Discord/DingTalk/Webhook）與 `service.py`（持久化投遞）平台中立。**v0.3.1 這裡是單一檔 `host/notifications.py`（469 行），v0.3.3 才拆成套件** | **已完成（階段 4）**：`host/notifications/macos.py` 的 `MacToasts`（UserNotifications／pyobjc：授權檢查與請求、`UNMutableNotificationContent`＋`UNNotificationRequest`、點擊 delegate、所有等待 5 秒上限）；`Toasts` 在 darwin 轉給它，Windows 路徑未改。未打包的 Python.app 沒有 LaunchServices 身分，macOS 直接拒絕授權 → 明確回 `ContractError("unavailable")`，`host/app.py` 的 in-app banner fallback 接手（`tests/unit/test_notifications_macos.py` 21 個測試，全部 fake framework） |
-| `host/updates.py` | 412 | 整個更新流程綁 Windows installer：`TALYX-Setup-x64.exe`（:46）、`TALYX-Update-x64-<fp>.exe`（:48）、`.part` 檔名（:50）、下載到 `TALYX-{kind}-{version}.exe`（:344）、讀 `install.json` 與 Inno 退出碼；`platform.updates.*` 的宣告也以「有 Windows installer」為前提（`host/platform/declarations.py`:787） | 重新設計 macOS 更新（Sparkle 或 DMG/zip 下載 + 校驗 + 重啟），並改 platform 宣告 |
+| `host/updates.py` | 412 | 整個更新流程綁 Windows installer：`TALYX-Setup-x64.exe`（:46）、`TALYX-Update-x64-<fp>.exe`（:48）、`.part` 檔名（:50）、下載到 `TALYX-{kind}-{version}.exe`（:344）、讀 `install.json` 與 Inno 退出碼；`platform.updates.*` 的宣告也以「有 Windows installer」為前提（`host/platform/declarations.py`:787） | **已完成（階段 6）**：darwin 選擇 release 的 `TALYX-Update-macOS-arm64.zip`（整個已簽章 bundle），沿用同一套下載、續傳、SHA-256 校驗與筆記流程，下載為 `.zip`；Windows 的 update package／full installer 分流未改。宣告與產生的 contract／SDK 型別改為平台中立 |
 | `host/settings.py` | 139 | 無 Windows 呼叫（module/workspace 設定的儲存與驗證） | 直接沿用 |
 | `host/platform/` | 0+1,349+3 | 本身無 Win32；但 `declarations.py` 是整個 platform 的 public actions/streams（視窗、panel、workspace、settings、secrets、updates、notifications），其中 updates/installer/toast 的語意是 Windows 的 | 行為改寫，非綁定改寫 |
 | `host/desktop_effects.py` | 56 | 無 Win32；把 General settings（開機啟動、保持清醒）套到桌面 | 改接 LaunchAgent / 電源 assertion |
@@ -84,13 +84,13 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 
 | 項目 | 現況 | macOS |
 | --- | --- | --- |
-| `installer/setup.iss`（205 行） | Inno Setup：`AppMutex=TALYX.Desktop`（:7-8）、`{localappdata}`（:9）、`pythonw.exe`/`launch.py` 捷徑（:53-60）、WebView2 bootstrap（:49、:190-191）、更新包依賴指紋檢查 | `.app` bundle + DMG + `Info.plist`（托盤模式需 `LSUIElement`） |
-| `installer/build.py`（225 行） | `git archive` → 複製 managed python 成 `app/python/python.exe`（:98/:126-132）、`uv sync --locked`（:133）、`nodejs_wheel/node.exe`（:139）、`npm.cmd`/`node`（:142-145）、下載 win_amd64 `uv-0.12.21` wheel（:36-39）、下載 Inno（:33）與 WebView2（:35/:175-181），輸出兩顆 `.exe`＋Nautilus 附件 | 改為 `py2app`/`PyInstaller` 或自製 bundle 腳本；Python 直譯器、node、uv、原生 wheel 都改 arm64 |
-| `installer/launch.py`（127 行） | `LOCALAPPDATA`（:20）、`node.exe`（:12）、`pythonw.exe`（:95）、`user32.MessageBoxW`（:56/:58） | macOS 啟動器（`open`/`NSAlert`/`osascript`） |
+| `installer/setup.iss`（205 行） | Inno Setup：`AppMutex=TALYX.Desktop`（:7-8）、`{localappdata}`（:9）、`pythonw.exe`/`launch.py` 捷徑（:53-60）、WebView2 bootstrap（:49、:190-191）、更新包依賴指紋檢查 | **已完成（階段 6）**：由 `installer/macos.py` 產生 `TALYX.app`（`Info.plist`：`com.talyx.terminal`、macOS 12 下限、`AppIcon.icns`、`LSUIElement` false——pywebview 會把 activation policy 設回 regular，托盤是 accessory 而非 app 模式）、`TALYX-Update-macOS-arm64.zip` 與拖曳安裝的 DMG（app＋Applications 連結） |
+| `installer/build.py`（229 行） | `git archive` → 複製 managed python 成 `app/python/python.exe`（:98/:126-132）、`uv sync --locked`（:133）、`nodejs_wheel/node.exe`（:139）、`npm.cmd`/`node`（:142-145）、下載 win_amd64 `uv-0.12.21` wheel（:36-39）、下載 Inno（:33）與 WebView2（:35/:175-181），輸出兩顆 `.exe`＋Nautilus 附件 | **已完成（階段 6）**：darwin 交給 `installer/macos.py`（自製 bundle 腳本，不用 py2app／PyInstaller）。同一份 `git archive`＋`uv.lock`＋前端編譯；managed Python 直接嵌入 bundle（`Contents/MacOS/python`、stdlib 與 site-packages 在 `Contents/lib`），console scripts 變成 portable shim 放在 `Contents/Resources/bin`，Nautilus macOS 輪與 source 依 identity 驗 SHA-256，uv 0.12.21 的 arm64 wheel 也釘 URL／SHA-256 |
+| `installer/launch.py`（167 行） | `LOCALAPPDATA`（:20）、`node.exe`（:12）、`pythonw.exe`（:95）、`user32.MessageBoxW`（:56/:58） | **已完成（階段 6）**：偵測 bundle 佈局，預設 data root 為 `~/Library/Application Support/TALYX/Data`，PATH 加 `Contents/Resources/bin` 與 `nodejs_wheel/bin`，從 Finder 啟動（非 TTY）時把 stdout/stderr 導到 `desktop.log`；Windows 路徑保留 |
 | `installer/frontend.mjs`（35 行） | 平台中立（web bundle） | 沿用 |
 | CI `.github/workflows/release-installers.yml` | **已有**（v0.3.2 起）：`runs-on: windows-latest`、45 分鐘、managed Python 3.13.14、pwsh 抓 Nautilus 附件、`installer/build.py`、上傳並驗 SHA-256 後發布 | 舊版文件「CI：無 GitHub Actions」已過時；需加 `macos-14`（arm64）job 與 `macos` 發佈流程 |
 | `scripts/` 建置工具 | `build_chart_engine.py`（147 行，硬編 win_amd64 上游 URL/wheel 名）、`build_research_runtime.py`（215 行，`--python-platform windows`）、`build_qlib_upstream.py`、`build/nautilus.py`、`build_deep_locks.py` 全部 Windows 工具鏈；`scripts/perf*.py` 讀 Windows 程序事實（`perf.py:788-789` 非 win32 直接結束） | macOS 版：改 URL/平台參數、以 clang/Cargo 重建（階段 5-1／5-2／5-3／5-4 已完成 Chart、Qlib／研究環境、deep learning locks、Nautilus） |
-| `docs/development.md`（148 行） | 全部 PowerShell／Windows（WebView2、winget、`.venv\Scripts`、`npm.cmd`、260 字元路徑限制） | 增加 macOS（zsh）章節 |
+| `docs/development.md`（193 行） | 全部 PowerShell／Windows（WebView2、winget、`.venv\Scripts`、`npm.cmd`、260 字元路徑限制） | **已完成（階段 0／1／6）**：macOS（zsh）章節、套件建置與簽章／公證說明 |
 
 ### 1.6 統計基準（本次重算）
 
@@ -109,7 +109,7 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 2. **桌面殼不是「換一行」而是重寫。** `frame.py`（268 行）是完整的 Win32 WndProc 無邊框視窗；`app.py`（744 行）直接依賴 pythonnet/WinForms 與 `CoreWebView2` COM。pywebview 在 macOS 的 cocoa backend 物件模型完全不同，沒有可共用的 native 層。
 3. **桌面殼在 macOS 連 import 都會失敗。** 三個獨立原因（pyproject markers、`frame.py` 模組層 `ctypes.windll`、`settings.py` import winreg）。任何測試若 import `host.desktop.app`（例如 `tests/unit/platform/test_desktop_lifecycle.py`）在 macOS 會直接 collection error，需先補 skip。
 4. **憑證儲存（階段 4 已補）。** 非 Windows 原本是 `MemorySecrets`（API key 重啟就消失）；階段 4 的 `KeychainSecrets` 讓 darwin 的 Agent／Market／代理密碼／通知憑證跨重啟保留（實測跨 process 與 Host 重開都讀得回來）。Windows Credential Manager 路徑未動。
-5. **更新機制。** `host/updates.py`（412 行）與 `host/desktop/install.py`（103 行）整條流程是 Inno Setup + PowerShell helper + `install.json`；macOS 需重做下載／校驗／替換／重啟，並改 platform 宣告（`platform.updates.*`）。
+5. **更新機制（階段 6 已補）。** Windows 仍是 Inno Setup + PowerShell helper；macOS 改成「整個已簽章 app bundle 的 zip」：`host/updates.py` 依平台選檔、沿用下載／續傳／SHA-256，`host/desktop/install.py` 的 detached `/bin/sh` helper 等在跑的程序結束後用 `ditto` 解開、檢查版本與 codesign、換掉 bundle（失敗還原）、寫 `install.json` 並 `open` 新版本。兩邊共用 `install.json` 的結果語意與 release notes 流程。
 6. **網路語意（階段 2 已補一半）。** macOS 現在會讀 `scutil --proxy` 的系統代理與例外清單，路由變更改成 3 秒輪詢 `getifaddrs`；但 PAC/WPAD 仍沒有 macOS resolver（目前 fail closed，回 `network_pac_unsupported`），而且輪詢偵測不到「介面與位址不變、只有路由表／閘道改變」的變化。
 7. **原生 runtime 供應鏈。** Qlib 從 sdist 重建（MSVC-only 腳本）、Deep 學習 locks 全部 Windows、Quant 套件解析寫死 `--python-platform windows`；這些不影響「後端先跑起來」，但會卡住階段 5。
 8. **測試覆蓋。** `tests/platform/` 22 個 test 檔＋harness、98 個 test；其中 `test_desktop.py` 整個模組（7 個 test）已 win32-gated。另有 WinHTTP 6、Windows 回收筒 4、COM 1、named-event 1 個 test 已 gate，但 `test_desktop_lifecycle.py` 沒有 gate（見風險 3）。
@@ -239,16 +239,25 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 
 **已知限制（階段 5-4）：** ① macOS 策略環境需要 macOS 12 以上（pyarrow 25.0.1 的 arm64 輪是 `macosx_12_0`；Nautilus 輪本身是 11.0）。② 建置機需要 Xcode Command Line Tools（clang；沒有固定編譯器 archive）與約 4 GB 的 Cargo target／快取，首次 `cargo fetch` 需網路。③ 產出的 `.so` 沒有簽章／公證，屬階段 6。④ Intel Mac 沒有輪；MT5 仍只在 Windows。⑤ 既有的 `strategy.identity.json` 是單一平台格式，`installer/build.py` 已改讀 `platforms.win_amd64`；其他仍假設 flat 格式的舊工具需同步。
 
-### 階段 6：打包與發佈
+### 階段 6：打包與發佈（2026-12-11 完成）
 
-- [ ] 建立 `.app` bundle（含啟動器與資源，`Info.plist` 含 `LSUIElement`；`AppIcon.icns` 由 `host/desktop/talyx-macos.png` 用 `iconutil` 產生）
-- [ ] 打包後驗證系統通知（UNUserNotificationCenter 需要 LaunchServices 身分）與 Keychain ACL（第一次存取可能跳「允許取用鑰匙串」）
-- [ ] DMG 打包
-- [ ] `codesign` + `notarytool` 公證（需 Apple Developer 帳號）
-- [ ] 更新機制（取代 Inno 更新包）
-- [ ] `installer/build.py` / `launch.py` 的 macOS 版
+- [x] `.app` bundle：新增 `installer/macos.py`（`installer/build.py` 在 darwin 時轉交），用與 Windows 相同的 `git archive`、`uv sync --locked`、前端編譯與 Nautilus 驗 SHA-256，組成 `TALYX.app`：
+  - 自帶 Python：managed CPython 3.13.13 嵌在 `Contents/MacOS/python`，stdlib／擴充／site-packages 在 `Contents/lib/python3.13`；程式、`web/dist`、`pyproject.toml`、`uv.lock` 在 `Contents/Resources`。目標 Mac 不需要 Python 或 Node。
+  - 啟動器是 `Contents/MacOS/TALYX`（C 編譯，Mach-O）：從自己的路徑找同層的 `python` 與 `Resources/launch.py` 後 exec。macOS 由「`Contents/MacOS` 裡的執行檔」解析 `NSBundle.mainBundle`，這正是 App 身分（Dock、LaunchServices、通知）的來源；venv 的 symlink 會解析到 runtime 目錄，所以不用 venv。
+  - `Info.plist`：`com.talyx.terminal`、`CFBundleExecutable=TALYX`、macOS 12 下限（pyarrow arm64 輪）、`AppIcon.icns`、`LSUIElement=false`（pywebview 會把 activation policy 設成 regular，托盤只是 accessory）、ATS 允許 loopback。
+  - `AppIcon.icns` 由 `host/desktop/talyx-macos.png` 產生十個 iconset 尺寸後用 `iconutil` 打包。
+  - venv 的 console scripts（`uv`、`uvx`、`basedpyright-langserver`、`debugpy`…）改寫成 portable shim 放 `Contents/Resources/bin`；不放在 `Contents/MacOS`，因為 macOS 把該目錄每個檔案都當 code，codesign 會要求逐一簽章。`launch.py` 把該目錄放進 PATH，basedpyright 的啟動路徑也支援 PATH 查找。
+  - 簽章：先簽所有 Mach-O 與可執行 script（codesign 對 script 會存 xattr 簽章），再簽主執行檔與 bundle；`--identity` 給 ad-hoc（預設）或 Developer ID（含 hardened runtime 與 entitlements：allow-unsigned-executable-memory、disable-library-validation）。`--notarize` 以 `xcrun notarytool submit --wait`＋`stapler` 實作，憑證從 `TALYX_NOTARY_PROFILE` 或 Apple ID／Team／app-specific password 讀取。
+  - 產物：`TALYX.app`、`TALYX-Update-macOS-arm64.zip`（給 app 內更新，整包替換才能保持簽章）、`TALYX-Setup-macOS-arm64.dmg`（app＋Applications 連結，拖曳安裝）。
+- [x] 打包後驗證 Keychain ACL 與系統通知。Keychain 以 packaged app 身分跨 process 寫入／讀回／刪除（含中文與 emoji），測試後 `security find-generic-password -s TALYX` 0 筆殘留；通知見下方已知限制。
+- [x] DMG 打包：`hdiutil create -srcfolder`（UDZO，APFS），內含 `TALYX.app` 與 `Applications` symlink；`hdiutil attach`、複製到 `/Applications`、`codesign --verify --deep --strict`、`open` 啟動都以實機驗收。
+- [x] `codesign` + `notarytool` 公證流程已實作並寫入文件；建置機沒有 Apple Developer 身分（`security find-identity -v -p codesigning` 0 個），所以實際只產生 ad-hoc 簽章，公證與 Gatekeeper 放行未執行。
+- [x] 更新機制（取代 Inno 更新包）：darwin 的 `host/updates.py` 選 release 的 `TALYX-Update-macOS-arm64.zip`，下載／續傳／SHA-256 與 Windows 相同；`host/desktop/install.py` 寫出 detached `/bin/sh` helper，等 desktop 結束後用 `ditto` 解開、核對 `CFBundleShortVersionString` 與 codesign、把舊 bundle 移到 backup、換上新 bundle（失敗時還原）、寫 `install.json`、再以 `open -n` 開新版本（自訂 data root 會用 `--args --data-root` 帶回）。Windows 的 update package／full installer 分流逐位元組未改。
+- [x] `installer/build.py` 平台分派與 `installer/launch.py` 的 macOS 版：bundle 的 data root 預設 `~/Library/Application Support/TALYX/Data`、PATH 加 `Resources/bin` 與 bundled node、Finder 啟動時把 stdout/stderr 導到 `desktop.log`、`--uninstall` 只移除 LaunchAgent；開機啟動的 LaunchAgent 改為啟動 `Contents/MacOS/TALYX`（保留 App 身分），不再直接叫內嵌 Python。
 
-**驗收：** 全新 Mac 可從 DMG 安裝並啟動。
+**驗收（階段 6，2026-12-11 實測，`feat/macos-integration`，commit `6dd9e161`）：** `PATH="$PWD/.tools/bin:$PATH" .venv/bin/python -B installer/build.py` 從該 commit 完成全量建置（含 `npm ci`、typecheck 與前端 bundle），產出 `TALYX.app`（1.2 GB）、`TALYX-Update-macOS-arm64.zip`（452,175,014 B，SHA-256 `97ece4121a97…`）與 `TALYX-Setup-macOS-arm64.dmg`（634,619,547 B，SHA-256 `4f311144439c…`）；`codesign --verify --deep --strict` 通過（ad-hoc），`build.json` 記錄 version 0.3.3／commit `6dd9e161`／Python 3.13.13。以 LaunchServices 啟動 bundle：`lsappinfo` 顯示 `bundleID=com.talyx.terminal`、Version 0.3.3、`originalExecutablePath=…/Contents/MacOS/TALYX`，視窗為 TALYX、backend `http://127.0.0.1:8751/` 回 200、`desktop.log` 有托盤／原生標題列／page zoom 訊息（`output/evidence/macos-final-launch.log`）。DMG 掛載後複製到 `/Applications` 再啟動，同樣的 bundle 身分、backend 200 與 log 成立（`output/evidence/macos-final-dmg.log`）。Keychain 以 packaged 身分跨 process roundtrip 成功且無殘留。更新 helper 以真實的 `TALYX.app`＋自己的 update zip 實測：`install.json` 為 `{"version": "0.3.3", "installer": "TALYX-Update-macOS-arm64.zip", "code": 0}`，替換後 `codesign` 仍有效，新版本以自訂 data root 重新啟動。單元測試：`pytest tests/unit -n 4 -m "not timing"` 為 **2,754 passed／92 skipped／0 failed**（2,862 collected，289 秒；Windows 的 `test_updates.py` 依平台 skip，macOS 的更新／打包測試另計），`-m timing` 單獨跑 **20 passed／4 skipped**；`ruff check .`、`scripts/contracts/generate.py --check`、`scripts/checks/check_i18n.py --strict` 乾淨；`scripts/check_semaphores.py` 前後同為 9,892。
+
+**已知限制（階段 6）：** ① 簽章是 ad-hoc（建置機沒有 Apple Developer 身分），可用於本機啟動但不是散布簽章，也沒有公證；從網路下載的 DMG 在別的 Mac 上會帶 quarantine，第一次開啟需手動放行。② **系統通知未能驗證**：macOS 27.2 的 `usernotificationsd` 對本機 ad-hoc bundle 回 `Entitlement 'com.apple.private.usernotifications.bundle-identifiers' required to request user notifications`，`requestAuthorization` 以 `UNErrorDomain Code=1` 失敗（`output/evidence/macos-final-notifications.log`）；bundle 身分本身正確（`NSBundle.mainBundle` 為 TALYX.app、identifier `com.talyx.terminal`）。要驗證送達與點擊需要 Developer ID／Apple 授權的簽章，目前仍走 in-app banner。③ Keychain item 的 ACL 綁定「建立它的 binary」：同一版 build 的跨 process 存取無提示（已驗收），換版後第一次存取可能跳「允許取用鑰匙串」；要免提示需穩定的 Developer ID 簽章／access group。④ 更新是整包 .app（452 MB），沒有 delta；helper 需要 `/Applications/TALYX.app` 可寫，否則寫入 `install.json` 的錯誤並保留舊版。⑤ DMG 以 `hdiutil` 建立（macOS 27 標示 deprecated 但仍可用；`diskutil image create from` 沒有等價的 `-srcfolder`／`-volname` 相容性，暫不更換）。⑥ 建置機需要完整 Xcode Command Line Tools（clang／iconutil）、hdiutil、Node/npm，以及 Nautilus 的 macOS 輪與 source 發布附件。⑦ Intel Mac 仍無 wheel，MT5 仍只在 Windows。
 
 ### 階段 7：CI
 
@@ -260,14 +269,14 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 
 ## 4. 待決策
 
-1. **CPU 架構**：只支援 Apple Silicon，還是也要 Intel？（arm64-only 可少一半原生建置；上游 wheel 已有 arm64）
-2. **最低 macOS 版本**：影響 pyobjc、WKWebView API 與 wheel tag（目前上游是 `macosx_11_0_arm64`）。階段 5-4 後，策略 runtime 的實際下限是 macOS 12（pyarrow 的 arm64 輪標籤），研究環境是 macOS 14（ORE）；應用程式其他部分仍可更低。
-3. **程式碼簽章 / 公證**：需要 Apple Developer 帳號（$99/年）；不簽章使用者需手動放行。
-4. **MT5 交易源**：macOS 要隱藏，還是保留遠端 Windows 連線？
-5. **Packaging 工具**：py2app、PyInstaller 或自製 bundle 腳本？會影響 `installer/build.py` 重寫量。
-6. **更新機制**：Sparkle 還是自製（DMG/zip + 校驗 + 重啟）？
+1. **CPU 架構（已定）**：只支援 Apple Silicon（arm64）。原生引擎的客製輪只有 arm64；Intel Mac 沒有 Chart／Qlib／Nautilus 輪，暫不支援。
+2. **最低 macOS 版本（已定）**：app bundle 宣告 macOS 12（pyarrow 25.0.1 的 arm64 輪是 `macosx_12_0`，策略 runtime 也是 12）；Quant 的研究與深度學習環境需要 macOS 14（ORE／torch 的 arm64 輪標籤），使用時才下載，會明確回報不可用。
+3. **程式碼簽章 / 公證（流程已實作，帳號待決）**：本機預設 ad-hoc 簽章，足以啟動但不可散布；`installer/macos.py --identity "Developer ID Application: …" --notarize` 會用 hardened runtime＋entitlements 簽章並以 `notarytool` 公證，需要 Apple Developer 帳號（$99/年）。沒有簽章的 DMG 使用者需手動放行；系統通知在 macOS 27.2 也還沒辦法用 ad-hoc 驗證（見階段 6 已知限制）。
+4. **MT5 交易源**：macOS 要隱藏，還是保留遠端 Windows 連線？（未定）
+5. **Packaging 工具（已定）**：自製 bundle 腳本（`installer/macos.py`），不用 py2app／PyInstaller。managed Python、site-packages、console scripts 與前端都能原樣放進 bundle，動態載入的模組與原生輪不受 freeze 工具影響。
+6. **更新機制（已定）**：自製（release 提供整個已簽章 app 的 zip；下載、SHA-256、解開、驗版本／簽章、替換、重開），不用 Sparkle；沒有 delta 更新。
 7. **PyneCore / Qlib / Nautilus 原始碼**：Qlib 與 Nautilus 有 vendored source；PyneCore 用上游 macOS wheel 重建。客製 patch 在 arm64 的行為已於階段 5-1／5-2／5-4 以同一組 patch 重建並跑原生測試驗收，後續補丁沿用同一流程。
-8. **通知方式（已定）**：用 pyobjc 的 UserNotifications（`host/notifications/macos.py`），不引入 `terminal-notifier`；未打包的 Python.app 沒有通知身分，階段 6 的 `.app` 才能真的送達。
+8. **通知方式（部分已定）**：用 pyobjc 的 UserNotifications（`host/notifications/macos.py`），不引入 `terminal-notifier`，也不以 AppleScript 假造送達。bundle 已有 LaunchServices 身分（階段 6），但 macOS 27.2 對 ad-hoc 簽章要求 `com.apple.private.usernotifications.bundle-identifiers` entitlement；實際送達與點擊要等 Developer ID／Apple 授權的簽章再驗。
 9. **文件語言**：本文件目前為繁體中文；若要貢獻回上游，需另出英文版。
 
 ---
@@ -286,20 +295,20 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 | `web/node_modules` | 已安裝（`npm ci`，Node 23.10.0） |
 | ripgrep | 已安裝（`rg` 14.1.1，`/opt/homebrew/bin/rg`；舊版記載為未安裝） |
 | PyPI | 預設線路 5–90 KB/s（很慢，13 秒只抓到 <1 MB）；**阿里雲 mirror 約 300 KB/s 可用**，`UV_DEFAULT_INDEX=https://mirrors.aliyun.com/pypi/simple/` |
-| 驗證產物 | `output/evidence/talyx-macos-home.png`（UI 截圖）；`output/trial/dev`（測試用 data-dir） |
+| 驗證產物 | `output/evidence/talyx-macos-home.png`（UI 截圖）；`output/trial/dev`（測試用 data-dir）；階段 6 的 `output/installer/TALYX.app`、`TALYX-Update-macOS-arm64.zip`、`TALYX-Setup-macOS-arm64.dmg` 與 `output/evidence/macos-final-*.log` |
 
 ---
 
 ## 6. 建議的第一步
 
-階段 0、1、2 已在 macOS 驗證通過：darwin environment、`.venv`、後端與前端在瀏覽器中可跑，SDK 的檔案／程序／回收筒／網路路徑都有 macOS 實作與測試，Chart 的 PyneCore 引擎與警示音也能用——「核心是否真的跨平台」的答案目前是**大部分是**：Host、五個官方模組、前端 UI、Chart 都在 macOS 正常運作，卡住的集中在 Windows-only 桌面殼（階段 3）與原生引擎（Qlib／Nautilus）。
+階段 0–6 已在 macOS 驗證通過：darwin environment、`.venv`、後端與前端、SDK 的檔案／程序／回收筒／網路路徑、Cocoa 桌面殼、Keychain 與 macOS 通知 backend、Chart 的 PyneCore、Quant 的 Qlib／研究環境／深度學習／Nautilus runtime，以及自帶 Python 的 `TALYX.app`、DMG 與 app 內更新。剩下的主要是 MT5 功能旗標、Apple Developer 帳號下的簽章／公證與系統通知驗證，以及階段 7 的 CI。
 
 下一步建議的順序：
 
 1. **整合驗收（`feat/macos-integration`）**：`feat/macos-chart`（階段 5-1）＋`feat/macos-sdk`（階段 2）＋`fix/macos-pine-soft-kill` 合併後，`pyproject.toml`／`uv.lock` 依平台選 PyneCore wheel，Chart 223 個測試與 SDK 測試在同一棵樹上一起綠，`uv sync` 之後的環境也可重現。
 2. **階段 3：桌面外殼（已完成）**——原本 `host/desktop` 連 import 都會失敗（pyproject markers、模組層 `ctypes.windll`、`winreg`）。已換成 pywebview 的 Cocoa 後端：Cocoa 視窗與原生標題列（traffic lights，不自繪）、選單列托盤、單一實例喚醒、`takeSnapshot` 截圖、LaunchAgent 開機啟動；這是階段 4（Keychain、原生通知）與階段 6（打包）的前提。
 3. **測試環境噪音**：測試前把 `.tools/bin` 放進 PATH（`uv` 測試）；desktop settings／lifecycle 的 win32-only 測試在階段 3 已用 `skipif` gate。`timing` marker 的測試要單獨跑（並行時會因負載超過 20 ms 預算）。
-4. 階段 4（Keychain、原生通知 backend、代理設定讀寫）已完成；階段 5 的 Qlib、macOS 研究環境與 deep learning locks 已完成，剩下 Nautilus 重建（最大工程量）與 MT5 旗標，以及階段 6 打包（系統通知與 Keychain 身分要等 `.app` 才完整）。
+4. 階段 4（Keychain、原生通知 backend、代理設定讀寫）、階段 5（PyneCore、Qlib／研究環境、deep learning locks、Nautilus）與階段 6（`.app`／DMG／更新 zip、簽章與公證流程、macOS 更新機制）都已完成；剩下 MT5 功能旗標（階段 5 最後一項）、以 Developer ID 簽章／公證並驗證系統通知（需要 Apple Developer 帳號），以及階段 7 的 CI（macOS job、build＋sign＋notarize＋上傳）。
 
 ### 6.1 用檢索工具查這個專案
 
