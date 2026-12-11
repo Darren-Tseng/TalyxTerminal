@@ -1,6 +1,6 @@
 # macOS 移植計畫
 
-> 狀態：階段 0、1、2 已在 macOS 驗證通過（2026-12-10）；Chart 的 PyneCore 引擎與警示音已在 Apple Silicon 落地（階段 5-1）；桌面殼階段 3a／3b／3c 完成（Cocoa 視窗、托盤、原生標題列、page zoom、截圖、LaunchAgent、單一實例喚醒，Dock 圖示為 macOS 圓角＋玻璃光澤）；階段 4 完成（Keychain、macOS 原生通知 backend、代理設定讀寫；未打包時系統通知被 macOS 拒絕，走 in-app banner），其餘原生引擎（Qlib／Nautilus）與打包仍未移植
+> 狀態：階段 0、1、2 已在 macOS 驗證通過（2026-12-10）；Chart 的 PyneCore 引擎與警示音已在 Apple Silicon 落地（階段 5-1）；Quant 的 Qlib 與研究環境已於 macOS（arm64）可執行（階段 5-2，2026-12-11）；桌面殼階段 3a／3b／3c 完成（Cocoa 視窗、托盤、原生標題列、page zoom、截圖、LaunchAgent、單一實例喚醒，Dock 圖示為 macOS 圓角＋玻璃光澤）；階段 4 完成（Keychain、macOS 原生通知 backend、代理設定讀寫；未打包時系統通知被 macOS 拒絕，走 in-app banner），其餘原生引擎（Nautilus、deep learning locks、MT5）與打包仍未移植
 > 分支：`feat/macos-integration` ＝ `feat/macos-chart`（階段 5-1）＋`feat/macos-sdk`（階段 2）＋`fix/macos-pine-soft-kill`（Pine worker 軟停止）；三條都基於 `feat/macos-port`（基底為 upstream `v0.3.3`（`ce81b0d`）＋本地 commit：macOS 計畫、docsq、階段 0/1 環境與驗證）
 > 目標：讓 TalyxTerminal 在 macOS（Apple Silicon）上以同等功能執行，並能打包成可安裝的 `.app` / DMG。
 
@@ -156,7 +156,7 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 | Chart：PyneCore 未安裝 | **81** | 49 個 `JSONDecodeError`（chart 模組子行程起不來，回應為空）＋16 個模組 `TimeoutError`／pytest 300s timeout＋6 個 `ModuleNotFoundError: pynecore`；集中在 test_pine_engine(20)、test_chart_flow(12)、test_pine_requests(8)、test_pine_resilience(8)、test_visible_range(7) 等 | **已修復（階段 5-1）**：arm64 客製 wheel 進 `uv.sources` 後，`tests/unit/chart` 全部通過（223 passed） |
 | Windows-only 路徑 | 5 | `ctypes.WinDLL`（2）、`winreg`（desktop settings）、`ntpath._getfinalpathname`、AUMID；`test_desktop_lifecycle.py` 整個 collection error | 階段 2/3 gating 或 macOS 分支 |
 | 開發工具不在 PATH | 2 | `test_proxy_transports` 直接呼叫 `uv`；本機 uv 在工作區 `.tools/bin` | 測試前 `PATH="$PWD/.tools/bin:$PATH"`，或在 macOS 章節說明 |
-| Quant／Qlib 未安裝 | 2+ | `test_every_qlib_operator_is_offered`、factor run 失敗（Qlib 只有 win_amd64 wheel） | 階段 5 |
+| Quant／Qlib 未安裝 | 2+ | `test_every_qlib_operator_is_offered`、factor run 失敗（Qlib 只有 win_amd64 wheel） | **已修復（階段 5-2）**：macOS arm64 的 Qlib wheel 與 `research-macos.lock` 落地後，Qlib operator 測試與 factor native 測試全部通過 |
 | 其他待查（可能平台相關） | ~7 | job object／process tree（test_foundation、test_workspaces）、market 日期（test_market_read_benchmark）、updates 安裝 helper、notifications aumid、agent 資料夾競態 | **已 triage**：job object 由階段 2 改成平台中立；其餘是 Windows-only 路徑，暫以 `skipif` gate，見階段 2 驗收的清單 |
 
 > 這階段決定「核心邏輯是否真的跨平台」，風險最低、資訊量最大，建議先做。
@@ -220,14 +220,16 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 ### 階段 5：原生引擎（進行中）
 
 - [x] PyneCore macOS arm64 客製 wheel：同一組 patch、上游 `cp313-macosx_11_0_arm64` wheel；`scripts/build_chart_engine.py` 已平台化（keep line endings、`identity.json` 以 `platforms` 分組）
-- [ ] Qlib macOS wheel（從 vendored sdist，clang/Cython）
+- [x] Qlib macOS arm64 wheel 與 macOS 研究環境（階段 5-2，2026-12-11）：`build_qlib_upstream.py` 平台化（Windows 走 `tools/native-build` 的 MSVC；macOS 用 Xcode SDK 的 clang 編 vendored sdist，設 `_PYTHON_HOST_PLATFORM=macosx-11.0-arm64` 與 `-mmacosx-version-min=11.0`——不然 Homebrew 的 Python 會把 wheel 標成建置機的 macOS 版本）；`scripts/build_research_runtime.py --platform macos` 套同一組 patch 出 `pyqlib-0.9.8-1talyx-cp312-cp312-macosx_11_0_arm64.whl`，`identity.json` 改為 `platforms` 分組（`win_amd64`／`macosx_11_0_arm64`），並從同一組釘住版本（去掉 pywin32／pywinpty／win32-setctime）產生 `research-macos.pins.txt`／`research-macos.lock`。macOS 研究環境需要 **macOS 14 以上**：ORE 1.8.16.0 的 cp312 arm64 wheel 標籤是 `macosx_14_0`，而 uv 對 `aarch64-apple-darwin` 預設解析 macOS 13.0，所以解析與安裝時明確指定 `MACOSX_DEPLOYMENT_TARGET=14.0`
 - [ ] NautilusTrader macOS arm64 runtime（Rust/CMake/NASM/maturin 重建 + 驗收）
 - [ ] Deep learning locks 重建（CPU arm64）
 - [ ] MT5 功能旗標
 - [x] Chart 警示音（macOS 走系統 `afplay`，Windows 維持 `winmm`；`afplay` 不可用時明確靜音）
 - [x] 價格軸「＋」在 WKWebView 的閃爍修正：按鈕掛在靜止游標下方時，WebKit 會重新 hit-test，canvas 的 `mouseleave`（Lightweight Charts 清除 crosshair）比 `pointerleave` 更早到，binding 誤判「游標離開圖表」→ 清 `pricePointer` → 卸載 → 又命中 canvas，形成約 200 ms 的固定頻率掛載／卸載循環（Chromium 不重算 hover，故只在桌面殼出現）。改在 `.chart-canvas` 的 **capture 階段**用 `pointerout`／`pointerover` 維護 `pointerInside`（一定早於 LWC 的 bubble handler），游標移到「＋」上不再算離開圖表；離開按鈕由 `PricePlus` 自己的 `onMouseLeave` 清 pointer。以真實 WKWebView ＋ Quartz 注入的滑鼠事件驗證：靜止停留 6 秒 add 1／remove 0，±1 px 抖動不卸載，移開正常消失（`tests/unit/chart` 223 passed，前端 chart 268 passed）
 
-**驗收：** Chart 指標與警示音已在 macOS（arm64）可執行（`tests/unit/chart` 223 passed）；Quant 回測與策略待 Qlib／Nautilus 重建。
+**驗收（階段 5-2，2026-12-11 實測）：** `research-macos.lock` 從 pins 解析成功（214 packages，`uv` 全程沒有版本衝突），以它裝出的 Python 3.12 環境裡 `import qlib` 為 0.9.8、`qlib.data._libs.rolling`／`expanding` 兩個原生 extension 可載入（`OpsList` 50 個 operator）；`tests/unit/test_quant_factor_formula.py` 的 `test_every_qlib_operator_is_offered` 不再 skip 並通過，`tests/unit/test_quant_factor_names.py` 的「失敗時不洩漏路徑」也通過（新增 `backend/redaction.py`，同時處理 Windows 與 POSIX 絕對路徑）；`tests/native/test_quant_factor_work.py`＋`test_quant_factor_names_run.py` 以 macOS 研究環境跑 **23 passed**。執行期改由 `native_environment.runtime_lock()` 依平台選鎖（darwin 用 `*-macos.lock`，Windows 維持原檔名），尚未重建的 runtime（strategy、deep）在 macOS 明確回 unavailable。
+
+**已知限制（階段 5-2）：** ① macOS 研究環境的下限是 macOS 14（ORE wheel 標籤所致），比應用程式其他部分高。② 策略回測（Nautilus `strategy-macos.lock`）與深度學習（`deep-*-macos.lock`）尚未重建，這兩個引擎在 macOS 上會明確回 unavailable。③ Qlib 的 macOS wheel 只做 arm64、目標 macOS 11；Intel Mac 沒有 wheel。④ MT5 仍是 win32-only。
 
 ### 階段 6：打包與發佈
 
@@ -289,7 +291,7 @@ TalyxTerminal 目前只支援 Windows x64。本文盤點 Windows 綁定、列出
 1. **整合驗收（`feat/macos-integration`）**：`feat/macos-chart`（階段 5-1）＋`feat/macos-sdk`（階段 2）＋`fix/macos-pine-soft-kill` 合併後，`pyproject.toml`／`uv.lock` 依平台選 PyneCore wheel，Chart 223 個測試與 SDK 測試在同一棵樹上一起綠，`uv sync` 之後的環境也可重現。
 2. **階段 3：桌面外殼（已完成）**——原本 `host/desktop` 連 import 都會失敗（pyproject markers、模組層 `ctypes.windll`、`winreg`）。已換成 pywebview 的 Cocoa 後端：Cocoa 視窗與原生標題列（traffic lights，不自繪）、選單列托盤、單一實例喚醒、`takeSnapshot` 截圖、LaunchAgent 開機啟動；這是階段 4（Keychain、原生通知）與階段 6（打包）的前提。
 3. **測試環境噪音**：測試前把 `.tools/bin` 放進 PATH（`uv` 測試）；desktop settings／lifecycle 的 win32-only 測試在階段 3 已用 `skipif` gate。`timing` marker 的測試要單獨跑（並行時會因負載超過 20 ms 預算）。
-4. 階段 4（Keychain、原生通知 backend、代理設定讀寫）已完成；剩下階段 5 的 Qlib／Nautilus 重建（最大工程量）與階段 6 打包（系統通知與 Keychain 身分要等 `.app` 才完整）。
+4. 階段 4（Keychain、原生通知 backend、代理設定讀寫）已完成；階段 5 的 Qlib 與 macOS 研究環境已完成，剩下 Nautilus 重建（最大工程量）、deep learning locks、MT5 旗標，以及階段 6 打包（系統通知與 Keychain 身分要等 `.app` 才完整）。
 
 ### 6.1 用檢索工具查這個專案
 
