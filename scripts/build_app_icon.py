@@ -9,6 +9,8 @@ badge; only the Dock image is reshaped.
 
 The tile also gets the glassy edge every macOS icon has: a light falling from the top, a narrow bright band at the
 top edge, a soft highlight above the tile's centre and a darker lower edge, plus a 2 px rim light along the top edge.
+Light bounces back up from below too: a faint upward sheen, a soft highlight under the tile's centre and a thin rim
+along the lower edge, so the bottom of the tile catches light like the rest of the glass instead of only darkening.
 The black TALYX tile otherwise reads as a flat hole in the Dock.
 
 Run from the repository root after the logo changes; the committed PNG is what the desktop loads at runtime.
@@ -49,6 +51,18 @@ SHADE_START = 0.60
 RIM_ALPHA = 52
 RIM_FADE = 0.48
 RIM_PIXELS = 2
+# The light the glass reflects back up from below: a faint upward sheen, a soft bounce highlight under the tile and a
+# thin rim along the lower edge. The lower half only darkens without it, which reads as a hole rather than glass.
+BOTTOM_SHEEN_ALPHA = 18
+BOTTOM_SHEEN_FADE = 0.26
+BOTTOM_EDGE_SHEEN_ALPHA = 46
+BOTTOM_EDGE_SHEEN_FADE = 0.035
+BOUNCE_ALPHA = 12
+BOUNCE_RADIUS = (0.68, 0.30)      # across the tile, down the tile
+BOUNCE_CENTER_Y = 1.08
+BOTTOM_RIM_ALPHA = 54
+BOTTOM_RIM_FADE = 0.34
+BOTTOM_RIM_PIXELS = 2
 
 
 def tile_mask(size=TILE, corner_ratio=CORNER_RATIO):
@@ -119,11 +133,51 @@ def _rim(size, mask):
     return layer
 
 
+def _bottom_sheen(size):
+    """Light reflected back up from below: a wide soft falloff plus a narrow, brighter band at the lower edge."""
+
+    def lut(grey):
+        depth = 1 - grey / 255.0
+        soft = BOTTOM_SHEEN_ALPHA * max(0.0, 1 - depth / BOTTOM_SHEEN_FADE) ** 2
+        edge = BOTTOM_EDGE_SHEEN_ALPHA * max(0.0, 1 - depth / BOTTOM_EDGE_SHEEN_FADE) ** 2
+        return min(255, round(soft + edge))
+
+    layer = Image.new("RGBA", (size, size), (255, 255, 255, 0))
+    layer.putalpha(_vertical_alpha(size, lut))
+    return layer
+
+
+def _bounce(size):
+    """A soft elliptical reflection below the tile (the light the top highlight throws back off the surface)."""
+    rows, columns = np.mgrid[0:size, 0:size]
+    across = (columns - 0.5 * size) / (BOUNCE_RADIUS[0] * size)
+    down = (rows - BOUNCE_CENTER_Y * size) / (BOUNCE_RADIUS[1] * size)
+    alpha = np.clip(1 - np.sqrt(across**2 + down**2), 0, 1) ** 2 * BOUNCE_ALPHA
+    layer = Image.new("RGBA", (size, size), (255, 255, 255, 0))
+    layer.putalpha(Image.fromarray(alpha.astype("uint8"), "L"))
+    return layer
+
+
+def _bottom_rim(size, mask):
+    """A thin bright line just inside the lower edge: the glass edge catching the light bounced from below."""
+    inside = mask.filter(ImageFilter.MinFilter(2 * BOTTOM_RIM_PIXELS + 1))
+    edge = ImageChops.subtract(mask, inside)
+
+    def lut(grey):
+        return int(BOTTOM_RIM_ALPHA * max(0.0, 1 - (1 - grey / 255.0) / BOTTOM_RIM_FADE) ** 2)
+
+    edge = ImageChops.multiply(edge, _vertical_alpha(size, lut))
+    layer = Image.new("RGBA", (size, size), (255, 255, 255, 0))
+    layer.putalpha(edge)
+    return layer
+
+
 def glass_layers(tile):
     """The white/black light layers that give the tile its sheen, clipped to the tile's rounded corners."""
     size = tile.width
     mask = tile.getchannel("A")
-    layers = [layer for layer in (_sheen(size), _highlight(size), _shade(size), _rim(size, mask)) if layer is not None]
+    layers = [layer for layer in (_sheen(size), _highlight(size), _shade(size), _rim(size, mask),
+                                 _bottom_sheen(size), _bounce(size), _bottom_rim(size, mask)) if layer is not None]
     for layer in layers:
         layer.putalpha(ImageChops.multiply(layer.getchannel("A"), mask))
     return layers
