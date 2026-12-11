@@ -37,8 +37,11 @@ RESOLVE_PLATFORM = {"win32": "windows", "darwin": "aarch64-apple-darwin"}
 MACOS_TARGET = "14.0"
 RESOLVE_FOR = {"research": "3.12", "strategy": "3.13"}
 PYTHON = {"research": "3.12", "strategy": "3.13.13", "deep": "3.12"}
-DEEP_VARIANTS = {"cpu": {"lock": "deep-cpu.lock", "torch": "2.15.0+cpu", "size": "about 1.5 GB", "label": mark("PyTorch 2.15 (CPU)")},
-                 "cuda": {"lock": "deep-cuda.lock", "torch": "2.15.0+cu132", "size": "about 3.4 GB", "label": mark("PyTorch 2.15 (CUDA 13.2)")}}
+# The build a variant installs: PyTorch's macOS wheel is the CPU build itself (no +cpu local version), and macOS has no
+# CUDA build at all. Each variant's lock is the platform's own (native_environment.runtime_lock).
+TORCH_CPU = "2.15.0" if sys.platform == "darwin" else "2.15.0+cpu"
+DEEP_VARIANTS = {"cpu": {"torch": TORCH_CPU, "size": "about 1.5 GB", "label": mark("PyTorch 2.15 (CPU)")},
+                 "cuda": {"torch": "2.15.0+cu132", "size": "about 3.4 GB", "label": mark("PyTorch 2.15 (CUDA 13.2)")}}
 CUDA_NEEDED = (13, 2)
 MIN_COMPUTE = 7.5
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)

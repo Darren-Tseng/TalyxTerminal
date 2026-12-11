@@ -1,0 +1,2 @@
+-r research-macos.pins.txt
+torch==2.15.0

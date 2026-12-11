@@ -1,9 +1,23 @@
 {
   "python": "3.12",
   "scope": "Deep learning models: the research environment's packages plus one PyTorch build, chosen from the devices the machine has.",
-  "variants": {
-    "cpu": {"lock": "deep-cpu.lock", "torch": "2.15.0+cpu", "size": "about 1.5 GB"},
-    "cuda": {"lock": "deep-cuda.lock", "torch": "2.15.0+cu132", "cuda": "13.2", "size": "about 3.4 GB"}
+  "platforms": {
+    "win_amd64": {
+      "cpu": {
+        "lock": "deep-cpu.lock",
+        "torch": "2.15.0+cpu"
+      },
+      "cuda": {
+        "lock": "deep-cuda.lock",
+        "torch": "2.15.0+cu132"
+      }
+    },
+    "macosx_11_0_arm64": {
+      "cpu": {
+        "lock": "deep-cpu-macos.lock",
+        "torch": "2.15.0"
+      }
+    }
   },
-  "rule": "Each lock is research.lock's packages plus one torch build; regenerate with modules/quant/runtime/build_deep_locks.py whenever research.pins.txt changes."
+  "rule": "Each lock is its platform's research lock plus one PyTorch build. Windows keeps the unsuffixed locks, resolved from the PyTorch CPU and CUDA 13.2 indexes; macOS has only the CPU build, because its PyPI torch 2.15.0 wheel is that build, and writes deep-cpu-macos.lock. Regenerate with modules/quant/runtime/build_deep_locks.py --platform <platform> whenever that platform's research pins change; the locks carry no index lines, and packages PyPI lacks are written as one direct wheel URL with one hash."
 }

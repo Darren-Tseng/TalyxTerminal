@@ -22,11 +22,12 @@ def test_the_lock_of_a_runtime_is_the_platforms_own_file(tmp_path, monkeypatch):
 def test_a_runtime_the_platform_has_not_rebuilt_says_so(tmp_path, monkeypatch):
     monkeypatch.setattr(native_environment, "RUNTIME", tmp_path)
     with pytest.raises(ContractError) as error:
-        native_environment.runtime_lock("strategy")
-    assert (error.value.code, error.value.message) == ("unavailable", "The strategy runtime is not available on this platform yet")
-    with pytest.raises(ContractError) as error:
-        native_environment.runtime_lock("deep-cpu", label="deep learning")
-    assert error.value.message == "The deep learning runtime is not available on this platform yet"
+        native_environment.runtime_lock("deep-xpu", label="deep learning")
+    assert (error.value.code, error.value.message) == ("unavailable", "The deep learning runtime is not available on this platform yet")
+    if sys.platform == "darwin":
+        with pytest.raises(ContractError) as error:
+            native_environment.runtime_lock("strategy")
+        assert (error.value.code, error.value.message) == ("unavailable", "The strategy runtime is not available on this platform yet")
 
 
 def test_relocated_local_version_wheel_is_a_real_file(tmp_path, monkeypatch):
