@@ -9,6 +9,21 @@ from modules.quant.backend.notebook_routes import PIP_MESSAGE, NotebookServices,
 from tests.unit.quant_runtime_fakes import adapt
 
 
+@pytest.fixture(autouse=True)
+def _committed_runtime_locks(monkeypatch):
+    """Installing and cancelling environments is the same on every platform; where a deep-learning lock has not been
+    regenerated for this platform yet (macOS), the tests read the committed one instead of failing before the flow."""
+    real = packages_module.runtime_lock
+
+    def runtime_lock(name, label=None):
+        try:
+            return real(name, label=label)
+        except ContractError:
+            return packages_module.RUNTIME / f"{name}.lock"
+
+    monkeypatch.setattr(packages_module, "runtime_lock", runtime_lock)
+
+
 def bare(deep=None):
     """A Packages with no state: only what the environment list reads."""
     item = packages_module.UserPackages.__new__(packages_module.UserPackages)

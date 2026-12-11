@@ -277,9 +277,12 @@ def test_held_fills_last_close_and_has_no_bfill_lookahead():
 
 
 def test_rebuilt_pyqlib_wheel_contains_all_dl_fixes():
-    wheels = list((packages.RUNTIME / "wheels").glob("pyqlib-*.whl"))
-    assert len(wheels) == 1
-    with zipfile.ZipFile(wheels[0]) as zf:
+    # One patched wheel per platform; the identity says which one this platform's research lock installs.
+    identity = json.loads((packages.RUNTIME / "identity.json").read_text(encoding="utf-8"))
+    tag = "win_amd64" if sys.platform == "win32" else "macosx_11_0_arm64"
+    wheel = packages.RUNTIME / identity["qlib"]["platforms"][tag]["path"]
+    assert wheel.is_file()
+    with zipfile.ZipFile(wheel) as zf:
         adarnn_src = zf.read("qlib/contrib/model/pytorch_adarnn.py").decode("utf-8")
         tcts_src = zf.read("qlib/contrib/model/pytorch_tcts.py").decode("utf-8")
         tra_src = zf.read("qlib/contrib/model/pytorch_tra.py").decode("utf-8")

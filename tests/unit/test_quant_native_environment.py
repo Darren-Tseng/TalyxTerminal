@@ -1,11 +1,32 @@
-"""Fixed native wheels keep their exact filenames when the repository relocates; uv steps download through the system proxy."""
+"""Fixed native wheels keep their exact filenames when the repository relocates; uv steps download through the system proxy;
+a runtime the platform has not rebuilt yet says so instead of resolving a lock that cannot install."""
 import asyncio
+import sys
 from pathlib import Path
 
 import pytest
+from talyx_sdk import ContractError
 
+from modules.quant.backend import native_environment
 from modules.quant.backend.native_environment import project_lock
 from modules.quant.backend.project_paths import local_path
+
+
+def test_the_lock_of_a_runtime_is_the_platforms_own_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(native_environment, "RUNTIME", tmp_path)
+    (tmp_path / "research.lock").write_text("", encoding="utf-8")
+    (tmp_path / "research-macos.lock").write_text("", encoding="utf-8")
+    assert native_environment.runtime_lock("research").name == ("research-macos.lock" if sys.platform == "darwin" else "research.lock")
+
+
+def test_a_runtime_the_platform_has_not_rebuilt_says_so(tmp_path, monkeypatch):
+    monkeypatch.setattr(native_environment, "RUNTIME", tmp_path)
+    with pytest.raises(ContractError) as error:
+        native_environment.runtime_lock("strategy")
+    assert (error.value.code, error.value.message) == ("unavailable", "The strategy runtime is not available on this platform yet")
+    with pytest.raises(ContractError) as error:
+        native_environment.runtime_lock("deep-cpu", label="deep learning")
+    assert error.value.message == "The deep learning runtime is not available on this platform yet"
 
 
 def test_relocated_local_version_wheel_is_a_real_file(tmp_path, monkeypatch):

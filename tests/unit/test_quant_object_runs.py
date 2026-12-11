@@ -9,11 +9,29 @@ from types import SimpleNamespace
 import pytest
 from talyx_sdk import ContractError
 
+from modules.quant.backend import packages as packages_module
 from modules.quant.backend.object_history import RunHistory, describe_failure, metrics_of
 from modules.quant.backend.object_routes import Services
 from modules.quant.backend.work_records import WorkRecords
 from tests.unit.quant_runtime_fakes import adapt
 from vocabulary.instruments import MarketInstrument, ohlcv_series
+
+
+@pytest.fixture(autouse=True)
+def _committed_runtime_locks(monkeypatch):
+    """The run flow tested here is platform-neutral. Where a native runtime has not been rebuilt for this platform yet
+    (macOS has no strategy lock until the Nautilus runtime is), the flow reads the committed lock rather than stopping
+    before the code under test; the platform's own answer is covered in test_quant_native_environment."""
+    real = packages_module.runtime_lock
+
+    def runtime_lock(name, label=None):
+        try:
+            return real(name, label=label)
+        except ContractError:
+            return packages_module.RUNTIME / f"{name}.lock"
+
+    monkeypatch.setattr(packages_module, "runtime_lock", runtime_lock)
+
 
 INSTRUMENT = MarketInstrument(venueId="binance", symbol="BTC/USDT:USDT", displaySymbol="BTC/USDT:USDT",
               nativeId="BTCUSDT", base="BTC", quote="USDT", settle="USDT", marketType="swap", assetClass="crypto",
