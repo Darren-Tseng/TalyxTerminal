@@ -234,7 +234,7 @@ versions.
 
 ### CI
 
-`.github/workflows/tests-macos.yml` runs on `macos-14` for pushes to `main`, pull requests and manual runs: locked
+`.github/workflows/tests-macos.yml` runs on `macos-15` for pushes to `main`, pull requests and manual runs: locked
 `uv sync`, `npm ci`, the Playwright Chromium browser (the frontend tests drive it), the frontend build and tests,
 the unit suite (parallel and timing-sensitive runs separately), `ruff`, the contract check and the strict
 translation check.

@@ -81,7 +81,7 @@ jobs:
           & $py -B scripts/release.py upload --tag $env:TAG_NAME
 
   build-macos:
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 120
     env:
       TALYX_PYTHON_VERSION: "3.13.13"
