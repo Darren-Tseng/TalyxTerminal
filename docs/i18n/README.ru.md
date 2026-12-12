@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-1f1f1f?style=flat-square" alt="License: Apache-2.0"></a>
-  <img src="https://img.shields.io/badge/platform-Windows%20x64-1f1f1f?style=flat-square" alt="Platform: Windows x64">
+  <img src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20arm64-1f1f1f?style=flat-square" alt="Platform: Windows x64 and macOS arm64">
   <img src="https://img.shields.io/badge/python-3.13-1f1f1f?style=flat-square" alt="Python 3.13">
   <a href="https://github.com/talyxterminal/TalyxTerminal/releases"><img src="https://img.shields.io/github/v/release/talyxterminal/TalyxTerminal?style=flat-square&color=1f1f1f" alt="Latest release"></a>
   <a href="https://github.com/talyxterminal/TalyxTerminal/stargazers"><img src="https://img.shields.io/github/stars/talyxterminal/TalyxTerminal?style=flat-square&color=1f1f1f" alt="Stars"></a>
@@ -81,15 +81,21 @@ TalyxTerminal — это не одно большое приложение, а �
 
 ## Быстрый старт
 
-Скачайте установщик со страницы [Releases](https://github.com/talyxterminal/TalyxTerminal/releases) и запустите его. Или запустите из исходного кода:
+Скачайте и установите со страницы [Releases](https://github.com/talyxterminal/TalyxTerminal/releases):
 
-```powershell
+- **Windows x64** — запустите `TALYX-Setup-x64.exe`.
+- **Mac на Apple Silicon** — откройте `TALYX-Setup-macOS-arm64.dmg`, перетащите TALYX в «Программы» и запустите. TALYX подписан ad hoc, без Apple Developer ID, поэтому при первом запуске нужно разрешение: нажмите **Всё равно открыть** в **Системные настройки › Конфиденциальность и безопасность** или сначала выполните `xattr -dr com.apple.quarantine /Applications/TALYX.app`. Обновления, которые TALYX устанавливает сам, больше не спрашивают.
+
+Или запустите из исходного кода:
+
+```bash
 uv sync --python 3.13 --locked
 npm --prefix web ci
-.\.venv\Scripts\python.exe -m host.desktop
+.venv/bin/python -m host.desktop        # macOS
+.\.venv\Scripts\python.exe -m host.desktop    # Windows
 ```
 
-Сейчас поддерживается Windows x64. Полная установка, включая файлы среды выполнения Quant, описана в [docs/development.md](../development.md) (на английском).
+Сейчас поддерживаются Windows x64 и Mac на Apple Silicon. Полная установка, включая файлы среды выполнения Quant, описана в [docs/development.md](../development.md) (на английском).
 
 ## Откуда берутся данные
 

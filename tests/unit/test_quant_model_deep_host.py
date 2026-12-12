@@ -1,10 +1,13 @@
 """The Host side of neural networks: device detection from recorded output, which PyTorch build is offered, the algorithm table, the estimate."""
 from __future__ import annotations
 
+import json
+import sys
 from types import SimpleNamespace
 
 from modules.quant.backend import model_prep as P
 from modules.quant.backend import packages
+from modules.quant.backend.native_environment import runtime_lock
 from modules.quant.native import model_algorithms as A
 from modules.quant.native import model_check as C
 
@@ -65,16 +68,22 @@ def test_no_nvidia_card_offers_cpu_only():
 
 
 def test_each_deep_lock_is_the_research_lock_plus_one_torch():
-    research = packages.lock_blocks((packages.RUNTIME / "research.lock").read_text(encoding="utf-8"))
+    research = packages.lock_blocks(runtime_lock("research").read_text(encoding="utf-8"))
     assert not (packages.RUNTIME / "deep-xpu.lock").exists()
-    for variant, extra in (("cpu", {"torch"}), ("cuda", {"torch"})):
-        text = (packages.RUNTIME / f"deep-{variant}.lock").read_text(encoding="utf-8")
+    identity = json.loads((packages.RUNTIME / "deep.identity.json").read_text(encoding="utf-8"))
+    assert "xpu" not in {name for builds in identity["platforms"].values() for name in builds}
+    tag = "win_amd64" if sys.platform == "win32" else "macosx_11_0_arm64"
+    for variant in identity["platforms"][tag]:
+        lock = runtime_lock(f"deep-{variant}")
+        text = lock.read_text(encoding="utf-8")
         assert not [line for line in text.splitlines() if line.startswith("--") and "index" in line], variant
         blocks = packages.lock_blocks(text)
         added = set(blocks) - set(research)
         assert {"torch"} <= added and len(text) < 2**20
         assert all(blocks[name][0].split(" \\")[0] == research[name][0].split(" \\")[0] for name in set(research) & set(blocks) if "@ file" not in blocks[name][0])
-        assert extra <= added, variant
+        # The identity says what to install and which torch build it is: it is generated from the same .in the lock is.
+        assert identity["platforms"][tag][variant] == {"lock": lock.name, "torch": packages.DEEP_VARIANTS[variant]["torch"]}
+    assert set(identity["platforms"][tag]) == ({"cpu", "cuda"} if sys.platform == "win32" else {"cpu"})
 
 
 def test_all_networks_are_listed_and_none_is_greyed():

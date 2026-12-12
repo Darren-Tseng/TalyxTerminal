@@ -2,14 +2,6 @@
   "engine": "Nautilus Trader",
   "version": "2.0.0rc8+talyx.21",
   "sourceCommit": "d53849b216e20f2c122ca01b4dd0da377638b186",
-  "wheel": {
-    "filename": "nautilus_trader-2.0.0rc8+talyx.21-cp313-cp313-win_amd64.whl",
-    "sha256": "cc1ccc9239f8362310ec47c16d5732cbceee70f5cf98d590b8fe819576bbe1c3",
-    "byteSize": 76008199
-  },
-  "nativeBinary": {
-    "nautilus_trader/_libnautilus.cp313-win_amd64.pyd": "113d085d62d6fb6d251d89f6169bdb3f878206fd61a4daf9ec1bf3e946d5ece1"
-  },
   "python": "3.13.13",
   "scope": "Complete native runtime for backtests, strategies and the credential-owning account executor.",
   "dependencies": {
@@ -40,14 +32,46 @@
     "byteSize": 13107894,
     "sourceFiles": 4201
   },
-  "validationPending": [],
-  "acceptanceState": "accepted",
-  "validation": {
-    "date": "2026-11-30",
-    "nativeStockChecks": 62,
-    "cashFeeRegressionChecks": 6,
-    "referenceAndCallbackChecks": 8,
-    "coverage": "MARK/INDEX backtest, live Sandbox and downtime matching; preserved protection and author callback boundaries; stock execution, US/HK margin shorting with CN T+1 restriction, priceScale lot/per-share commission alignment, STAR odd-lot sell-all, and cash fee regressions"
-  },
-  "baseVersion": "2.0.0rc8+talyx.20"
+  "baseVersion": "2.0.0rc8+talyx.20",
+  "platforms": {
+    "win_amd64": {
+      "wheel": {
+        "filename": "nautilus_trader-2.0.0rc8+talyx.21-cp313-cp313-win_amd64.whl",
+        "sha256": "cc1ccc9239f8362310ec47c16d5732cbceee70f5cf98d590b8fe819576bbe1c3",
+        "byteSize": 76008199
+      },
+      "nativeBinary": {
+        "nautilus_trader/_libnautilus.cp313-win_amd64.pyd": "113d085d62d6fb6d251d89f6169bdb3f878206fd61a4daf9ec1bf3e946d5ece1"
+      },
+      "validation": {
+        "date": "2026-11-30",
+        "nativeStockChecks": 62,
+        "cashFeeRegressionChecks": 6,
+        "referenceAndCallbackChecks": 8,
+        "coverage": "MARK/INDEX backtest, live Sandbox and downtime matching; preserved protection and author callback boundaries; stock execution, US/HK margin shorting with CN T+1 restriction, priceScale lot/per-share commission alignment, STAR odd-lot sell-all, and cash fee regressions"
+      },
+      "validationPending": [],
+      "acceptanceState": "accepted"
+    },
+    "macosx_11_0_arm64": {
+      "wheel": {
+        "filename": "nautilus_trader-2.0.0rc8+talyx.21-cp313-cp313-macosx_11_0_arm64.whl",
+        "sha256": "b9840c5ff6c43f2028b42ec349dc2eecff3c1e8be0258cd5467928c69fa745ef",
+        "byteSize": 81575035
+      },
+      "nativeBinary": {
+        "nautilus_trader/_libnautilus.cpython-313-darwin.so": "3217c2048152adcfc88dc480b829691c79f84f2d51bcca9c570a65dec176e174"
+      },
+      "validationPending": [],
+      "acceptanceState": "accepted",
+      "validation": {
+        "date": "2026-12-11",
+        "nativeStrategyChecks": 184,
+        "cashFeeRegressionChecks": 7,
+        "referencePriceChecks": 2,
+        "stockExecutionChecks": 52,
+        "coverage": "All 184 native strategy checks on macOS arm64 passed (pytest tests/native with TALYX_NATIVE_SMOKE=1): cash fee risk and matching regressions, stock execution and A-share/HK/US sessions, reference-price triggers, price steps, index cash, presets, accounts, reports, sweeps and library data"
+      }
+    }
+  }
 }

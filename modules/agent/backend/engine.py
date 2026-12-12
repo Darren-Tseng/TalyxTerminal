@@ -18,6 +18,7 @@ from .compaction import Compaction
 from .projection import ProviderProjection
 from .providers import project_message
 from .research import memory_tools, research_tools
+from .retrieval.tools import retrieval_tools
 from .reviews import Reviews
 from .store import encode
 from .tools import AgentState, FixedTools, ModelSelectionChanged, ToolExecutor, model_selection
@@ -94,7 +95,8 @@ class ConversationEngine:
             if skills and bot["skills"]:
                 middleware.append(SelectedSkills(bot["skills"], backend=backend, sources=skills))
             skills = None
-        shared_tools = [*tools.tools, *research_tools(service, turn, filesystem)]
+        shared_tools = [*tools.tools, *research_tools(service, turn, filesystem),
+                        *retrieval_tools(service, turn)]
         child = {"name": "general-purpose", "description": "Research an independent part of the user's request.",
                  "system_prompt": "Complete the assigned task and return the evidence and result to the parent.",
                  "tools": shared_tools, "middleware": [review.middleware(), ChildModel(service, turn, conversation), tools,

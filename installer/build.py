@@ -1,5 +1,8 @@
 """Build the Windows installers from the committed checkout and the locked native release materials.
 
+On macOS this module hands over to installer/macos.py, which builds the .app bundle, the update archive and the DMG
+from the same committed checkout.
+
 Two installers come from one build (output/installer):
 
 - ``TALYX-Setup-x64.exe``, the full installer: the program and its dependencies.
@@ -20,6 +23,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import tomllib
@@ -100,6 +104,11 @@ def dependencies(app: Path) -> dict:
     return {"fingerprint": hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest(), "python": python, "parts": parts}
 
 
+def runtime_attachments(identity: dict) -> list[tuple[str, dict]]:
+    """The Windows Nautilus wheel and the source archive both platforms share, as release attachments."""
+    return [("wheels", identity["platforms"]["win_amd64"]["wheel"]), ("upstream", identity["sourceArchive"])]
+
+
 def stage(work: Path) -> Path:
     """The installed program and its dependencies, built from the committed checkout."""
     app = work / "app"
@@ -116,8 +125,7 @@ def stage(work: Path) -> Path:
     # The large patched Nautilus wheel and its corresponding source are release attachments.
     runtime = Path("modules/quant/runtime")
     identity = json.loads((app / runtime / "strategy.identity.json").read_text(encoding="utf8"))
-    for field, folder in [("wheel", "wheels"), ("sourceArchive", "upstream")]:
-        asset = identity[field]
+    for folder, asset in runtime_attachments(identity):
         path = runtime / folder / asset["filename"]
         check_hash(ROOT / path, asset["sha256"])
         (app / path).parent.mkdir(parents=True, exist_ok=True)
@@ -205,8 +213,8 @@ def build(work: Path, out: Path) -> dict:
     for old in out.glob(UPDATE.format("*")):
         old.unlink()
     identity = json.loads((app / "modules/quant/runtime/strategy.identity.json").read_text(encoding="utf8"))
-    for field, folder in [("wheel", "wheels"), ("sourceArchive", "upstream")]:
-        shutil.copy2(app / "modules/quant/runtime" / folder / identity[field]["filename"], out)
+    for folder, asset in runtime_attachments(identity):
+        shutil.copy2(app / "modules/quant/runtime" / folder / asset["filename"], out)
     shutil.copy2(app / "dependencies.json", out)
     for installer in installers:
         installer.replace(out / installer.name)
@@ -215,7 +223,8 @@ def build(work: Path, out: Path) -> dict:
     return found
 
 
-if __name__ == "__main__":
+def main() -> None:
+    """The Windows installer build (the macOS build lives in installer/macos.py)."""
     OUT.mkdir(parents=True, exist_ok=True)
     temp = ROOT / "output/tmp"
     temp.mkdir(exist_ok=True)
@@ -223,3 +232,12 @@ if __name__ == "__main__":
                       npm_config_cache=str(ROOT / "output/npm-cache"))
     with tempfile.TemporaryDirectory(prefix="build-", dir=OUT) as scratch:
         build(Path(scratch), OUT)
+
+
+if __name__ == "__main__":
+    if sys.platform == "darwin":
+        sys.path.insert(0, str(ROOT))   # running this file directly puts installer/, not the checkout, on sys.path
+        from installer import macos
+
+        raise SystemExit(macos.main())
+    main()

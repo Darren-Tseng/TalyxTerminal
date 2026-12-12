@@ -7,6 +7,7 @@ import hashlib
 import os
 import re
 import shutil
+import sys
 import tomllib
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -23,10 +24,26 @@ from .work_records import digest
 # (file:./modules/quant/runtime/wheels/...). Locks copied into older projects
 # may still carry an absolute file:///<old root>/modules/quant/runtime/wheels/...
 # One research environment (research.lock) serves every research engine.
-RESEARCH_IMPORTS = ["qlib", "alphalens", "statsmodels", "arch", "linearmodels", "skfolio", "QuantLib", "ORE", "ipykernel", "jupyter_client"]
+# lightgbm and xgboost are part of Qlib's own model package (it imports them when qlib.contrib.model is first touched),
+# so an environment that cannot import them cannot run a neural network either.
+RESEARCH_IMPORTS = ["qlib", "alphalens", "statsmodels", "arch", "linearmodels", "skfolio", "QuantLib", "ORE", "lightgbm", "xgboost",
+                    "ipykernel", "jupyter_client"]
 
 RUNTIME = Path(__file__).resolve().parents[1] / "runtime"
 BUNDLED_WHEEL = re.compile(r"file:(?:///[^\s]+/|\./)modules/quant/runtime/(wheels/[^\s]+)")
+# The Windows locks keep their committed names; a platform whose native runtimes were rebuilt gets a suffixed lock of
+# its own (the research lock is research-macos.lock), so one checkout serves both without picking the wrong bytes.
+PLATFORM_LOCK_SUFFIX = {"darwin": "-macos"}
+
+
+def runtime_lock(name, label=None):
+    """The bundled lock for a runtime ('research', 'strategy' or a deep-learning variant) on this platform. A runtime
+    that has not been rebuilt for this platform has no lock, and says so instead of resolving one that cannot install."""
+    suffix = PLATFORM_LOCK_SUFFIX.get(sys.platform, "")
+    path = RUNTIME / f"{name}{suffix}.lock"
+    if not path.is_file():
+        raise ContractError("unavailable", t("The {name} runtime is not available on this platform yet", name=label or name), {"lock": str(path)})
+    return path
 
 
 def bundled_wheels(lock, runtime):

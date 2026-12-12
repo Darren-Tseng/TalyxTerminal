@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.native.environments import SMOKE
+from tests.native.environments import SMOKE, lock_file
 
 pytestmark = pytest.mark.skipif(not os.environ.get("TALYX_NATIVE_SMOKE"), reason="Set TALYX_NATIVE_SMOKE=1 to run native engines")
 
@@ -31,10 +31,10 @@ SCENARIOS = Path(__file__).with_name("nautilus_fee_scenarios.py")
 def interpreter():
     if os.environ.get("TALYX_NATIVE_PYTHON"):
         return Path(os.environ["TALYX_NATIVE_PYTHON"])
-    lock = (RUNTIME / "strategy.lock").read_text(encoding="utf-8").replace("file:./modules/quant/runtime/", (RUNTIME.as_uri() + "/"))
+    lock = lock_file("strategy.lock").read_text(encoding="utf-8").replace("file:./modules/quant/runtime/", (RUNTIME.as_uri() + "/"))
     key = hashlib.sha256(("3.13.13" + lock).encode()).hexdigest()[:16]
     target = SMOKE / f"fees-{key}"
-    python = target / "Scripts" / "python.exe"
+    python = target / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python")
     if not (target / "ready").is_file():
         shutil.rmtree(target, ignore_errors=True)
         uv = shutil.which("uv")

@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-1f1f1f?style=flat-square" alt="License: Apache-2.0"></a>
-  <img src="https://img.shields.io/badge/platform-Windows%20x64-1f1f1f?style=flat-square" alt="Platform: Windows x64">
+  <img src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20arm64-1f1f1f?style=flat-square" alt="Platform: Windows x64 and macOS arm64">
   <img src="https://img.shields.io/badge/python-3.13-1f1f1f?style=flat-square" alt="Python 3.13">
   <a href="https://github.com/talyxterminal/TalyxTerminal/releases"><img src="https://img.shields.io/github/v/release/talyxterminal/TalyxTerminal?style=flat-square&color=1f1f1f" alt="Latest release"></a>
   <a href="https://github.com/talyxterminal/TalyxTerminal/stargazers"><img src="https://img.shields.io/github/stars/talyxterminal/TalyxTerminal?style=flat-square&color=1f1f1f" alt="Stars"></a>
@@ -81,15 +81,21 @@ La guía explica cómo instalar TALYX y usar cada módulo. Está disponible en [
 
 ## Inicio rápido
 
-Descarga el instalador desde [Releases](https://github.com/talyxterminal/TalyxTerminal/releases) y ejecútalo. O ejecútalo desde el código fuente:
+Descarga e instala desde [Releases](https://github.com/talyxterminal/TalyxTerminal/releases):
 
-```powershell
+- **Windows x64**: ejecuta `TALYX-Setup-x64.exe`.
+- **Mac con Apple Silicon**: abre `TALYX-Setup-macOS-arm64.dmg`, arrastra TALYX a Aplicaciones y ábrelo. TALYX está firmado ad hoc, no con un Apple Developer ID, así que el primer arranque pide permiso: pulsa **Abrir de todos modos** en **Ajustes del Sistema › Privacidad y seguridad**, o ejecuta antes `xattr -dr com.apple.quarantine /Applications/TALYX.app`. Las actualizaciones que instala el propio TALYX no vuelven a preguntar.
+
+También puedes ejecutarlo desde el código fuente:
+
+```bash
 uv sync --python 3.13 --locked
 npm --prefix web ci
-.\.venv\Scripts\python.exe -m host.desktop
+.venv/bin/python -m host.desktop        # macOS
+.\.venv\Scripts\python.exe -m host.desktop    # Windows
 ```
 
-Por ahora es compatible con Windows x64. La instalación completa, incluidos los archivos de ejecución de Quant, está en [docs/development.md](../development.md) (en inglés).
+Por ahora es compatible con Windows x64 y Mac con Apple Silicon. La instalación completa, incluidos los archivos de ejecución de Quant, está en [docs/development.md](../development.md) (en inglés).
 
 ## De dónde vienen los datos
 

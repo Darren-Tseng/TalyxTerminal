@@ -21,12 +21,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-and-publish:
+  build-windows:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       TALYX_PYTHON_VERSION: "3.13.14"
       PYTHONUTF8: "1"
+      TAG_NAME: ${{ inputs.tag }}
     steps:
       - name: Checkout release tag
         uses: actions/checkout@v4
@@ -60,72 +61,9 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ inputs.tag }}
         run: |
           $py = (uv python find --system --managed-python --no-project 3.13).Trim()
-          & $py -B -c @"
-          import hashlib, json, os, urllib.request
-          from pathlib import Path
-
-          repo = os.environ["GITHUB_REPOSITORY"]
-          token = os.environ["GH_TOKEN"]
-          tag = os.environ["TAG_NAME"]
-          headers = {
-              "Authorization": f"Bearer {token}",
-              "Accept": "application/vnd.github+json",
-              "User-Agent": "TalyxTerminal-release-workflow",
-          }
-
-          def api_json(url):
-              req = urllib.request.Request(url, headers=headers)
-              with urllib.request.urlopen(req, timeout=60) as resp:
-                  return json.loads(resp.read().decode("utf-8"))
-
-          def sha256_file(path: Path) -> str:
-              with path.open("rb") as f:
-                  return hashlib.file_digest(f, "sha256").hexdigest()
-
-          runtime = Path("modules/quant/runtime")
-          identity = json.loads((runtime / "strategy.identity.json").read_text(encoding="utf-8"))
-          releases = api_json(f"https://api.github.com/repos/{repo}/releases?per_page=30")
-          # Prefer assets already attached to the target draft release, then earlier published releases.
-          ordered = sorted(releases, key=lambda r: (0 if r.get("tag_name") == tag else 1, r.get("id", 0) * -1))
-
-          for field, folder in (("wheel", "wheels"), ("sourceArchive", "upstream")):
-              entry = identity[field]
-              name, size, digest = entry["filename"], int(entry["byteSize"]), entry["sha256"].lower()
-              target = runtime / folder / name
-              target.parent.mkdir(parents=True, exist_ok=True)
-              if target.is_file() and target.stat().st_size == size and sha256_file(target) == digest:
-                  print(f"Already present: {name}")
-                  continue
-              asset_url = None
-              for rel in ordered:
-                  for asset in rel.get("assets") or []:
-                      if asset.get("name") == name and int(asset.get("size") or -1) == size:
-                          ad = str(asset.get("digest") or "")
-                          if not ad or ad == f"sha256:{digest}":
-                              asset_url = asset["url"]
-                              break
-                  if asset_url:
-                      break
-              if not asset_url:
-                  raise SystemExit(f"Could not find locked attachment {name} ({digest}) in repository releases")
-              print(f"Downloading {name} from {asset_url}")
-              req = urllib.request.Request(
-                  asset_url,
-                  headers={**headers, "Accept": "application/octet-stream"},
-              )
-              part = target.with_name(target.name + ".part")
-              with urllib.request.urlopen(req, timeout=300) as resp, part.open("wb") as out:
-                  while chunk := resp.read(1 << 20):
-                      out.write(chunk)
-              if part.stat().st_size != size or sha256_file(part) != digest:
-                  part.unlink(missing_ok=True)
-                  raise SystemExit(f"Downloaded {name} failed size/SHA-256 verification")
-              part.replace(target)
-              print(f"Verified {name} ({size:,} bytes)")
-          "@
+          & $py -B scripts/release.py fetch-attachments --tag $env:TAG_NAME
 
       - name: Build full and update Windows installers
         shell: pwsh
@@ -134,130 +72,118 @@ jobs:
           $py = (uv python find --system --managed-python --no-project 3.13).Trim()
           & $py -B installer/build.py
 
-      - name: Upload assets, verify digests, and publish release
+      - name: Upload Windows assets to the draft release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ inputs.tag }}
-          DO_PUBLISH: ${{ inputs.publish }}
         run: |
           $py = (uv python find --system --managed-python --no-project 3.13).Trim()
-          & $py -B -c @"
-          import hashlib, json, os, time, urllib.error, urllib.parse, urllib.request
-          from pathlib import Path
+          & $py -B scripts/release.py upload --tag $env:TAG_NAME
 
-          repo = os.environ["GITHUB_REPOSITORY"]
-          token = os.environ["GH_TOKEN"]
-          tag = os.environ["TAG_NAME"]
-          do_publish = os.environ.get("DO_PUBLISH", "true").lower() == "true"
-          api = f"https://api.github.com/repos/{repo}"
-          uploads = f"https://uploads.github.com/repos/{repo}"
-          headers = {
-              "Authorization": f"Bearer {token}",
-              "Accept": "application/vnd.github+json",
-              "User-Agent": "TalyxTerminal-release-workflow",
-          }
+  build-macos:
+    runs-on: macos-15
+    timeout-minutes: 120
+    env:
+      TALYX_PYTHON_VERSION: "3.13.13"
+      TAG_NAME: ${{ inputs.tag }}
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
 
-          def request_json(method, url, body=None, extra_headers=None, timeout=180):
-              hdrs = {**headers, **(extra_headers or {})}
-              data = json.dumps(body).encode("utf-8") if isinstance(body, dict) else body
-              if isinstance(body, dict):
-                  hdrs["Content-Type"] = "application/json"
-              for attempt in range(5):
-                  try:
-                      req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
-                      with urllib.request.urlopen(req, timeout=timeout) as resp:
-                          raw = resp.read()
-                          return json.loads(raw.decode("utf-8")) if raw else None
-                  except (urllib.error.URLError, TimeoutError) as exc:
-                      if attempt == 4:
-                          raise
-                      print(f"Retry {attempt + 1} for {method} {url}: {exc}", flush=True)
-                      time.sleep(2 * (attempt + 1))
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
 
-          def sha256_file(path: Path) -> str:
-              with path.open("rb") as f:
-                  return hashlib.file_digest(f, "sha256").hexdigest()
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
 
-          out = Path("output/installer")
-          deps = json.loads((out / "dependencies.json").read_text(encoding="utf-8"))
-          identity = json.loads(Path("modules/quant/runtime/strategy.identity.json").read_text(encoding="utf-8"))
-          expected_names = [
-              "TALYX-Setup-x64.exe",
-              f"TALYX-Update-x64-{deps['fingerprint'][:16]}.exe",
-              identity["wheel"]["filename"],
-              identity["sourceArchive"]["filename"],
-          ]
-          local_assets = []
-          for name in expected_names:
-              p = out / name
-              if not p.is_file():
-                  raise SystemExit(f"Missing built release asset: {p}")
-              local_assets.append({"name": name, "path": p, "size": p.stat().st_size, "sha256": sha256_file(p)})
+      - name: Install pinned managed Python
+        run: |
+          export UV_PYTHON_INSTALL_DIR="$PWD/.cache/uv-python"
+          uv python install "$TALYX_PYTHON_VERSION" --managed-python
+          py=$(uv python find --system --managed-python --no-project 3.13)
+          echo "Managed Python: $py"
+          version=$("$py" -I -c "import platform; print(platform.python_version())")
+          if [ "$version" != "$TALYX_PYTHON_VERSION" ]; then
+            echo "Expected managed Python $TALYX_PYTHON_VERSION, got $version" >&2
+            exit 1
+          fi
 
-          releases = request_json("GET", f"{api}/releases?per_page=100")
-          release = next((r for r in releases if r.get("tag_name") == tag), None)
-          if release is None:
-              version = tag.removeprefix("v")
-              release = request_json("POST", f"{api}/releases", body={
-                  "tag_name": tag,
-                  "name": f"TalyxTerminal {version}",
-                  "draft": True,
-                  "prerelease": False,
-              })
-          rid = release["id"]
+      - name: Fetch locked Nautilus runtime attachments
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/release.py fetch-attachments --tag "$TAG_NAME"
 
-          def matches(remote, item):
-              return (
-                  int(remote.get("size") or -1) == item["size"]
-                  and remote.get("digest") == "sha256:" + item["sha256"]
-                  and remote.get("state") == "uploaded"
-              )
+      - name: Import the Developer ID certificate
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+        run: |
+          if [ -z "${MACOS_CERTIFICATE_P12:-}" ]; then
+            if [ -n "${MACOS_SIGNING_IDENTITY:-}" ]; then
+              echo "MACOS_SIGNING_IDENTITY is set but MACOS_CERTIFICATE_P12 is not" >&2
+              exit 1
+            fi
+            echo "No Developer ID certificate configured: the build will be ad-hoc signed."
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/talyx-signing.keychain-db"
+          security create-keychain -p "" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "" "$keychain"
+          printf '%s' "$MACOS_CERTIFICATE_P12" | base64 -D > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -k "" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | sed 's/"//g')
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          security find-identity -v -p codesigning
 
-          for item in local_assets:
-              existing_list = request_json("GET", f"{api}/releases/{rid}/assets")
-              existing = next((a for a in existing_list if a["name"] == item["name"]), None)
-              if existing:
-                  if matches(existing, item):
-                      print(f"Asset already uploaded and verified: {item['name']}", flush=True)
-                      continue
-                  if release.get("draft"):
-                      print(f"Removing stale draft asset: {item['name']}", flush=True)
-                      request_json("DELETE", f"{api}/releases/assets/{existing['id']}")
-                  else:
-                      raise SystemExit(f"Published release already has different asset {item['name']}")
-              qname = urllib.parse.quote(item["name"])
-              url = f"{uploads}/releases/{rid}/assets?name={qname}"
-              payload = item["path"].read_bytes()
-              uploaded = request_json(
-                  "POST",
-                  url,
-                  body=payload,
-                  extra_headers={"Content-Type": "application/octet-stream", "Content-Length": str(len(payload))},
-                  timeout=600,
-              )
-              if not matches(uploaded, item):
-                  raise SystemExit(f"Uploaded asset digest mismatch for {item['name']}: {uploaded}")
-              print(f"Uploaded and verified {item['name']} ({item['size']:,} bytes)", flush=True)
+      - name: Build, sign and notarize the app
+        env:
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          TALYX_NOTARY_APPLE_ID: ${{ secrets.TALYX_NOTARY_APPLE_ID }}
+          TALYX_NOTARY_TEAM_ID: ${{ secrets.TALYX_NOTARY_TEAM_ID }}
+          TALYX_NOTARY_PASSWORD: ${{ secrets.TALYX_NOTARY_PASSWORD }}
+        run: |
+          args=()
+          if [ -n "${MACOS_SIGNING_IDENTITY:-}" ]; then
+            args+=(--identity "$MACOS_SIGNING_IDENTITY")
+            if [ -n "${TALYX_NOTARY_APPLE_ID:-}" ] && [ -n "${TALYX_NOTARY_TEAM_ID:-}" ] && [ -n "${TALYX_NOTARY_PASSWORD:-}" ]; then
+              args+=(--notarize)
+            else
+              echo "::warning::Notary credentials are not configured: the DMG is signed but not notarized."
+            fi
+          else
+            echo "::warning::No Developer ID identity is configured: the app is ad-hoc signed (Gatekeeper asks once per download)."
+          fi
+          py=$(UV_PYTHON_INSTALL_DIR="$PWD/.cache/uv-python" uv python find --system --managed-python --no-project 3.13)
+          "$py" -B installer/build.py "${args[@]}"
 
-          remote = request_json("GET", f"{api}/releases/{rid}/assets")
-          by_name = {a["name"]: a for a in remote}
-          if set(by_name) != {i["name"] for i in local_assets} or not all(matches(by_name[i["name"]], i) for i in local_assets):
-              raise SystemExit("Release asset set does not match expected build outputs")
+      - name: Upload macOS assets to the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/release.py upload --tag "$TAG_NAME"
 
-          if do_publish and release.get("draft"):
-              release = request_json("PATCH", f"{api}/releases/{rid}", body={"draft": False, "make_latest": "true"})
-              print(f"Published {release['html_url']}", flush=True)
+  publish:
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
 
-          if not release.get("draft"):
-              details = request_json("GET", f"{api}/releases/tags/{tag}")
-              pub_assets = {a["name"]: a for a in details.get("assets", [])}
-              for item in local_assets:
-                  url = pub_assets[item["name"]]["browser_download_url"]
-                  req = urllib.request.Request(url, headers={"Range": "bytes=0-63", "User-Agent": "TalyxTerminal-release-workflow"})
-                  with urllib.request.urlopen(req, timeout=60) as resp:
-                      chunk = resp.read(64)
-                      if not chunk:
-                          raise SystemExit(f"Public download probe returned empty body for {item['name']}")
-                  print(f"Public download verified: {item['name']}", flush=True)
-          "@
+      - name: Verify every asset and publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ inputs.tag }}
+        run: python3 -B scripts/release.py publish --tag "$TAG_NAME" --publish "${{ inputs.publish }}"

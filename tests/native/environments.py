@@ -1,4 +1,4 @@
-"""The fixed Quant environments for the native checks, installed from the bundled locks with uv into the repository's output\\native-smoke
+"""The fixed Quant environments for the native checks, installed from the bundled locks with uv into the repository's output/native-smoke
 (reused while the lock is unchanged; like everything under output, it can be deleted at any time)."""
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from modules.quant.backend.native_environment import bundled_wheels
+from modules.quant.backend.native_environment import bundled_wheels, runtime_lock
 
 ROOT = Path(__file__).resolve().parents[2]
 QUANT = ROOT / "modules" / "quant"
@@ -20,14 +20,22 @@ def smoke_dir() -> Path:
     return Path(override) if override else SMOKE
 
 
+def lock_file(lock_name):
+    """The bundled lock a check names ('research.lock', 'strategy.lock', 'deep-cpu.lock'), on this platform: a platform
+    whose native runtimes were rebuilt has suffixed locks of its own."""
+    name = lock_name[: -len(".lock")] if lock_name.endswith(".lock") else lock_name
+    return runtime_lock(name)
+
+
 def environment(lock_name, python):
     override = os.environ.get("TALYX_DEEP_PYTHON")
     if override and lock_name.startswith("deep-"):
         return Path(override)  # an environment installed from this lock elsewhere (a drive with room)
-    lock = bundled_wheels((QUANT / "runtime" / lock_name).read_text(encoding="utf-8"), QUANT / "runtime")
+    path = lock_file(lock_name)
+    lock = bundled_wheels(path.read_text(encoding="utf-8"), QUANT / "runtime")
     key = hashlib.sha256((python + lock).encode()).hexdigest()[:16]
-    target = smoke_dir() / f"{Path(lock_name).stem}-{key}"
-    interpreter = target / "Scripts" / "python.exe"
+    target = smoke_dir() / f"{path.stem}-{key}"
+    interpreter = target / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python")
     if not (target / "ready").is_file():
         shutil.rmtree(target, ignore_errors=True)
         uv = shutil.which("uv")

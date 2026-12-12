@@ -1,4 +1,4 @@
-"""Notifications: outbound push channels with durable, idempotent deliveries, and Windows desktop toasts."""
+"""Notifications: outbound push channels with durable, idempotent deliveries, and desktop toasts/notifications."""
 
 from __future__ import annotations
 
@@ -36,6 +36,7 @@ from .aumid import (
     ensure_aumid_registered,
     unregister_aumid,
 )
+from .macos import MacToasts
 from .service import TERMINAL, ChannelSecrets, NotificationService, delivery_error, now, send_http
 from .toast import Toasts
 
@@ -53,6 +54,7 @@ __all__ = [
     "DingTalkAdapter",
     "DiscordAdapter",
     "FeishuAdapter",
+    "MacToasts",
     "NotificationService",
     "OutboundMessage",
     "PreparedRequest",

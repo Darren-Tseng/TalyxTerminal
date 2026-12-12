@@ -1,6 +1,7 @@
 import { t } from "../i18n";
 /* TradingView's "+" by the price scale: it follows the crosshair's price in the price pane, and a click adds an alert
-   at that price. The binding leaves it in place while the pointer moves onto it. */
+   at that price. The binding keeps it in place while the pointer moves onto it (the engine stops reporting the
+   crosshair there); leaving the button clears it. */
 import { TxIconButton } from "@talyx/sdk";
 import { chartEntry, openOverlay, setPricePointer, useStore } from "../store";
 import { shownFormat } from "../engine/precision";
@@ -14,7 +15,8 @@ export function PricePlus({ panelId, chartId, binding, paneTop }: { panelId: str
     setPricePointer(chartId, null);
     openOverlay(panelId, { kind: "alert", chartId, price: Number(at.price.toFixed(precision)) });
   };
-  return <div className="chart-price-plus" data-side={view.side} style={{ top: paneTop + at.y, [view.side]: view.axisWidth() }} onMouseLeave={() => setPricePointer(chartId, null)}>
+  return <div className="chart-price-plus" data-side={view.side} style={{ top: paneTop + at.y, [view.side]: view.axisWidth() }}
+    onMouseLeave={() => setPricePointer(chartId, null)}>
     <TxIconButton size="sm" icon="plus" label={t("Add alert at this price")} onClick={add} />
   </div>;
 }

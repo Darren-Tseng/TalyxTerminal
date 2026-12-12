@@ -1,4 +1,8 @@
-"""Windows desktop toast notifications backed by InteractableWindowsToaster and TALYX's AUMID."""
+"""Desktop toast notifications: Windows toasts backed by InteractableWindowsToaster and TALYX's AUMID.
+
+On macOS there is no Windows toaster, so :class:`Toasts` hands :meth:`Toasts.show` to the native UserNotifications
+backend in :mod:`host.notifications.macos`; every other platform and the Windows code path stay exactly as they were.
+"""
 
 from __future__ import annotations
 
@@ -42,7 +46,12 @@ def _format_toast_failure(event: object) -> str:
 
 
 class Toasts:
-    """Windows toasts; ``activate`` runs (on another thread) when the user clicks one."""
+    """Desktop toasts; ``activate`` runs (on another thread) when the user clicks one.
+
+    Windows posts through InteractableWindowsToaster. macOS has no such toaster: the native backend picked here
+    forwards :meth:`show` to :class:`host.notifications.macos.MacToasts`. A toaster supplied by the caller still
+    wins on macOS, which is how the Windows path stays testable on every platform.
+    """
 
     def __init__(
         self,
@@ -57,8 +66,13 @@ class Toasts:
         self.toaster = self.kind = self.audio_kind = self.audio_default = None
         self.error_type = ""
         self.reason = mark("Windows toasts are not available on this system")
+        self.backend = None
         self._lock = asyncio.Lock()
-        if sys.platform == "win32":
+        if sys.platform == "darwin":
+            from .macos import MacToasts
+
+            self.backend = MacToasts(register_aumid=register_aumid)
+        elif sys.platform == "win32":
             if register_aumid:
                 try:
                     ensure_aumid_registered(icon_path, aumid=self.aumid)
@@ -88,6 +102,9 @@ class Toasts:
             raise ContractError("unavailable", t("Windows notifications are turned off for TALYX"))
 
     async def show(self, title: str, message: str, *, activate=None, silent: bool = False) -> None:
+        if self.toaster is None and self.backend is not None:
+            await self.backend.show(title, message, activate=activate, silent=silent)
+            return
         if self.toaster is None:
             raise ContractError("unavailable", t(self.reason, reason=self.error_type))
 

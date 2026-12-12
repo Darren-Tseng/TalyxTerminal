@@ -9,20 +9,26 @@ import math
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 from talyx_sdk import ContractError
 
+from modules.chart.backend import alert_sound
 from modules.chart.backend.alert_health import inspect_script_outputs
 from modules.chart.backend.alert_sound import (
     BUILTIN_SOUNDS,
     PcmWave,
     SoundLibrary,
     SoundPlayer,
+    afplay_play,
     decode_wav_bytes,
+    default_driver,
     encode_wav_bytes,
     render_pcm,
     scale_pcm16,
+    silent_play,
+    winmm_play,
 )
 from modules.chart.backend.alerting import Notifier
 from modules.chart.backend.orderflow_alerts import FootprintAlertSession
@@ -123,6 +129,97 @@ def test_sound_player_preempts_and_closes_nonblocking(tmp_path):
     assert aborted.is_set()
     assert finished.is_set()
     assert len(played) == 1
+
+
+def test_macos_afplay_driver_renders_a_temporary_wav_and_cleans_it_up(monkeypatch):
+    captured: dict = {}
+
+    class FakeProcess:
+        def __init__(self, argv, **_kwargs):
+            captured["argv"] = list(argv)
+            captured["path"] = Path(argv[1])
+            captured["wav"] = captured["path"].read_bytes()
+            self._done = True  # afplay finishes as soon as it has played these few frames
+
+        def poll(self):
+            return 0 if self._done else None
+
+        def wait(self, timeout=None):
+            self._done = True
+            return 0
+
+        def terminate(self):
+            self._done = True
+
+        def kill(self):
+            self._done = True
+
+    monkeypatch.setattr(alert_sound, "afplay_executable", lambda: "/usr/bin/afplay")
+    monkeypatch.setattr(alert_sound.subprocess, "Popen", FakeProcess)
+    pcm = decode_wav_bytes(_sine_wav(duration_s=0.2, rate=10_000, amp=0.5))
+    frames = render_pcm(pcm, volume=0.5)
+    afplay_play(pcm, frames, threading.Event())
+
+    assert captured["argv"][0] == "/usr/bin/afplay"
+    assert not captured["path"].exists()
+    played = decode_wav_bytes(captured["wav"])
+    assert (played.sample_rate, played.channels, played.frames) == (pcm.sample_rate, pcm.channels, frames)
+
+
+def test_macos_afplay_driver_terminates_the_system_player_on_stop(monkeypatch):
+    events: list[str] = []
+
+    class FakeProcess:
+        def __init__(self, argv, **_kwargs):
+            self._done = False
+
+        def poll(self):
+            return 0 if self._done else None
+
+        def wait(self, timeout=None):
+            self._done = True
+            return 0
+
+        def terminate(self):
+            events.append("terminate")
+            self._done = True
+
+        def kill(self):
+            events.append("kill")
+            self._done = True
+
+    monkeypatch.setattr(alert_sound, "afplay_executable", lambda: "/usr/bin/afplay")
+    monkeypatch.setattr(alert_sound.subprocess, "Popen", FakeProcess)
+    pcm = decode_wav_bytes(_sine_wav(duration_s=0.2))
+    stop = threading.Event()
+    player = threading.Thread(target=afplay_play, args=(pcm, render_pcm(pcm), stop), daemon=True)
+    player.start()
+    time.sleep(0.05)
+    stop.set()
+    player.join(timeout=2.0)
+
+    assert not player.is_alive()
+    assert events == ["terminate"]
+
+
+def test_macos_afplay_driver_stays_silent_without_the_system_player(monkeypatch):
+    calls: list = []
+    monkeypatch.setattr(alert_sound, "afplay_executable", lambda: None)
+    monkeypatch.setattr(alert_sound.subprocess, "Popen", lambda *args, **kwargs: calls.append(args))
+    pcm = decode_wav_bytes(_sine_wav())
+    afplay_play(pcm, render_pcm(pcm), threading.Event())
+    assert calls == []
+
+
+def test_sound_player_picks_the_platform_driver(monkeypatch, tmp_path):
+    lib = SoundLibrary(tmp_path / "sounds")
+    monkeypatch.setattr(alert_sound.sys, "platform", "darwin")
+    assert SoundPlayer(lib)._driver is afplay_play
+    monkeypatch.setattr(alert_sound.sys, "platform", "win32")
+    assert SoundPlayer(lib)._driver is winmm_play
+    monkeypatch.setattr(alert_sound.sys, "platform", "linux")
+    assert SoundPlayer(lib)._driver is silent_play
+    assert default_driver() is silent_play
 
 
 def test_notifier_delivers_silent_toast_nonblocking_sound_and_isolates_errors(tmp_path):

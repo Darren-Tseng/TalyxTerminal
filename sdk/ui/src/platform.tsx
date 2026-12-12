@@ -1015,7 +1015,7 @@ checkedAt: (number | null)
  */
 problem: (string | null)
 /**
- * The newer version's installer being downloaded, or null
+ * The newer version's installer or app archive being downloaded, or null
  */
 download: (UpdateDownload | null)
 /**
@@ -1035,11 +1035,11 @@ url: string
 notes: string
 publishedAt: (string | null)
 /**
- * Whether the release has a Windows installer with a published SHA-256, so TALYX can download and install it itself
+ * Whether the release has a package for this platform with a published SHA-256, so TALYX can download and install it itself
  */
 installer: boolean
 /**
- * How many bytes updating downloads: the update package (the program alone) when the dependencies installed here are the ones it was built for, else the full installer; null without one
+ * How many bytes updating downloads: on Windows the update package (the program alone) when the dependencies installed here are the ones it was built for, else the full installer; on macOS the app archive; null without one
  */
 size: (number | null)
 }
@@ -1062,7 +1062,7 @@ total: (number | null)
  */
 problem: (string | null)
 /**
- * The checked installer on this machine, once ready
+ * The checked installer or app archive on this machine, once ready
  */
 path: (string | null)
 }

@@ -1,0 +1,71 @@
+name: Tests (macOS)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install Python dependencies
+        run: |
+          uv sync --python 3.13 --locked
+          .venv/bin/python -c "import sys; print(sys.version)"
+
+      - name: Install frontend dependencies
+        run: npm --prefix web ci --no-audit --no-fund
+
+      - name: Install the Playwright browser
+        run: cd web && npx playwright install chromium
+
+      - name: Typecheck and build the frontend
+        run: npm --prefix web run build
+
+      - name: Frontend tests
+        run: npm --prefix web test
+
+      - name: Python unit tests
+        run: .venv/bin/python -m pytest tests/unit -n 4 -m "not timing"
+
+      - name: Timing-sensitive tests
+        # The perf budgets are calibrated for a quiet machine; a shared runner misses them by a few
+        # milliseconds, so they run on a manual dispatch only.
+        if: github.event_name == 'workflow_dispatch'
+        run: .venv/bin/python -m pytest tests/unit -m timing
+
+      - name: Lint
+        run: .venv/bin/ruff check .
+
+      - name: Contracts
+        run: .venv/bin/python -B scripts/contracts/generate.py --check
+
+      - name: Translations
+        run: .venv/bin/python -B scripts/checks/check_i18n.py --strict

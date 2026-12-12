@@ -2,7 +2,9 @@
 
 Every module process sits in its own job (the Host's last line), and every process a module starts through
 ``spawn`` sits in a job of its own, so stopping a run ends its whole tree (training workers included). On other
-systems a job is a process group ended with ``killpg``.
+systems a job is a process group ended with ``killpg``; ``stop`` ends it with SIGTERM first so Python's
+multiprocessing resource tracker can unlink the named semaphores and shared memory its children registered (a plain
+SIGKILL kills the tracker too, and macOS keeps those names until reboot).
 """
 
 from __future__ import annotations
@@ -98,7 +100,10 @@ class Job:
                 raise
 
     def alive(self) -> bool:
-        """Whether any process of the tree still runs."""
+        """Whether any process of the tree still runs.
+
+        On POSIX this watches the direct process: once it exits, children it left behind are not observed
+        (``terminate`` still SIGKILLs the group they share)."""
         if sys.platform == "win32":
             if self._still_ending():
                 return True
@@ -125,6 +130,42 @@ class Job:
                 os.killpg(self.process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+
+    async def stop(self, seconds: float = 2.0) -> None:
+        """End every process of the tree without killing Python's multiprocessing resource tracker first.
+
+        On POSIX this sends ``SIGTERM`` to the group: the process and every child it started die, while CPython's
+        ``multiprocessing.resource_tracker`` — which ignores SIGTERM — sees the end of its pipe and unlinks the
+        named semaphores and shared memory they registered. ``terminate`` (SIGKILL) kills the tracker too, and
+        macOS then keeps every name until the next reboot, exhausting ``kern.posix.sem.max`` after enough rounds;
+        PyneCore's ``request.security`` children register several names each. Whatever is still alive after
+        ``seconds`` is ended with SIGKILL.
+        """
+        if sys.platform == "win32":
+            self.terminate()
+            return
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + seconds
+        try:
+            os.killpg(self.process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            return
+        try:
+            await asyncio.wait_for(asyncio.shield(self.process.wait()), max(0.001, deadline - loop.time()))
+        except TimeoutError:
+            self.terminate()
+            return
+        # The leader is reaped; what is left in the group is the children it started (and the resource tracker
+        # waiting for their pipe ends). Give the tracker the moment it needs to unlink, then SIGKILL stragglers.
+        while loop.time() < deadline:
+            try:
+                os.killpg(self.process.pid, 0)
+            except ProcessLookupError:
+                return
+            except PermissionError:
+                pass  # a member is exiting: signal 0 is refused until it is gone, and then ESRCH follows
+            await asyncio.sleep(0.005)
+        self.terminate()
 
     async def ended(self, seconds: float = 5) -> bool:
         """Wait until every process of the tree has exited; False if some still run after ``seconds``."""
@@ -157,6 +198,7 @@ class Job:
         return bool(running)
 
     def close(self) -> None:
+        """Release the Windows job handle; on POSIX there is nothing to release (``terminate`` ends the group)."""
         if sys.platform == "win32":
             for handle in self.ending:
                 _kernel.CloseHandle(handle)

@@ -1,9 +1,10 @@
 /* A newer TALYX: a quiet mark in the top bar while one is published, its notes and getting it; the version and
    "Check now" in Settings, General. The Host asks GitHub and downloads (host/updates.py). In the desktop app, when the
-   release has an installer with a published checksum, Update downloads it with progress (the update package when it fits
-   this installation, else the full installer: its size is shown), checks it, then quits, installs (the installer's own
-   progress) and opens TALYX again (host/desktop/install.py); otherwise the release page has the installer. After a new
-   version is installed, its notes are shown once. */
+   release has an installable file with a published checksum, Update downloads it with progress (on Windows the update
+   package when it fits this installation, else the full installer; on macOS the signed app archive: its size is
+   shown), checks it, then quits, installs (Inno Setup's progress on Windows, a bundle swap on macOS) and opens TALYX
+   again (host/desktop/install.py); otherwise the release page has the installer. After a new version is installed, its
+   notes are shown once. */
 import { useCallback, useEffect, useRef, useState } from "react";
 import MarkdownIt from "markdown-it";
 import { TxButton, TxDialog, TxIcon, TxProgress, TxRow, TxSettingsGroup, TxTooltip, type Platform } from "@talyx/sdk";

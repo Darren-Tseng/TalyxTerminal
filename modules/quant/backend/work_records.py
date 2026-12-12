@@ -15,6 +15,7 @@ from talyx_sdk import ContractError
 from talyx_sdk.i18n import t
 
 from . import changes
+from .redaction import clean_details
 from .runtime import ACTIVITY, ACTIVITY_RUN, call_attribution
 
 
@@ -97,7 +98,7 @@ class WorkRecords:
                 "callId": previous.get("callId"), "callOrigin": previous.get("callOrigin")})
         if kind == "qrun" and record.get("failure") and (record.get("error") or {}).get("code") == "internal_error":
             # Quant's own fault, not the author's code: the result card offers its details to copy and a retry.
-            record["failure"] = {**record["failure"], "internalDetails": record["error"]["details"]}
+            record["failure"] = {**record["failure"], "internalDetails": clean_details(record["error"]["details"])}
         changes.remember(db, kind, previous, record)
         db.execute("INSERT OR REPLACE INTO records VALUES (?,?,?)", (kind, record["id"], encoded(record)))
         return previous, self.triggers.record(db, kind, record, previous)

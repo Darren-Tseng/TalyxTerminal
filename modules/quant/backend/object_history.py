@@ -7,6 +7,8 @@ from pathlib import Path
 from talyx_sdk import ContractError
 from talyx_sdk.i18n import t
 
+from .redaction import clean_text
+
 ACCOUNT_FIELDS = ("totalReturn", "maximumDrawdown", "dailySharpe", "initialEquityNumeric", "finalEquityNumeric", "equityChangeNumeric")
 NAMES = {"initialEquityNumeric": "initialEquity", "finalEquityNumeric": "finalEquity", "equityChangeNumeric": "equityChange"}
 
@@ -36,16 +38,7 @@ def metrics_of(result):
 
 
 def _clean_path_text(text):
-    import re
-    if not text:
-        return text
-    cleaned = str(text)
-    cleaned = re.sub(r'[A-Za-z]:\\[^\s"\'<>|]*?\\qruns\\run-[0-9a-f-]+\\source\\', '', cleaned)
-    cleaned = re.sub(r'/[^\s"\'<>|]*?/qruns/run-[0-9a-f-]+/source/', '', cleaned)
-    cleaned = re.sub(r'[A-Za-z]:\\[^\s"\'<>|]*?\\modules\\quant\\', 'quant/', cleaned)
-    cleaned = re.sub(r'/[^\s"\'<>|]*?/modules/quant/', 'quant/', cleaned)
-    cleaned = re.sub(r'\brun-[0-9a-f]{8,}\b', 'run', cleaned)
-    return cleaned
+    return clean_text(text)
 
 
 def describe_failure(result, object_directory, stderr, code):

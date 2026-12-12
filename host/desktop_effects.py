@@ -29,7 +29,7 @@ class DesktopEffects:
         try:
             self.startup.configure(self._value("launchOnLogin"))
         except OSError:
-            log.exception("Windows did not take the sign-in startup setting")
+            log.exception("The system did not take the sign-in startup setting")
 
     async def _follow(self) -> None:
         self._apply_startup()
@@ -42,7 +42,7 @@ class DesktopEffects:
                 try:
                     await self.power.set(busy)
                 except OSError:
-                    log.exception("Windows rejected the keep-awake request")
+                    log.exception("The system rejected the keep-awake request")
             done, _ = await asyncio.wait({next_change}, timeout=2)
             if done:
                 change = next_change.result()

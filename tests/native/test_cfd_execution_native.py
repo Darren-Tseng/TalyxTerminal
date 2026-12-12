@@ -25,7 +25,7 @@ def _run_native(code: str, tmp_path: Path, timeout: int = 120) -> dict:
     script = tmp_path / "scenario.py"
     script.write_text(code, encoding="utf-8")
     env = dict(os.environ)
-    env["PYTHONPATH"] = f"{ROOT};{ROOT / 'sdk'};{ROOT / 'modules' / 'quant'}"
+    env["PYTHONPATH"] = os.pathsep.join([str(ROOT), str(ROOT / "sdk"), str(ROOT / "modules" / "quant")])
     completed = subprocess.run(
         [str(interpreter()), "-B", str(script), str(tmp_path)],
         capture_output=True, text=True, timeout=timeout, env=env,

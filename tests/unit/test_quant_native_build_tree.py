@@ -116,3 +116,28 @@ def test_official_start_rejects_an_overlay_that_differs_from_the_catalogue(build
     official_catalogue(builder, tmp_path, monkeypatch, overlay_digest={"files": 0, "sha256": "0" * 64})
     with pytest.raises(ValueError, match="overlay"):
         builder.stage("official:2.0", [], "2.0+talyx.1", tmp_path / "work/stage")
+
+def test_native_binary_names_match_each_platform_wheel(builder):
+    assert builder.native_binary("windows") == "nautilus_trader/_libnautilus.cp313-win_amd64.pyd"
+    assert builder.native_binary("macos") == "nautilus_trader/_libnautilus.cp313-darwin.so"
+
+
+def test_platform_lock_names_keep_windows_unsuffixed(builder, monkeypatch):
+    monkeypatch.setattr(builder, "host_platform", lambda: "windows")
+    assert builder.platform_lock("strategy") == (builder.RUNTIME / "strategy.in", builder.RUNTIME / "strategy.lock")
+    monkeypatch.setattr(builder, "host_platform", lambda: "macos")
+    assert builder.platform_lock("strategy") == (builder.RUNTIME / "strategy-macos.in", builder.RUNTIME / "strategy-macos.lock")
+
+
+def test_platform_identity_adopts_the_flat_single_platform_record(builder):
+    flat = {"engine": "Nautilus Trader", "version": "1", "sourceArchive": {"filename": "source.tar.gz"},
+            "wheel": {"filename": "win.whl"}, "nativeBinary": {"native.pyd": "sha"},
+            "validation": {"date": "2026-01-01"}, "validationPending": [], "acceptanceState": "accepted"}
+    identity = builder.platform_identity(flat)
+    assert identity["platforms"] == {"win_amd64": {"wheel": {"filename": "win.whl"}, "nativeBinary": {"native.pyd": "sha"},
+                                                   "validation": {"date": "2026-01-01"}, "validationPending": [],
+                                                   "acceptanceState": "accepted"}}
+    assert identity["sourceArchive"] == {"filename": "source.tar.gz"} and "wheel" not in identity
+    recorded = {"platforms": {"win_amd64": {}}}
+    assert builder.platform_identity(recorded) == recorded
+

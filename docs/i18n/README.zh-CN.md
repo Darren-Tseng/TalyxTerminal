@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-1f1f1f?style=flat-square" alt="License: Apache-2.0"></a>
-  <img src="https://img.shields.io/badge/platform-Windows%20x64-1f1f1f?style=flat-square" alt="Platform: Windows x64">
+  <img src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20arm64-1f1f1f?style=flat-square" alt="Platform: Windows x64 and macOS arm64">
   <img src="https://img.shields.io/badge/python-3.13-1f1f1f?style=flat-square" alt="Python 3.13">
   <a href="https://github.com/talyxterminal/TalyxTerminal/releases"><img src="https://img.shields.io/github/v/release/talyxterminal/TalyxTerminal?style=flat-square&color=1f1f1f" alt="Latest release"></a>
   <a href="https://github.com/talyxterminal/TalyxTerminal/stargazers"><img src="https://img.shields.io/github/stars/talyxterminal/TalyxTerminal?style=flat-square&color=1f1f1f" alt="Stars"></a>
@@ -81,15 +81,21 @@ TalyxTerminal 不是一个大而全的应用，而是一层很薄的平台加上
 
 ## 快速开始
 
-从 [Releases](https://github.com/talyxterminal/TalyxTerminal/releases) 下载安装包运行即可。也可以从源码运行：
+从 [Releases](https://github.com/talyxterminal/TalyxTerminal/releases) 下载安装：
 
-```powershell
+- **Windows x64**：运行 `TALYX-Setup-x64.exe`。
+- **Apple 芯片的 Mac**：打开 `TALYX-Setup-macOS-arm64.dmg`，把 TALYX 拖进“应用程序”后打开。TALYX 使用 ad-hoc 签名，没有 Apple Developer ID，所以第一次打开需要放行：在**系统设置 › 隐私与安全性**里点**仍要打开**，或先运行 `xattr -dr com.apple.quarantine /Applications/TALYX.app`。之后由 TALYX 自己安装的更新不会再询问。
+
+也可以从源码运行：
+
+```bash
 uv sync --python 3.13 --locked
 npm --prefix web ci
-.\.venv\Scripts\python.exe -m host.desktop
+.venv/bin/python -m host.desktop        # macOS
+.\.venv\Scripts\python.exe -m host.desktop    # Windows
 ```
 
-目前支持 Windows x64。完整的安装步骤（包括 Quant 的运行件）见 [docs/development.md](../development.md)（英文）。
+目前支持 Windows x64 和 Apple 芯片的 Mac。完整的安装步骤（包括 Quant 的运行件）见 [docs/development.md](../development.md)（英文）。
 
 ## 数据从哪里来
 

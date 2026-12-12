@@ -575,7 +575,7 @@
    ]
   },
   "notifications.toast": {
-   "description": "Show a Windows toast and, when enabled, an in-app notification banner.",
+   "description": "Show a system notification (a Windows toast, or a macOS notification) and, when enabled, an in-app banner.",
    "effects": [
     "write"
    ],
@@ -1024,7 +1024,7 @@
    ]
   },
   "updates.download": {
-   "description": "Download the newer version's installer and check its SHA-256 against the release's; returns at once, the progress\nfollows on updates.changes. The desktop installs it when the user asks (it quits, installs and opens again).",
+   "description": "Download the newer version's installer (or, on macOS, its app archive) and check its SHA-256 against the\nrelease's; returns at once, the progress follows on updates.changes. The desktop installs it when the user asks\n(it quits, installs and opens again).",
    "effects": [
     "external",
     "write"
@@ -1057,7 +1057,7 @@
    ]
   },
   "updates.open": {
-   "description": "Open the newer version's release page (with its installer) in the default browser.",
+   "description": "Open the newer version's release page (with what installs it on this platform) in the default browser.",
    "effects": [
     "external"
    ],
@@ -4922,7 +4922,7 @@
      "title": "Publishedat"
     },
     "installer": {
-     "description": "Whether the release has a Windows installer with a published SHA-256, so TALYX can download and install it itself",
+     "description": "Whether the release has a package for this platform with a published SHA-256, so TALYX can download and install it itself",
      "title": "Installer",
      "type": "boolean"
     },
@@ -4935,7 +4935,7 @@
        "type": "null"
       }
      ],
-     "description": "How many bytes updating downloads: the update package (the program alone) when the dependencies installed here are the ones it was built for, else the full installer; null without one",
+     "description": "How many bytes updating downloads: on Windows the update package (the program alone) when the dependencies installed here are the ones it was built for, else the full installer; on macOS the app archive; null without one",
      "title": "Size"
     }
    },
@@ -6261,7 +6261,7 @@
        "type": "null"
       }
      ],
-     "description": "The checked installer on this machine, once ready",
+     "description": "The checked installer or app archive on this machine, once ready",
      "title": "Path"
     }
    },
@@ -6328,7 +6328,7 @@
        "type": "null"
       }
      ],
-     "description": "The newer version's installer being downloaded, or null"
+     "description": "The newer version's installer or app archive being downloaded, or null"
     },
     "notes": {
      "anyOf": [

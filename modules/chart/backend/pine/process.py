@@ -35,6 +35,7 @@ from talyx_sdk.jobs import Job, spawn
 LOG = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[4]
 LINE_LIMIT = 256 * 1024 * 1024
+SHUTDOWN_SECONDS = 2.0     # SIGTERM first, then SIGKILL: see Job.stop (multiprocessing resource tracker cleanup)
 
 
 class WorkerGone(RuntimeError):
@@ -145,13 +146,13 @@ class PineProcess:
         finally:
             self.replies.pop(request, None)
 
-    def kill(self) -> None:
+    async def kill(self) -> None:
         """Ends the process and what its scripts started; ``on_exit`` follows (a stuck user script)."""
-        self.job.terminate()
+        await self.job.stop(SHUTDOWN_SECONDS)
 
     async def close(self) -> None:
         self.closing = True
-        self.job.terminate()
+        await self.job.stop(SHUTDOWN_SECONDS)
         await self.process.wait()
         await self.job.ended()
         self.job.close()

@@ -3,18 +3,21 @@
 - Checking: the latest public release on GitHub against this installation's version. The desktop app asks when it starts
   and once a day while the General setting ``checkForUpdates`` is on; anyone can ask now (``platform.updates.check``).
   The request names no user and sends nothing but itself.
-- Getting it (``platform.updates.download``): each release has two Windows installers (installer/build.py). The update
-  package holds TALYX's own program alone and installs only over the dependencies it was built for (Python, the
-  third-party libraries, the frontend's libraries, and bundled native runtimes), named by their fingerprint; the full
-  installer holds everything. TALYX takes the update package when its fingerprint is the one this installation has
-  (``dependencies.json`` beside the program), otherwise the full installer, and says how much that is. It is
-  downloaded into the platform's data (``platform/updates``), with progress, going on from where it stopped when the
-  connection broke (also after a restart), and checked against the SHA-256 GitHub publishes for it (the asset's
-  ``digest``); one that does not match is deleted, never installed. The desktop then quits, runs it (Inno Setup's own
-  progress window) and opens TALYX again (``host/desktop/install.py``); the installer upgrades in place and keeps the
-  user's data. An update package that finds other dependencies here installs nothing (``REFUSED``): TALYX opens again
-  as it was and downloads the full installer instead. A release without such an installer is downloaded from its
-  page, as before.
+- Getting it (``platform.updates.download``): each release carries what this platform installs with
+  (installer/build.py and installer/macos.py). On Windows there are two installers: the update package holds TALYX's
+  own program alone and installs only over the dependencies it was built for (Python, the third-party libraries, the
+  frontend's libraries, and bundled native runtimes), named by their fingerprint; the full installer holds
+  everything. TALYX takes the update package when its fingerprint is the one this installation has
+  (``dependencies.json`` beside the program), otherwise the full installer, and says how much that is. On macOS the
+  update is the whole signed .app bundle in one archive, so a replacement stays signed; the DMG is for new
+  installations only. What is chosen is downloaded into the platform's data (``platform/updates``), with progress,
+  going on from where it stopped when the connection broke (also after a restart), and checked against the SHA-256
+  GitHub publishes for it (the asset's ``digest``); one that does not match is deleted, never installed. The desktop
+  then quits, installs it (Inno Setup's progress window on Windows; a helper that verifies and swaps the bundle on
+  macOS) and opens TALYX again (``host/desktop/install.py``); the update keeps the user's data. A Windows update
+  package that finds other dependencies here installs nothing (``REFUSED``): TALYX opens again as it was and
+  downloads the full installer instead. A release without an installable file is downloaded from its page, as
+  before.
 - Release notes: the first start of a new version (updated here or installed by hand) shows that version's notes once
   (``notes``, until ``platform.updates.notes_seen``). They come from the download when TALYX updated itself, otherwise
   from that version's release on GitHub. A new installation has nothing to tell and shows none.
@@ -28,6 +31,7 @@ import json
 import logging
 import os
 import re
+import sys
 import time
 import tomllib
 import webbrowser
@@ -43,11 +47,15 @@ from talyx_sdk.network import system_route
 log = logging.getLogger("talyx.updates")
 # TALYX_UPDATE_FEED: another place that answers as GitHub's releases API does (a trial with a local fake version).
 FEED = os.environ.get("TALYX_UPDATE_FEED") or "https://api.github.com/repos/TalyxTerminal/TalyxTerminal/releases"
-INSTALLER = "TALYX-Setup-x64.exe"
-# The program alone, for an installation whose dependencies' fingerprint begins with these digits (installer/build.py).
+DARWIN = sys.platform == "darwin"
+# What this platform installs with: the Windows installer or, on macOS, the whole signed app bundle as one archive.
+INSTALLER = "TALYX-Setup-macOS-arm64.dmg" if DARWIN else "TALYX-Setup-x64.exe"
+APP_UPDATE = "TALYX-Update-macOS-arm64.zip"
+# The program alone, for a Windows installation whose dependencies' fingerprint begins with these digits
+# (installer/build.py).
 UPDATE_PACKAGE = re.compile(r"^TALYX-Update-x64-([0-9a-f]{16})\.exe$")
 # A download that stopped: named by its version and its file's SHA-256, so it goes on only with the same file.
-PART = re.compile(r"^TALYX-(?:Setup|Update)-(.+)\.exe\.[0-9a-f]{16}\.part$")
+PART = re.compile(r"^TALYX-(?:Setup|Update)-(.+?)\.(?:exe|zip)\.[0-9a-f]{16}\.part$")
 # The exit code of an update package that found other dependencies than its own here (installer/setup.iss: Inno
 # Setup's code when PrepareToInstall stops it); it changed nothing.
 REFUSED = 7
@@ -86,10 +94,18 @@ def update_folder(data_dir: Path) -> Path:
 
 
 def package_of(found: dict, dependencies: str | None) -> dict | None:
-    """What updating downloads, with the SHA-256 GitHub publishes for it: the release's update package when it was built
-    for `dependencies` (the fingerprint installed here), otherwise its full installer; None when it has neither."""
+    """What updating downloads, with the SHA-256 GitHub publishes for it.
+
+    On macOS that is the release's app archive. On Windows it is the update package when it was built for
+    `dependencies` (the fingerprint installed here), otherwise the full installer; None when there is neither."""
     published = {str(asset.get("name")): asset for asset in found.get("assets") or []
                  if str(asset.get("digest") or "").startswith("sha256:")}
+    if DARWIN:
+        if APP_UPDATE not in published:
+            return None
+        asset = published[APP_UPDATE]
+        return {"url": asset["browser_download_url"], "size": asset.get("size"), "kind": "Update",
+                "sha256": str(asset["digest"]).removeprefix("sha256:").lower()}
     update = next((name for name in published if (match := UPDATE_PACKAGE.match(name))
                    and dependencies is not None and dependencies.startswith(match[1])), None)
     name = update or (INSTALLER if INSTALLER in published else None)
@@ -341,7 +357,7 @@ class Updates:
 
     async def _fetch(self, latest: dict, asset: dict) -> None:
         version = latest["version"]
-        target = self.folder / f"TALYX-{asset['kind']}-{version}.exe"
+        target = self.folder / f"TALYX-{asset['kind']}-{version}{'.zip' if DARWIN else '.exe'}"
         part = self.folder / f"{target.name}.{asset['sha256'][:16]}.part"
         for item in self.folder.glob("*.part"):   # one stopped download at most: another file's is of no use now
             if item != part:

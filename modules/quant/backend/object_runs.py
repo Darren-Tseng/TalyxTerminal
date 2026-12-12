@@ -48,8 +48,6 @@ TERMINAL = {"completed", "failed", "cancelled", "interrupted"}
 STOP_SECONDS, CLOSE_SECONDS = 120, 10
 RESEARCH_KINDS = ("factor", "model", "allocation")
 RUNNABLE = ("strategy", *RESEARCH_KINDS)
-STRATEGY_LOCK = MODULE / "runtime" / "strategy.lock"
-RESEARCH_LOCK = MODULE / "runtime" / "research.lock"
 
 
 @contextlib.contextmanager

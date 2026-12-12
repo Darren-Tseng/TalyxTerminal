@@ -1,8 +1,9 @@
-"""Local alert audio engine: built-in & custom PCM WAV library + Windows winmm waveOut playback.
+"""Local alert audio engine: built-in & custom PCM WAV library + platform playback.
 
 Plays alert sounds directly from Chart's Python backend so alerts work even when TALYX is
-minimized to the tray or no Chart panel is open. Uses only the Python standard library
-(``wave``, ``array``, ``ctypes`` against Windows ``winmm.dll``), with zero extra dependencies.
+minimized to the tray or no Chart panel is open. Uses only the Python standard library: Windows
+plays the rendered frames through ``winmm``'s ``waveOut*`` (ctypes), macOS hands them to the
+system's ``afplay`` (subprocess), and other platforms stay silent with zero extra dependencies.
 """
 from __future__ import annotations
 
@@ -13,7 +14,10 @@ import json
 import logging
 import math
 import queue
+import shutil
+import subprocess
 import sys
+import tempfile
 import threading
 import uuid
 import wave
@@ -470,7 +474,63 @@ def winmm_play(pcm: PcmWave, frames: bytes, stop_event: threading.Event) -> None
         kernel32.CloseHandle(done_event)
 
 
+# ── macOS afplay driver ─────────────────────────────────────────────────────
+
+
+def afplay_executable() -> str | None:
+    """The system's built-in CLI player (usually ``/usr/bin/afplay``); None on platforms without one."""
+    return shutil.which("afplay")
+
+
+def afplay_play(pcm: PcmWave, frames: bytes, stop_event: threading.Event) -> None:
+    """Play 16-bit PCM frames through macOS ``afplay``, aborting within ~15 ms when ``stop_event`` is set."""
+    if not frames or stop_event.is_set():
+        return
+    executable = afplay_executable()
+    if executable is None:
+        return
+    # afplay plays files, so hand it the already rendered and volume-scaled frames in a throwaway WAV.
+    with tempfile.NamedTemporaryFile(prefix="talyx-alert-", suffix=".wav", delete=False) as handle:
+        handle.write(encode_wav_bytes(PcmWave(sample_rate=pcm.sample_rate, channels=pcm.channels, frames=frames)))
+        path = Path(handle.name)
+    process: subprocess.Popen | None = None
+    try:
+        process = subprocess.Popen(
+            [executable, str(path)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        while process.poll() is None:
+            if stop_event.is_set():
+                break
+            stop_event.wait(0.015)
+    finally:
+        if process is not None and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=0.5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=0.5)
+        path.unlink(missing_ok=True)
+
+
 Driver = Callable[[PcmWave, bytes, threading.Event], None]
+
+
+def silent_play(pcm: PcmWave, frames: bytes, stop_event: threading.Event) -> None:
+    """No audio backend on this platform: alerts still toast, they are just silent."""
+    return None
+
+
+def default_driver() -> Driver:
+    """The platform's playback driver: waveOut on Windows, afplay on macOS, silent elsewhere."""
+    if sys.platform == "win32":
+        return winmm_play
+    if sys.platform == "darwin":
+        return afplay_play
+    return silent_play
 
 
 @dataclass
@@ -484,9 +544,9 @@ class _PlayRequest:
 class SoundPlayer:
     """Dedicated background audio worker with immediate preemption, stop(), and fast close()."""
 
-    def __init__(self, library: SoundLibrary, *, driver: Driver = winmm_play):
+    def __init__(self, library: SoundLibrary, *, driver: Driver | None = None):
         self.library = library
-        self._driver = driver
+        self._driver = driver or default_driver()
         self._lock = threading.Lock()
         self._generation = 0
         self._stop_event = threading.Event()

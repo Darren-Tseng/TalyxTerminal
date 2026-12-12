@@ -14,8 +14,9 @@ This entry is only for producing the next patched version.
   adopt    move locks to an already published version
 
 The source tree and Cargo target live at fixed paths under
-output/native-build/nautilus. Re-preparing rewrites only files whose bytes
-change, so Cargo recompiles only the crates a patch actually touches.
+output/native-build/nautilus (Windows) or output/native-build/nautilus-macos
+(macOS). Re-preparing rewrites only files whose bytes change, so Cargo
+recompiles only the crates a patch actually touches.
 """
 from __future__ import annotations
 
@@ -41,13 +42,46 @@ from urllib.parse import quote
 HERE = Path(__file__).resolve().parent
 RUNTIME = HERE.parent
 REPO = RUNTIME.parents[2]
-WORK = REPO / "output/native-build/nautilus"
+
+# The build host's own toolchain: Windows keeps the MSVC/SDK toolchain and the
+# fixed tools.json; macOS builds with the Xcode SDK's clang, the fixed
+# tools-macos.json (Rust/CMake/maturin arm64) and the upstream arm64 wheel tag.
+PLATFORMS = {
+    "windows": {
+        "tag": "win_amd64",
+        "native": ".pyd",
+        "work": "output/native-build/nautilus",
+        "tools": "tools.json",
+        "target": None,
+    },
+    "macos": {
+        "tag": "macosx_11_0_arm64",
+        "native": ".so",
+        "work": "output/native-build/nautilus-macos",
+        "tools": "tools-macos.json",
+        # The upstream arm64 wheel's tag, so the runtime installs on macOS 11 and
+        # later instead of only on the build machine's release.
+        "target": "11.0",
+    },
+}
+
+
+def host_platform():
+    """The platform this checkout is building on, named as in PLATFORMS."""
+    return "macos" if sys.platform == "darwin" else "windows"
+
+
+PLATFORM = host_platform()
+BUILD = PLATFORMS[PLATFORM]
+TAG = BUILD["tag"]
+NATIVE_SUFFIX = BUILD["native"]
+WORK = REPO / BUILD["work"]
 SOURCE = WORK / "source"
 TARGET = WORK / "target"
 STAGE = WORK / "stage"
 CACHE = WORK / "cache"
 WHEELS = WORK / "wheels"
-TOOL_LOCK = HERE / "tools.json"
+TOOL_LOCK = HERE / BUILD["tools"]
 SOURCES = HERE / "sources.json"
 LOCKS = ("strategy", "lp")
 OFFICIAL = "official:"
@@ -77,10 +111,10 @@ def digest(path, algorithm="sha256"):
 
 
 def tree_digest(root):
-    """One digest for every file path and byte in a source tree."""
+    """One digest for every file path and byte in a source tree, in the Windows Path order the records were made in."""
     total = hashlib.sha256()
     count = 0
-    for path in sorted(root.rglob("*")):
+    for path in sorted(root.rglob("*"), key=lambda item: tuple(part.casefold() for part in item.relative_to(root).parts)):
         if path.is_file():
             total.update(path.relative_to(root).as_posix().encode() + b"\0" + digest(path).encode() + b"\n")
             count += 1
@@ -120,6 +154,50 @@ def microsoft_asset(asset):
     return asset["id"].lower().startswith("microsoft.")
 
 
+def extract_archive(archive, destination, strip, rename=None):
+    """Extract one tool archive below destination, dropping the first `strip` path parts.
+
+    macOS protects anything inside a directory ending in ".app" (App Management), which would deny the execute
+    bit to a freshly extracted CMake; `rename` maps such a component to a plain directory name.
+    """
+    root = destination.resolve()
+    destination.mkdir(parents=True, exist_ok=True)
+    if archive.name.endswith((".tar.gz", ".tar.xz", ".tgz")):
+        with tarfile.open(archive) as package:
+            for entry in package:
+                parts = list(Path(entry.name).parts)
+                if not entry.isfile() or len(parts) <= strip:
+                    continue
+                if rename and parts[strip] in rename:
+                    parts[strip] = rename[parts[strip]]
+                target = (destination / Path(*parts[strip:])).resolve()
+                if not target.is_relative_to(root):
+                    raise RuntimeError("Tool archive path escaped the fixed tools")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with package.extractfile(entry) as source, target.open("wb") as output:
+                    shutil.copyfileobj(source, output)
+        return
+    with zipfile.ZipFile(archive) as package:
+        for entry in package.infolist():
+            if entry.is_dir():
+                continue
+            target = (destination / entry.filename).resolve()
+            if not target.is_relative_to(root):
+                raise RuntimeError("Tool archive path escaped the fixed tools")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with package.open(entry) as source, target.open("wb") as output:
+                shutil.copyfileobj(source, output)
+
+
+def executable(root, name, pattern=None):
+    """The one executable called `name` (or matching `pattern`) below an unpacked tool directory."""
+    found = [path for path in root.rglob(pattern or name) if path.is_file()]
+    if len(found) != 1:
+        raise RuntimeError(f"Expected one {name} under {root}, found {len(found)}")
+    found[0].chmod(found[0].stat().st_mode | 0o111)
+    return found[0]
+
+
 def prepare_tools():
     """Unpack the pinned Rust, CMake, NASM and maturin; MSVC/SDK come from tools/native-build."""
     assets = json.loads(TOOL_LOCK.read_text(encoding="utf-8"))["archives"]
@@ -130,62 +208,93 @@ def prepare_tools():
             continue
         archive = download(asset)
         mark = tools / (asset["id"] + ".json")
-        if mark.is_file() and json.loads(mark.read_text(encoding="utf-8"))["digest"] == asset["digest"]:
+        extracted = tools / ("rust" if asset["id"] in {"rustc", "cargo", "rust-std"} else asset["id"])
+        ready = mark.is_file() and extracted.is_dir() and json.loads(mark.read_text(encoding="utf-8"))["digest"] == asset["digest"]
+        if ready and asset["id"] == "cmake":
+            # An older Windows extraction kept the archive's top directory; re-extract when the binary is elsewhere.
+            binary = "bin/cmake.exe" if host_platform() == "windows" else "CMake-bundle/Contents/bin/cmake"
+            ready = (extracted / binary).is_file()
+        if ready:
             continue
         if asset["id"] in {"rustc", "cargo", "rust-std"}:
-            with tarfile.open(archive) as package:
-                for entry in package:
-                    parts = Path(entry.name).parts
-                    if not entry.isfile() or len(parts) < 3 or not (parts[1] in {"rustc", "cargo"} or parts[1].startswith("rust-std-")):
-                        continue
-                    target = (tools / "rust" / Path(*parts[2:])).resolve()
-                    if not target.is_relative_to((tools / "rust").resolve()):
-                        raise RuntimeError("Rust archive path escaped the fixed tools")
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    with package.extractfile(entry) as source, target.open("wb") as output:
-                        shutil.copyfileobj(source, output)
+            extract_archive(archive, tools / "rust", 2)
+        elif asset["id"] == "cmake":
+            extract_archive(archive, tools / "cmake", 1, rename={"CMake.app": "CMake-bundle"})
         else:
-            destination = tools / asset["id"]
-            with zipfile.ZipFile(archive) as package:
-                for entry in package.infolist():
-                    if entry.is_dir():
-                        continue
-                    target = (destination / entry.filename).resolve()
-                    if not target.is_relative_to(destination.resolve()):
-                        raise RuntimeError("Tool archive path escaped the fixed tools")
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    with package.open(entry) as source, target.open("wb") as output:
-                        shutil.copyfileobj(source, output)
+            extract_archive(archive, tools / asset["id"], 0)
         write_json(mark, asset)
-    spec = importlib.util.spec_from_file_location("talyx_microsoft_tools", REPO / "tools/native-build/prepare.py")
-    microsoft = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(microsoft)
-    ms_tools = microsoft.prepare()
-    # The shared Microsoft archives must also match this build's own tool lock.
-    for asset in assets:
-        if microsoft_asset(asset):
-            path = ms_tools.parent / asset["filename"]
-            if not path.is_file():
-                path = download(asset)
-            if digest(path, asset.get("algorithm", "sha256")) != asset["digest"]:
-                raise RuntimeError(f"Microsoft tool differs from the fixed build lock: {asset['id']}")
-    return tools, ms_tools, {asset["id"]: asset["version"] for asset in assets}
+    # A Windows checkout does not need execute bits; a macOS one does, for rustc/cargo and rust-lld alike.
+    for path in (tools / "rust").rglob("*"):
+        if path.is_file() and path.parent.name == "bin":
+            path.chmod(path.stat().st_mode | 0o111)
+    versions = {asset["id"]: asset["version"] for asset in assets}
+    if host_platform() == "windows":
+        spec = importlib.util.spec_from_file_location("talyx_microsoft_tools", REPO / "tools/native-build/prepare.py")
+        microsoft = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(microsoft)
+        ms_tools = microsoft.prepare()
+        # The shared Microsoft archives must also match this build's own tool lock.
+        for asset in assets:
+            if microsoft_asset(asset):
+                path = ms_tools.parent / asset["filename"]
+                if not path.is_file():
+                    path = download(asset)
+                if digest(path, asset.get("algorithm", "sha256")) != asset["digest"]:
+                    raise RuntimeError(f"Microsoft tool differs from the fixed build lock: {asset['id']}")
+        return tools, ms_tools, versions
+    return tools, None, versions
 
 
 def environment(python, jobs):
     tools, microsoft, versions = prepare_tools()
+    # The stub generator is a native executable that must load this interpreter's
+    # library, which is outside .venv on a uv-managed install.
+    python_base = Path(subprocess.check_output([str(python), "-c", "import sys; print(sys.base_prefix)"], text=True).strip())
+    env = os.environ.copy()
+    if host_platform() == "macos":
+        cmake = executable(tools / "cmake", "cmake", "CMake-bundle/Contents/bin/cmake")
+        maturin = executable(tools / "maturin", "maturin")
+        cargo = tools / "rust/bin/cargo"
+        sdk_version = subprocess.check_output(["xcrun", "--show-sdk-version"], text=True).strip()
+        env.update({
+            "PATH": os.pathsep.join(map(str, [tools / "rust/bin", cmake.parent, Path(python).parent, python_base, env["PATH"]])),
+            # The upstream arm64 wheel's tag and the compiler's own minimum.
+            "MACOSX_DEPLOYMENT_TARGET": BUILD["target"],
+            # aws-lc-sys builds its C library through CMake, which needs the same floor and arch.
+            "CMAKE_OSX_DEPLOYMENT_TARGET": BUILD["target"], "CMAKE_OSX_ARCHITECTURES": "arm64",
+            "CC": "clang", "CXX": "clang++",
+            "CARGO_HOME": str(CACHE / "cargo-home"), "CARGO_TARGET_DIR": str(TARGET),
+            "CARGO_BUILD_JOBS": str(jobs), "NUM_JOBS": str(jobs), "CMAKE_BUILD_PARALLEL_LEVEL": str(jobs),
+            "PYO3_PYTHON": str(python), "PYTHON_SYS_EXECUTABLE": str(python),
+            "PYO3_BUILD_EXTENSION_MODULE": "1",
+            "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1",
+            "CARGO_PROFILE_RELEASE_LTO": "false", "CARGO_PROFILE_RELEASE_CODEGEN_UNITS": str(PROFILE["codegen_units"]),
+            # Keep Git (patching and any build script) from discovering the TALYX repository.
+            "GIT_CEILING_DIRECTORIES": str(WORK),
+        })
+        remaps = []
+        for folder, alias in ((WORK, "/build"), (CACHE, "/cache"), (REPO, "/src"), (Path.home(), "/home")):
+            raw = str(folder.resolve())
+            for form in dict.fromkeys((raw, raw.replace("\\", "/"))):
+                remaps.append(f"--remap-path-prefix={form}={alias}")
+        existing_rustflags = env.get("RUSTFLAGS", "").strip()
+        env["RUSTFLAGS"] = " ".join([*([existing_rustflags] if existing_rustflags else []), *remaps])
+        # Also remap C/C++ __FILE__ macros built by cc-rs (mimalloc/ring/zstd/aws-lc).
+        c_trims = " ".join(f"-fdebug-prefix-map={p.resolve()}= -ffile-prefix-map={p.resolve()}=" for p in (WORK, CACHE, REPO))
+        env["CFLAGS"] = (env.get("CFLAGS", "") + " " + c_trims).strip()
+        env["CXXFLAGS"] = (env.get("CXXFLAGS", "") + " " + c_trims).strip()
+        receipt = {"tool_lock_sha256": digest(TOOL_LOCK), "rustc": versions["rustc"] + " (build/tools-macos.json)",
+                   "compiler": f"clang (Xcode SDK {sdk_version}, -mmacosx-version-min={BUILD['target']}, arm64)",
+                   "maturin": versions["maturin"] + " (build/tools-macos.json)", "jobs": jobs, "profile": PROFILE}
+        return env, cargo, maturin, receipt
     msvc = next((microsoft / "msvc/VC/Tools/MSVC").iterdir())
     sdk = microsoft / "microsoft.windows.sdk.cpp/c"
     sdk_lib = microsoft / "microsoft.windows.sdk.cpp.x64/c"
     compiler = msvc / "bin/Hostx64/x64"
-    cmake = next((tools / "cmake").glob("*/bin/cmake.exe"))
+    cmake = tools / "cmake/bin/cmake.exe"
     nasm = next((tools / "nasm").rglob("nasm.exe"))
     cargo = tools / "rust/bin/cargo.exe"
     maturin = next((tools / "maturin").rglob("maturin.exe"))
-    # The stub generator is a native executable and must find this interpreter's
-    # python313.dll, which is outside .venv on a uv-managed Windows install.
-    python_base = Path(subprocess.check_output([str(python), "-c", "import sys; print(sys.base_prefix)"], text=True).strip())
-    env = os.environ.copy()
     env.update({
         "PATH": os.pathsep.join(map(str, [compiler, tools / "rust/bin", cmake.parent, nasm.parent, sdk / "bin/10.0.26100.0/x64", Path(python).parent, python_base, env["PATH"]])),
         "INCLUDE": os.pathsep.join(map(str, [msvc / "include", *[sdk / "Include/10.0.26100.0" / name for name in ("ucrt", "shared", "um", "winrt")]])),
@@ -272,14 +381,14 @@ def run(command, source, env, log):
 
 
 def pack_stubs(wheel, source):
-    """Add this DLL's generated typing files, preserving every compiled byte."""
+    """Add this module's generated typing files, preserving every compiled byte."""
     with zipfile.ZipFile(wheel) as archive:
         if archive.testzip() is not None:
             raise RuntimeError("The compiled wheel is damaged")
         entries = {name: archive.read(name) for name in archive.namelist()
                    if not name.startswith("nautilus_trader/adapters/dydx/")}
     record_name = next(name for name in entries if name.endswith(".dist-info/RECORD"))
-    native = {name: hashlib.sha256(payload).hexdigest() for name, payload in entries.items() if name.endswith(".pyd")}
+    native = {name: hashlib.sha256(payload).hexdigest() for name, payload in entries.items() if name.endswith(NATIVE_SUFFIX)}
     stubs = [path for path in (source / "nautilus_trader").rglob("*.pyi")
              if not path.relative_to(source).as_posix().startswith("nautilus_trader/adapters/dydx/")]
     if not stubs or not any("class CurrencyPair" in path.read_text(encoding="utf-8") for path in stubs):
@@ -288,9 +397,7 @@ def pack_stubs(wheel, source):
         entries[path.relative_to(source).as_posix()] = path.read_bytes()
     # Scrub local build/repository/profile paths from generated CycloneDX SBOM metadata.
     scrub_pairs = []
-    for folder, alias in ((WORK, "/build"), (CACHE, "/cache"), (REPO, "/src"), (Path(os.environ.get("USERPROFILE", "")), "/home")):
-        if not str(folder):
-            continue
+    for folder, alias in ((WORK, "/build"), (CACHE, "/cache"), (REPO, "/src"), (Path(os.environ.get("USERPROFILE") or Path.home()), "/home")):
         raw = str(folder.resolve())
         for form in dict.fromkeys((raw.replace("\\", "/"), raw, raw.replace("\\", "\\\\"))):
             scrub_pairs.append((form, alias))
@@ -521,14 +628,17 @@ def build(args):
     run(command, SOURCE, env, WORK / "compile.log")
     if tree_digest(SOURCE) != tree:
         raise RuntimeError("The source tree changed during compilation; prepare and build again")
-    wheel = WHEELS / f"nautilus_trader-{version}-cp313-cp313-win_amd64.whl"
-    # Generate typing from this exact DLL's Rust inventory, outside the source
+    wheel = WHEELS / f"nautilus_trader-{version}-cp313-cp313-{TAG}.whl"
+    if not wheel.is_file():
+        built_names = sorted(path.name for path in WHEELS.glob("*.whl"))
+        raise RuntimeError(f"Maturin built {built_names}, not the fixed {wheel.name}")
+    # Generate typing from this exact module's Rust inventory, outside the source
     # tree, so no second cargo build can alter PyO3 fingerprints.
     uv = shutil.which("uv")
     if not uv:
         raise RuntimeError("uv is required to generate the native typing files")
     stub_env = WORK / "stub-env"
-    stub_python = stub_env / "Scripts/python.exe"
+    stub_python = stub_env / ("Scripts/python.exe" if host_platform() == "windows" else "bin/python")
     run([uv, "venv", "--allow-existing", stub_env, "--python", python], WORK, env, WORK / "stub-env.log")
     run([uv, "pip", "install", "--offline", "--no-deps", "--reinstall", "--python", stub_python, wheel], WORK, env, WORK / "stub-install.log")
     stub_source = WORK / "stub-source"
@@ -546,8 +656,9 @@ def build(args):
         WORK, {**env, "CARGO_MANIFEST_DIR": str(stub_source / "crates/pyo3")}, WORK / "stubs.log")
     receipt["typing"] = pack_stubs(wheel, stub_source)
     with zipfile.ZipFile(wheel) as package:
-        native = next(name for name in package.namelist() if name.endswith(".pyd"))
+        native = next(name for name in package.namelist() if name.endswith(NATIVE_SUFFIX))
         receipt["native_sha256"] = hashlib.sha256(package.read(native)).hexdigest()
+        receipt["nativeBinary"] = {native: receipt["native_sha256"]}
     shown = {str(maturin): "maturin", str(python): "<CPython 3.13>", str(WHEELS): "<wheels>"}
     receipt.update(status="built", command=[shown.get(str(part), str(part)) for part in command],
                    wheel={"filename": wheel.name, "sha256": digest(wheel), "byteSize": wheel.stat().st_size},
@@ -556,14 +667,24 @@ def build(args):
     print(json.dumps({key: receipt[key] for key in ("status", "version", "wheel", "native_sha256", "elapsed_seconds")}, indent=2), flush=True)
 
 
+def build_record_path(version):
+    return RUNTIME / "patches" / f"nautilus-trader-{version}-build.json"
+
+
+def native_binary(platform):
+    """The compiled extension's name inside the wheel of this platform."""
+    return f"nautilus_trader/_libnautilus.cp313-{'win_amd64' if platform == 'windows' else 'darwin'}{'.pyd' if platform == 'windows' else '.so'}"
+
+
 def publish(args):
-    """Publish a finished patch: new version number, wheel, source, records and lock."""
+    """Publish this host's wheel and build record; the first publisher of a version also writes its source archive."""
     built = json.loads((WORK / "build.json").read_text(encoding="utf-8"))
     if built.get("status") != "built":
         raise RuntimeError("No completed build; run prepare and build first")
     version = built["version"]
     catalogue = sources()
-    if version in catalogue["archives"] or version == built["base"]:
+    published_entry = catalogue["archives"].get(version)
+    if published_entry is None and version == built["base"]:
         raise ValueError(f"{version} is already published; prepare the next patch with a new --version")
     wheel = WHEELS / built["wheel"]["filename"]
     if digest(wheel) != built["wheel"]["sha256"]:
@@ -576,60 +697,142 @@ def publish(args):
     shutil.rmtree(check)
     if reproduced != built["tree"]:
         raise ValueError("The compiled tree is not base + recorded patches; regenerate the patch file, prepare and build again")
+    record_path = build_record_path(version)
+    if record_path.is_file():
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        if "platforms" not in record:
+            # Adopt the flat single-platform record of the Windows-only era.
+            flat = {key: record.pop(key) for key in ("base", "patches", "tools", "features", "command", "typing", "native_sha256", "wheel", "sha256") if key in record}
+            record["platforms"] = {"win_amd64": flat} if flat else {}
+    else:
+        record = {"version": version, "platforms": {}}
+    platforms = record["platforms"]
+    if TAG in platforms:
+        raise ValueError(f"{version} already has a {TAG} build; prepare and build again before publishing another")
     published = RUNTIME / "wheels" / wheel.name
     if published.exists():
         raise ValueError(f"{published.name} already exists in the runtime")
     shutil.copyfile(wheel, published)
-    archive = RUNTIME / "upstream" / f"nautilus-trader-{version}-source.tar.gz"
-    with tarfile.open(archive, "w:gz") as package:
-        package.add(SOURCE, arcname=f"nautilus_trader-{version}")
-    patches = []
-    for patch in built["patches"]:
-        destination = RUNTIME / "patches" / f"nautilus-trader-{version}-{Path(patch['file']).name}"
-        destination.write_bytes(patch_bytes(REPO / patch["file"]))
-        patches.append({"file": destination.relative_to(RUNTIME).as_posix(), "sha256": patch["sha256"]})
-    record = {"version": version, "base": base_record(built["base"]), "patches": patches,
-              "source": archive.relative_to(RUNTIME).as_posix(), "source_sha256": digest(archive),
-              "tools": built["tools"], "features": built["features"], "command": built["command"],
-              "typing": built["typing"], "native_sha256": built["native_sha256"],
-              "wheel": wheel.name, "sha256": built["wheel"]["sha256"]}
-    write_json(RUNTIME / "patches" / f"nautilus-trader-{version}-build.json", record)
-    catalogue["archives"][version] = {"filename": archive.name, "sha256": record["source_sha256"],
-                                      "byteSize": archive.stat().st_size, "base": built["base"],
-                                      "patches": [patch["file"] for patch in patches], "locks": args.lock}
-    write_json(SOURCES, catalogue)
+    if published_entry is None:
+        # The first publisher of a version owns the source archive and the version's patch chain; every platform
+        # starts from those, so a second platform only adds its own wheel and the chain it reproduced from.
+        archive = RUNTIME / "upstream" / f"nautilus-trader-{version}-source.tar.gz"
+        with tarfile.open(archive, "w:gz") as package:
+            package.add(SOURCE, arcname=f"nautilus_trader-{version}")
+        patches = []
+        for patch in built["patches"]:
+            destination = RUNTIME / "patches" / f"nautilus-trader-{version}-{Path(patch['file']).name}"
+            destination.write_bytes(patch_bytes(REPO / patch["file"]))
+            patches.append({"file": destination.relative_to(RUNTIME).as_posix(), "sha256": patch["sha256"]})
+        record["source"] = archive.relative_to(RUNTIME).as_posix()
+        record["source_sha256"] = digest(archive)
+        catalogue["archives"][version] = {"filename": archive.name, "sha256": record["source_sha256"],
+                                          "byteSize": archive.stat().st_size, "base": built["base"],
+                                          "patches": [patch["file"] for patch in patches], "locks": args.lock}
+        write_json(SOURCES, catalogue)
+    else:
+        # Already published by another platform: keep its source record and add this platform's exact chain.
+        record.setdefault("source", "upstream/" + published_entry["filename"])
+        record.setdefault("source_sha256", published_entry["sha256"])
+        patches = []
+        for patch in built["patches"]:
+            source = REPO / patch["file"]
+            if source.parent == RUNTIME / "patches" and source.is_file():
+                destination, relative = source, source.relative_to(RUNTIME).as_posix()
+            else:
+                destination = RUNTIME / "patches" / f"nautilus-trader-{version}-{Path(patch['file']).name}"
+                relative = destination.relative_to(RUNTIME).as_posix()
+                if not destination.is_file():
+                    destination.write_bytes(patch_bytes(source))
+            if hashlib.sha256(patch_bytes(destination)).hexdigest() != patch["sha256"]:
+                raise ValueError(f"Recorded patch differs from the committed one: {destination.name}")
+            patches.append({"file": relative, "sha256": patch["sha256"]})
+    platforms[TAG] = {"base": base_record(built["base"]), "patches": patches, "tree": built["tree"],
+                      "tools": built["tools"], "features": built["features"], "command": built["command"],
+                      "typing": built["typing"],
+                      "nativeBinary": built.get("nativeBinary") or {native_binary(host_platform()): built["native_sha256"]},
+                      "native_sha256": built["native_sha256"], "wheel": wheel.name, "sha256": built["wheel"]["sha256"]}
+    record["version"] = version
+    write_json(record_path, record)
     adopt_locks(version, args.lock)
-    print(json.dumps({"published": version, "wheel": published.name, "locks": args.lock}, indent=2))
+    print(json.dumps({"published": version, "platform": TAG, "wheel": published.name, "locks": args.lock}, indent=2))
+
+
+def platform_lock(name):
+    """The lock files of this platform: the unsuffixed ones stay Windows', as for the research lock."""
+    suffix = "-macos" if host_platform() == "macos" else ""
+    return RUNTIME / f"{name}{suffix}.in", RUNTIME / f"{name}{suffix}.lock"
+
+
+def platform_identity(identity):
+    """The identity with per-platform wheels, adopting the flat single-platform record of the Windows-only era."""
+    if "platforms" in identity:
+        return identity
+    windows = {}
+    for key in ("wheel", "nativeBinary", "validation", "validationPending", "acceptanceState"):
+        if key in identity:
+            windows[key] = identity.pop(key)
+    if "native_binary" in identity:
+        windows["native_binary"] = identity.pop("native_binary")
+    identity["platforms"] = {"win_amd64": windows} if windows else {}
+    return identity
 
 
 def adopt_locks(version, names):
-    """Point the named locks and identities at a published version."""
-    record = json.loads((RUNTIME / "patches" / f"nautilus-trader-{version}-build.json").read_text(encoding="utf-8"))
-    published = RUNTIME / "wheels" / record["wheel"]
-    archive = RUNTIME / "upstream" / Path(record["source"]).name
-    with tarfile.open(archive, "r:gz") as package:
-        source_files = sum(member.isfile() for member in package.getmembers())
-    native = {"nautilus_trader/_libnautilus.cp313-win_amd64.pyd": record["native_sha256"]}
+    """Point this platform's locks and identity at a published build."""
+    record = json.loads(build_record_path(version).read_text(encoding="utf-8"))
+    platform = host_platform()
+    built = record.get("platforms", {}).get(TAG)
+    if built is None:
+        raise ValueError(f"{version} has no {TAG} build yet")
+    published = RUNTIME / "wheels" / built["wheel"]
+    if digest(published) != built["sha256"]:
+        raise ValueError(f"{published.name} differs from its build record")
+    source = record.get("source")
+    archive = RUNTIME / source if source else None
     for name in names:
-        requirements = RUNTIME / f"{name}.in"
+        requirements, lock = platform_lock(name)
+        if not requirements.is_file():
+            # A platform's first rebuild starts from the committed Windows requirement file.
+            requirements.write_text((RUNTIME / f"{name}.in").read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
         lines = requirements.read_text(encoding="utf-8").splitlines()
         if not lines or not lines[0].startswith("nautilus-trader @ "):
             raise ValueError(f"{requirements.name} must start with the nautilus-trader wheel line")
         lines[0] = "nautilus-trader @ file:./" + quote(published.relative_to(REPO).as_posix(), safe="/")
         requirements.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
-        lock = RUNTIME / f"{name}.lock"
-        subprocess.run([shutil.which("uv"), "pip", "compile", requirements.relative_to(REPO).as_posix(), "--python-version", "3.13.13",
-                        "--generate-hashes", "--output-file", lock.relative_to(REPO).as_posix()], cwd=REPO, check=True)
+        command = [shutil.which("uv"), "pip", "compile", requirements.relative_to(REPO).as_posix(),
+                   "--python-version", "3.13.13", "--generate-hashes"]
+        environment_override = None
+        if platform == "macos":
+            # pyarrow's arm64 wheel is macosx_12_0: resolve the environment for that floor instead of the build
+            # machine's macOS release, so the lock installs on every supported Mac.
+            command += ["--python-platform", "aarch64-apple-darwin"]
+            environment_override = {**os.environ, "MACOSX_DEPLOYMENT_TARGET": "12.0"}
+        command += ["--output-file", lock.relative_to(REPO).as_posix()]
+        subprocess.run(command, cwd=REPO, check=True, env=environment_override)
         identity_path = RUNTIME / f"{name}.identity.json"
-        identity = json.loads(identity_path.read_text(encoding="utf-8"))
-        identity.update(version=version, baseVersion=record["base"]["version"], sourceCommit=sources()["official"]["releases"][version.split("+")[0]]["commit"],
-                        features=record["features"], nativeBinary=native,
-                        wheel={"filename": published.name, "sha256": record["sha256"], "byteSize": published.stat().st_size},
-                        sourceArchive={"filename": archive.name, "sha256": record["source_sha256"],
-                                       "byteSize": archive.stat().st_size, "sourceFiles": source_files},
-                        validationPending=["acceptance of the published wheel"], acceptanceState="validation_pending")
+        identity = platform_identity(json.loads(identity_path.read_text(encoding="utf-8")))
+        previous_source = identity.get("sourceArchive", {})
+        source_files = previous_source.get("sourceFiles")
+        if archive is not None and archive.is_file():
+            with tarfile.open(archive, "r:gz") as package:
+                source_files = sum(member.isfile() for member in package.getmembers())
+        entry = {"wheel": {"filename": published.name, "sha256": built["sha256"], "byteSize": published.stat().st_size},
+                 "nativeBinary": built.get("nativeBinary") or {native_binary(platform): built["native_sha256"]},
+                 "validationPending": ["acceptance of the published wheel"], "acceptanceState": "validation_pending"}
+        identity["platforms"][TAG] = entry
+        identity.update(version=version,
+                        # The logical predecessor stays the Talyx version the patch chain started from, even when
+                        # this platform prepared it straight from the official sdist.
+                        baseVersion=identity.get("baseVersion") or built["base"]["version"],
+                        sourceCommit=sources()["official"]["releases"][version.split("+")[0]]["commit"],
+                        features=built["features"],
+                        sourceArchive={"filename": Path(source).name if source else previous_source.get("filename"),
+                                       "sha256": record.get("source_sha256"),
+                                       "byteSize": archive.stat().st_size if archive is not None and archive.is_file() else previous_source.get("byteSize"),
+                                       "sourceFiles": source_files})
         if "native_binary" in identity:
-            identity["native_binary"] = native
+            identity["native_binary"] = entry["nativeBinary"]
         write_json(identity_path, identity)
 
 

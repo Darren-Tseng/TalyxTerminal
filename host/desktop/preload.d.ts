@@ -7,6 +7,10 @@ export interface DesktopExitRequest {
 }
 
 export interface TalyxDesktop {
+  /** The desktop shell's platform: "win32" on Windows, "darwin" on macOS. Absent before adapter.js runs. */
+  platform?: "win32" | "darwin";
+  /** macOS keeps the native title bar and traffic lights, so the interface draws no window buttons and no drag edges. */
+  nativeTitleBar?: boolean;
   /** Page zoom of this window (1 = 100%), as the browser's own zoom: crisp text and canvas, layouts sized to the window. */
   setZoom(factor: number): Promise<void>;
   /** Loads the same UI with ?workspaceId=<encoded id>. */

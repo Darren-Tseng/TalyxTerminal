@@ -1,7 +1,8 @@
 /* The top bar, one for every place: in a workspace it carries the open workspaces, at Home and Community the four
-   places; height, mark, edges and right end are the same, so moving between them doesn't move the bar. On the desktop
-   the bar is the window's title bar: its empty space drags the window. Values are --tx-* tokens; the bar's own sizes
-   are the local --talyx-* below. */
+   places; height, mark, edges and right end are the same, so moving between them doesn't move the bar. On Windows the
+   bar is the window's title bar: its empty space drags the window. On macOS the title bar is macOS's own (traffic lights,
+   drag, double-click zoom, edge resizing), so the bar only carries the app's controls there. Values are --tx-* tokens;
+   the bar's own sizes are the local --talyx-* below. */
 
 /* The bar itself is nearly clear: a light veil of the page colour and a blur, so what passes under it softens without
    a dark strip. The glass is in the things on it (logo, capsules, settings), which float as liquid glass: a light tint,

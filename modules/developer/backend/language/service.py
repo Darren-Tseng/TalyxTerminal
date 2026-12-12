@@ -31,6 +31,12 @@ NONE = {"session": None}
 def server_command() -> list[str]:
     program = Path(sys.executable).parent / ("basedpyright-langserver.exe" if os.name == "nt" else "basedpyright-langserver")
     if not program.is_file():
+        # The packaged macOS app keeps console scripts in Resources/bin (outside Contents/MacOS, which macOS treats
+        # as code); its launch environment has that directory on PATH.
+        found = shutil.which("basedpyright-langserver")
+        if found is not None:
+            program = Path(found)
+    if not program.is_file():
         raise ContractError("unavailable", t("The Python language service (basedpyright) is not installed."))
     return [str(program), "--stdio"]
 

@@ -110,6 +110,11 @@ export function useWindowMaximized(desktop: TalyxDesktop | undefined): boolean {
 }
 
 /** Opens an open workspace's folder in File Explorer (the desktop app only). */
+/** macOS keeps its native title bar and traffic lights: the shell draws no window buttons and drags no window. */
+export function usesNativeTitleBar(desktop: TalyxDesktop | undefined): boolean {
+  return desktop?.nativeTitleBar === true;
+}
+
 export async function openWorkspaceFolder(workspaceId: string): Promise<void> {
   const desktop = window.top!.talyxDesktop;
   if (!desktop) throw failure("unavailable", t("Opening folders needs the TALYX desktop app"));
