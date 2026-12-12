@@ -1,0 +1,13 @@
+{
+  "comparisonId": "cmp-eth",
+  "op": "append",
+  "time": [
+    1700000360000,
+    1700000420000
+  ],
+  "type": "comparison",
+  "value": [
+    51.6,
+    51.9
+  ]
+}
