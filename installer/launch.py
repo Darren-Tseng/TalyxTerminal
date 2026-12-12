@@ -6,6 +6,7 @@ launch, log and pass through to host.desktop the same way; only the environment 
 """
 
 import argparse
+import ctypes
 import os
 import socket
 import sys
@@ -81,8 +82,6 @@ def _notify_exit_failure(log: Path, *, is_pythonw: bool, started: bool, quitting
     """Distinguish startup failure from post-startup exit failure; never show "could not start" on user quit."""
     if not is_pythonw:
         return
-    import ctypes
-
     if not started:
         ctypes.windll.user32.MessageBoxW(None, f"TALYX could not start. See {log}", "TALYX", 16)
     elif not quitting:
