@@ -104,7 +104,7 @@ def _security_module():
 
 
 class KeychainSecrets:
-    """macOS Keychain generic-password items: service TALYX, account the target (one item per target)."""
+    """macOS Keychain generic-password items: service TALYX, the target as the login (one item per target)."""
 
     def __init__(self):
         security = _security_module()
@@ -115,14 +115,14 @@ class KeychainSecrets:
         self._class = security.kSecClass
         self._generic_password = security.kSecClassGenericPassword
         self._service = security.kSecAttrService
-        self._account = security.kSecAttrAccount
+        self._login = security.kSecAttrAccount
         self._value_data = security.kSecValueData
         self._return_data = security.kSecReturnData
         self._match_limit = security.kSecMatchLimit
         self._match_limit_one = security.kSecMatchLimitOne
 
     def _query(self, target: str) -> dict:
-        return {self._class: self._generic_password, self._service: SERVICE, self._account: target}
+        return {self._class: self._generic_password, self._service: SERVICE, self._login: target}
 
     @staticmethod
     def _blob(value: str) -> bytes:

@@ -50,12 +50,12 @@ def bundle_executable(launcher: str | Path) -> Path | None:
 
 
 class LoginStartup:
-    def __init__(self, data_root, agents_dir=None):
+    def __init__(self, data_root, plists_dir=None):
         self.data_root = Path(data_root).resolve()
         self.name = "TALYX-" + identity(data_root)[:16]
         self.label = "com.talyx.desktop." + identity(data_root)[:16]
-        self.agents_dir = Path(agents_dir) if agents_dir is not None else Path.home() / "Library" / "LaunchAgents"
-        self.path = self.agents_dir / f"{self.label}.plist"
+        self.plists_dir = Path(plists_dir) if plists_dir is not None else Path.home() / "Library" / "LaunchAgents"
+        self.path = self.plists_dir / f"{self.label}.plist"
 
     def command(self):
         if sys.platform == "darwin":
@@ -122,9 +122,9 @@ class LoginStartup:
                 default = MACOS_DATA_ROOT
             if self.data_root != default.resolve():
                 plist["EnvironmentVariables"] = {"TALYX_DATA_DIR": str(self.data_root)}
-            self.agents_dir.mkdir(parents=True, exist_ok=True)
+            self.plists_dir.mkdir(parents=True, exist_ok=True)
             content = plistlib.dumps(plist, fmt=plistlib.FMT_XML)
-            handle, temporary = tempfile.mkstemp(dir=self.agents_dir, prefix=f".{self.label}.", suffix=".tmp")
+            handle, temporary = tempfile.mkstemp(dir=self.plists_dir, prefix=f".{self.label}.", suffix=".tmp")
             try:
                 with os.fdopen(handle, "wb") as stream:
                     stream.write(content)

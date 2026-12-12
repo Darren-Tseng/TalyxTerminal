@@ -53,6 +53,9 @@ TECHNICAL = re.compile(r"\buser[-_]agent|\bSymbol\.(iterator|asyncIterator|for|d
 # Names third-party libraries chose, which the platform's code cannot rename: Dockview's dndStrategy, the Instrument Sans
 # typeface. Matched exactly as written, so the word itself is still caught anywhere else.
 LIBRARY = re.compile(r"\bdndStrategy\b|\bInstrument Sans\b")
+# Apple platform API names the macOS desktop likewise cannot rename: a login item is a LaunchAgent, a Keychain item names
+# its login through kSecAttrAccount, and a distribution certificate is a Developer ID. Matched exactly as written.
+APPLE = re.compile(r"\bLaunchAgents?\b|\bkSecAttrAccount\b|\bkSecAttrService\b|\bDeveloper ID\b")
 FINANCE = {"market", "trade", "chart"}
 TOKEN = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
 
@@ -66,7 +69,7 @@ def files(roots: list[str]) -> list[Path]:
 
 def tokens(line: str) -> set[str]:
     """Every word in a line, also the ones inside identifiers (marketColors, market_data, OKX)."""
-    words = {word.lower() for word in TOKEN.findall(LIBRARY.sub(" ", TECHNICAL.sub(" ", line)))}
+    words = {word.lower() for word in TOKEN.findall(APPLE.sub(" ", LIBRARY.sub(" ", TECHNICAL.sub(" ", line))))}
     return words | {word[:-1] for word in words if word.endswith("s")}
 
 
@@ -142,7 +145,8 @@ def test_every_other_word_is_caught_wherever_it_is():
     missed = {word: [line for line in lines if word not in caught(line, ALL)] for word, lines in named.items()}
     assert missed == {word: [] for word in named}
     # Only the exact technical and library forms are let through.
-    let_through = ["user-agent", "Symbol.iterator", 'dndStrategy="pointer"', "font-family: Instrument Sans, sans-serif"]
+    let_through = ["user-agent", "Symbol.iterator", 'dndStrategy="pointer"', "font-family: Instrument Sans, sans-serif",
+                   "a LaunchAgent starts the app at sign-in", "the login is kSecAttrAccount", "a Developer ID signature"]
     assert [line for line in let_through if caught(line, ALL)] == []
     assert caught("dndStrategyName", ALL) == {"strategy"} and caught("an instrument", ALL) == {"instrument"}
 
