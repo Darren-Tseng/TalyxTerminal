@@ -8,7 +8,8 @@ import type {
 import type { CanvasRenderingTarget2D } from "fancy-canvas";
 import { contrastInk } from "@talyx/sdk";
 import type { ContractTypes as MarketTypes } from "../../../market/public/ts/types";
-import { withAlpha, type ChartColors } from "./theme";
+import { isDarkHex, withAlpha } from "./color";
+import type { ChartColors } from "./theme";
 import { upperBound, type FutureBars } from "./timeMap";
 import { isDailyOrLonger } from "../chart/timeframes";
 import type { EventMarksSettings } from "../wire";
@@ -108,14 +109,6 @@ function markColor(mark: "D" | "S" | "E" | "M", colors: ChartColors): string {
     case "E": return colors.accent;
     case "M": return colors.down;
   }
-}
-
-function isDarkHex(hex: string): boolean {
-  const m = /^#?([0-9a-f]{6})/i.exec(hex.trim());
-  if (!m) return true;
-  const v = parseInt(m[1], 16);
-  const lum = 0.299 * ((v >> 16) & 255) + 0.587 * ((v >> 8) & 255) + 0.114 * (v & 255);
-  return lum < 140;
 }
 
 export class EventMarksPrimitive implements ISeriesPrimitive<number> {

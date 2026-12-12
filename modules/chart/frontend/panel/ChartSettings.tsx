@@ -179,7 +179,6 @@ function CanvasPage({ display, update }: { display: Display; update(patch: Parti
     </TxField>
     <TxCheckbox label={t("Vertical grid lines")} checked={look.vertGrid !== false} onCheckedChange={vertGrid => set({ vertGrid })} />
     <TxCheckbox label={t("Horizontal grid lines")} checked={look.horzGrid !== false} onCheckedChange={horzGrid => set({ horzGrid })} />
-    <TxCheckbox label={t("Symbol watermark")} checked={look.watermark === true} onCheckedChange={watermark => set({ watermark })} />
   </>;
 }
 

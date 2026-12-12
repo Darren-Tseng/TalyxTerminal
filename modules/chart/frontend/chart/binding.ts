@@ -15,11 +15,11 @@ import { positionUnits } from "../drawings/positionMetrics";
 import { post } from "../api";
 import { chartAction, chartEntry, commit, message, selectDrawing, setAtStart, setAutoScale, setExchangeZone, setHover, setPricePointer, setViewReady, store, upsertAlert, type PanelUi } from "../store";
 import type { ChartDocument, ChartState } from "../wire";
-import { isDailyOrLonger, timeframeLabel } from "./timeframes";
+import { isDailyOrLonger } from "./timeframes";
 import { keptCenterTime, keepsCenterOnTimeframe, visibleCenterTime } from "./timeframeCenter";
 import type { FeedEvent } from "../feed";
 import { OrderFlowController } from "./orderFlowController";
-import { ChartViewSync, backfillChartHistory, fetchOlderHistory, focusMatchesChart, forwardChartHistory, historyWatermarkAlign, historyWatermarkText, isNonNegativeAsset, loadCalendarFuture, showChartFocus, type HistoryRange } from "./bindingHistory";
+import { ChartViewSync, backfillChartHistory, fetchOlderHistory, focusMatchesChart, forwardChartHistory, historyStartVisible, isNonNegativeAsset, loadCalendarFuture, showChartFocus, type HistoryRange } from "./bindingHistory";
 import { BindingEventsManager, BindingResearchManager, type EventMarkCallbacks } from "./bindingOverlays";
 import { BindingSeriesManager, createPendingFeedBatch, flushFeedBatch, recordFeedEvent, type FeedFlushHost } from "./bindingStream";
 
@@ -98,10 +98,6 @@ export class ChartBinding {
   private barsBrick = false;
   /** Visible center time captured when switching timeframes with `keepCenterOnTimeframe` enabled. */
   private keepCenterAt: number | null = null;
-  /** Watermark text last handed to the view (undefined: not yet); range events re-derive it, changes only re-set it. */
-  private watermarkText: string | null | undefined = undefined;
-  /** Watermark alignment last handed to the view, with the text (a runway view left-aligns it). */
-  private watermarkAlign: "left" | "center" = "center";
   private wheelZoom: number;
   private readonly alertLayoutListeners = new Set<() => void>();
   private stopViewAlertLayout: (() => void) | null = null;
@@ -199,8 +195,13 @@ export class ChartBinding {
       }
       if (state.alerts !== previous.alerts) this.showAlerts();
       const replayNow = state.charts[chartId]?.replay, replayBefore = previous.charts[chartId]?.replay;
-      if (replayNow?.active !== replayBefore?.active && this.document && this.document.instrument.calendarId !== "24_7") {
-        void chartAction(this.chartId, () => this.loadCalendar(this.document!, replayNow?.active ? replayNow.at ?? undefined : undefined));
+      if (replayNow?.active !== replayBefore?.active) {
+        // A replay's window is bounded by the replay point, not by the start of history: hide while the feed swaps,
+        // then let the next window's range event re-derive it (it may still be the replay's window for a frame).
+        this.view?.setHistoryStart(false);
+        if (this.document && this.document.instrument.calendarId !== "24_7") {
+          void chartAction(this.chartId, () => this.loadCalendar(this.document!, replayNow?.active ? replayNow.at ?? undefined : undefined));
+        }
       }
     }));
     // The user's up/down and global theme live on the root element; the canvas holds concrete colours, so it is restyled.
@@ -386,8 +387,6 @@ export class ChartBinding {
   }
 
   private teardown(): void {
-    // The next view starts with no watermark: forget the cached text so the rebuild sets it again.
-    this.watermarkText = undefined;
     this.pointerPressed = false;
     this.dragCoasting = false;
     this.lastCoastRangeAt = 0;
@@ -607,7 +606,7 @@ export class ChartBinding {
         }
       }
       setAtStart(this.chartId, range !== null && range.from < 1);
-      this.updateHistoryWatermark();
+      this.updateHistoryStart();
       this.updateAwayFromLatest();
       this.viewSync.send(this.view);
       this.orderFlow?.onVisibleRangeChanged();
@@ -647,37 +646,28 @@ export class ChartBinding {
 
   private format() { return shownFormat(chartEntry(this.chartId).feed.priceFormat, this.document?.display.precision); }
 
-  /** Chart settings that are options of the built view: last price label and line, the watermark. */
+  /** Chart settings that are options of the built view: last price label and line, and the start-of-history edge. */
   private applyDisplay(document: ChartDocument): void {
     const scales = document.display.scales ?? {};
     this.view!.setLastPrice(scales.lastPriceLabel !== false, scales.lastPriceLine !== false);
     this.view!.setAlertLook(document.display.alertLine ?? {});
-    this.updateHistoryWatermark();
+    this.updateHistoryStart();
   }
 
-  /** The pane watermark in its three states: symbol only, symbol plus the no-earlier-data note at the far end
-      of history (view at or left of the first bar with nothing left to fetch), or the note alone. Re-derived on
-      range changes, document changes and history settles; the view is only touched when the text changes. */
-  private updateHistoryWatermark(): void {
+  /** The start-of-history edge shows only once the loaded window reaches the true beginning of the instrument's
+      history (nothing older to fetch, not a split window, not a replay), drawn at the first bar. Re-derived on
+      range changes, document changes and history settles. */
+  private updateHistoryStart(): void {
     if (!this.view || !this.document) return;
-    const feed = chartEntry(this.chartId)?.feed;
-    const base = this.document.display.appearance?.watermark
-      ? this.document.instrument.displaySymbol + ", " + timeframeLabel(this.document.series.timeframe!)
-      : null;
-    const from = typeof this.view.visibleRange === "function" ? (this.view.visibleRange()?.from ?? null) : null;
-    const text = historyWatermarkText({
-      base,
-      loaded: feed?.loaded ?? false,
-      partial: feed?.partial ?? false,
-      hasMoreBefore: feed?.hasMoreBefore ?? false,
-      limitReached: feed?.limitReached ?? false,
-      from,
-    });
-    const align = historyWatermarkAlign(from);
-    if (text === this.watermarkText && align === this.watermarkAlign) return;
-    this.watermarkText = text;
-    this.watermarkAlign = align;
-    if (typeof this.view.setWatermark === "function") this.view.setWatermark(text, align);
+    const entry = chartEntry(this.chartId), feed = entry?.feed;
+    if (!feed) { this.view.setHistoryStart(false); return; }
+    this.view.setHistoryStart(historyStartVisible(entry?.replay?.active === true, {
+      loaded: feed.loaded,
+      partial: feed.partial,
+      hasMoreBefore: feed.hasMoreBefore,
+      limitReached: feed.limitReached,
+      hasBars: feed.bars.time.length > 0,
+    }));
   }
 
   private drawingOptions() {
@@ -845,7 +835,7 @@ export class ChartBinding {
       get backfillToken() { return self.backfillToken; },
       set backfillToken(v: number) { self.backfillToken = v; },
       showFocus: () => this.showFocus(),
-      updateWatermark: () => this.updateHistoryWatermark(),
+      updateHistoryStart: () => this.updateHistoryStart(),
       settleKeepCenter: (completedRange?: HistoryRange, failed?: boolean) => this.settleKeepCenter(completedRange, failed),
       fetchOlder: (range: HistoryRange) => this.fetchOlder(range),
       onNotice: (title: string, detail: string) => this.onNotice?.(title, detail),

@@ -1,16 +1,17 @@
-/* Overlay lifecycle manager for ChartView: main primitives, alert lines, price/countdown labels, watermark, and drawing layers. */
+/* Overlay lifecycle manager for ChartView: main primitives, alert lines, price/countdown labels, the
+   start-of-history edge, and drawing layers. */
 import { t } from "../i18n";
 import {
-  createTextWatermark, LineStyle,
-  type IChartApiBase, type IPriceLine, type IPrimitivePaneRenderer, type IPrimitivePaneView, type ISeriesApi, type ISeriesPrimitive, type ITextWatermarkPluginApi, type SeriesType,
+  LineStyle,
+  type IChartApiBase, type IPriceLine, type IPrimitivePaneRenderer, type IPrimitivePaneView, type ISeriesApi, type ISeriesPrimitive, type SeriesType,
 } from "lightweight-charts";
-import { tokenValue } from "@talyx/sdk";
 import type { Bars } from "./bars";
 import type { ZonedTimeScale } from "./timeScale";
 import type { TimeMap } from "./timeMap";
 import type { ChartType, MainSeries } from "./mainSeries";
 import type { ChartColors } from "./theme";
 import { DrawingLayer } from "./drawingLayer";
+import { HistoryStartPrimitive } from "./historyStartPrimitive";
 import { countdownText } from "./countdown";
 import { PriceLabels, lastValueLabel, type PriceLabel, type SeriesLabels } from "./priceLabels";
 import { MEASURED_SCALE, type ScaleSide } from "./chartViewScale";
@@ -64,10 +65,8 @@ export class ChartOverlayManager {
     bars: GeometryBar[];
   } | null = null;
   private closeTime: number | null = null;
-  private watermark: ITextWatermarkPluginApi<number> | null = null;
-  private watermarkText: string | null = null;
-  /** Where the watermark sits horizontally: centred over the pane, or left in the blank runway before the first bar. */
-  private watermarkAlign: "left" | "center" = "center";
+  /** The dashed line and pill at the first bar once the chart's history reaches its beginning. */
+  private readonly historyStart: HistoryStartPrimitive;
   private lastPrice = { label: true, line: true };
   private alertLook: AlertLook = {};
   /** The alert lines drawn: one per active price level, with the alert each belongs to. */
@@ -81,6 +80,12 @@ export class ChartOverlayManager {
       side: () => this.host.getSide(),
       measure: series => (series.options().priceScaleId === MEASURED_SCALE ? this.host.getMain() : series),
     });
+    this.historyStart = new HistoryStartPrimitive({
+      bars: () => this.host.getBars(),
+      colors: () => this.host.getColors(),
+      label: () => t("No earlier K-lines"),
+    });
+    this.attachMainPrimitive(this.historyStart);
     this.mainLabels = this.labels.attach(this.host.getMain(), this.mainLabelsOf, true);
   }
 
@@ -297,28 +302,9 @@ export class ChartOverlayManager {
     return [...last, ...this.alertData.map(line => ({ price: line.price, color: alert }))];
   };
 
-  /** The symbol and interval drawn faintly on the price pane (Canvas › Watermark), or none. `align` puts it over the
-      pane's middle, or at its left edge inside the blank runway in front of the first bar (the engine's own left-aligned
-      offset keeps it off the very edge), where the bars have not arrived yet. */
-  setWatermark(text: string | null, align: "left" | "center" = "center"): void {
-    this.watermarkText = text;
-    this.watermarkAlign = align;
-    if (text === null) {
-      this.watermark?.detach();
-      this.watermark = null;
-      return;
-    }
-    const options = {
-      horzAlign: align,
-      vertAlign: "center" as const,
-      lines: [{ text, color: this.host.getColors().watermark, fontSize: 48, fontFamily: tokenValue("--tx-font") }],
-    };
-    if (this.watermark) this.watermark.applyOptions(options);
-    else this.watermark = createTextWatermark(this.host.getMain().getPane(), options);
-  }
-
-  restyleWatermark(): void {
-    if (this.watermarkText !== null) this.setWatermark(this.watermarkText, this.watermarkAlign);
+  /** Draw the start-of-history edge (dashed line + "no earlier K-lines" pill) at the first loaded bar. */
+  setHistoryStart(visible: boolean): void {
+    this.historyStart.setVisible(visible);
   }
 
   /** The countdown under the last price label to this close time (the forming bar's), or none. Called every second. */

@@ -32,7 +32,7 @@
 |---|---|
 | `timeZone` | `"exchange"`, `"UTC"`, or IANA zone (`"Asia/Shanghai"`, `"America/New_York"`) |
 | `scale` | `{mode: "regular"\|"log"\|"percent"\|"indexed", invert: bool, side: "left"\|"right"}` |
-| `appearance` | `{up, down, borderUp, borderDown, wickUp, wickDown, background, vertGrid: bool, horzGrid: bool, watermark: bool}` |
+| `appearance` | `{up, down, borderUp, borderDown, wickUp, wickDown, background, vertGrid: bool, horzGrid: bool}` |
 | `precision` | `int \| null` (override price decimals) |
 | `scales` | `{lastPriceLabel, lastPriceLine, countdown, indicatorLabels}` (booleans) |
 | `alertLine` | `{color, width, style: "solid"\|"dashed"\|"dotted"}` |

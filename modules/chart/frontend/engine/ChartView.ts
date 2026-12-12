@@ -391,11 +391,10 @@ export class ChartView implements DrawingSurface {
   }
 
   /** Chart settings › Symbol and Canvas, or global theme, changed colours: canvas, scales, panes, crosshair,
-      watermark, drawing layers and the main series all update in place while keeping the visible range. */
+      drawing layers and the main series all update in place while keeping the visible range. */
   restyle(colors: ChartColors): void {
     this.options = { ...this.options, colors };
     this.chart.applyOptions(buildRestyleOptions(colors));
-    this.overlays.restyleWatermark();
     this.overlays.redrawDrawingLayers();
     this.replaceMain(this.options.format);
   }
@@ -652,7 +651,8 @@ export class ChartView implements DrawingSurface {
   onAlertLayout(listener: () => void): () => void { return this.overlays.onPaint(listener); }
   setAlertLook(look: AlertLook): void { this.overlays.setAlertLook(look); }
   setLastPrice(label: boolean, line: boolean): void { this.overlays.setLastPrice(label, line); }
-  setWatermark(text: string | null, align: "left" | "center" = "center"): void { this.overlays.setWatermark(text, align); }
+  /** Draw the start-of-history edge (dashed line + "no earlier bars" pill) at the first loaded bar. */
+  setHistoryStart(visible: boolean): void { this.overlays.setHistoryStart(visible); }
   setCountdown(closeTime: number | null): void { this.overlays.setCountdown(closeTime); }
   screenshot(): HTMLCanvasElement { return this.chart.takeScreenshot(true); }
 
