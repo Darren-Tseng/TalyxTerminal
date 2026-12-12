@@ -1,8 +1,8 @@
 # Chart data window, second stage — design and delivery plan
 
-**Status:** planned, not started (2026-12-11). Do not implement until the prerequisite below clears.
+**Status:** building since 2026-12-12 on the pre-integrated base (branch `feat/chart-data-window-2`, cut from the local `integration/chart-macos` base); phase 0 (WS-24) in progress.
 **Owner when it starts:** Lead (integration, protocol, perf gate) + one backend builder, one frontend feed builder, one frontend view builder, one Pine builder; one independent reviewer.
-**Prerequisite:** the user's macOS development is finished and merged into `main`, and this stage's branch is cut from that `main`. The chart round 10 commit (`f66eb38`, branch `feat/unlimited-bar-window`, slides the resident window and stabilises the viewport) must be part of that `main` first; this stage builds on it.
+**Prerequisite (amended 2026-12-12 — do not wait for the upstream merge):** round 10 (`f66eb38`) and round 12 (`4f0999d`) are pushed on `origin/feat/unlimited-bar-window`; the base is that branch merged with `origin/feat/macos-integration` (57 commits, 0 behind `main`, clean merge, only on this machine). Phase 0 measures on that base; once the macOS line lands upstream, merge `main` back and re-run `scripts/perf_chart_window.py` to confirm the baseline. The local base is never pushed and never opens a PR (its diff would otherwise contain the whole macOS line). The scope of this stage is frozen here: `feat/chart-data-window-2` is cut at that point, so anything merged into the base after this line is a separate concern.
 
 ## 1. What this stage is, and what it is not
 
@@ -12,16 +12,23 @@ This stage changes **how the window is stored, transferred and computed**, so th
 
 Out of scope: new data sources, Market's paging behaviour, alerts' latest-10,000 tap, `read_data`/export semantics, replay, drawings/indicators features, contracts and `public/`. The private chart stream item shapes are hand-mirrored in `frontend/wire.ts`; they change here, so a golden-fixture test must keep the two sides honest (no generated contract change).
 
-## 2. Current cost model (measured 2026-12-11 unless noted)
+## 2. Current cost model (planned 2026-12-11; re-measured by phase 0 on the pre-integrated base 2026-12-12)
 
-| Quantity | Today, at a 100,000-bar resident window | How measured |
+The phase-0 numbers below come from `scripts/perf_chart_window.py` at 100,000 resident bars / 10,000-row page
+(`output/perf/chart_window_baseline.json`, schema `talyx.chart_window_perf/1`; real `feeds.Feed`, real
+`flows.bars_item`/`streams.split`, synthetic deterministic bars, no Market). Times are medians of five runs on a
+busy 4-core machine; bytes and frames are exact.
+
+| Quantity | Measured, 100,000-bar resident window | How measured |
 |---|---|---|
-| Closed bars in one `replace` (7 columns) | **6.10 MB**, orjson 18.9 ms, **≈4–6 bridge frames** | synthetic 100k columns, `orjson.dumps` |
-| One indicator `replace` (2 plots, values + colours, 100k rows) | **4.23 MB**, 10.6 ms, ≈3 frames | synthetic, same shape as `flows.IndicatorBinding` |
-| One backfill step, 3 indicators | **≈19 MB of frames, 12–18 frames**, every step | sum of the above |
-| Prepend / append memmove (10k rows × 7 cols) | 1.06 ms / 1.26 ms (list slice assignment) | synthetic |
-| Feed memory | ≈21.6 MB per 100k rows (Python lists); the Pine worker keeps another copy of the bars plus one values/colours set per instance; the frontend keeps a third copy | round 10 analysis |
+| Closed bars in one `replace` (7 columns) | **6.02 MB**, **5 bridge frames**, orjson 22.8 ms | harness `residentReplace` |
+| One indicator `replace` (2 plots, values + colours, 100k rows) | **4.72 MB**, **4 frames**, orjson 12.0 ms | harness `indicatorReplace` |
+| One backfill step, 3 indicators | **≈20 MB of frames, ≈17 frames**, every step | sum of the above |
+| Phase 2A prepend page (10,000 rows + meta, forecast) | **0.61 MB, 1 frame**, orjson 2.05 ms → **9.9× fewer bytes, 4 fewer frames** | harness `pageBackfill.forecastPrependPage` |
+| Prepend / append memmove (10k rows × 7 cols) | 1.73 ms / 1.78 ms (list slice insertion / extend) | harness `memmove` |
+| Feed memory (Python objects, not RSS) | **31.2 MB per 100k rows, 312 B/row** (bar columns 240 B/row + None-filled orderflow columns 72 B/row); the Pine worker keeps another copy of the bars plus one values/colours set per instance; the frontend keeps a third copy | harness `footprint` |
 | LWC main series rows | up to **100,000** (`firstRow … applied`); any window change rebuilds them with `setData` | `ChartView.allPoints()` |
+| T2 target rows | 200 visible → **1,000**; 10,000 visible → **50,000** (`min(resident, 5 × visible span)`) | harness `t2` |
 | Pine compute | **whole resident window recomputed** on every `replace` (engine `set_series` → worker restart of every script) | `PineLink.on_replaced` |
 | Bridge frame budget | 1.5 MiB (`streams.FRAME_BUDGET`) | `backend/streams.py` |
 
@@ -95,7 +102,7 @@ Phase 2A must land as one shippable unit (transport and view are pointless apart
 - **Backend unit:** prepend item shape (only new rows + drops, meta flags), split of an oversized prepend, `window_lock` serialisation, chunk invariants, eviction flags, `bars_item` equality with materialised window, non-monotonic window sequence tolerated (known round-10 issue gets a regression test here).
 - **Frontend unit:** feed applies prepend/append/drops in place, indicator rows shift correctly, split-window hold still works, view window bounds (T2), slot preservation at left runway, right edge and with a view wider than the window (the round-10 regression cases).
 - **Golden fixtures:** Python produces, TS consumes; both sides assert the same field set.
-- **Perf harness (`scripts/perf/chart_window.py`, committed):** fake Market, build a feed to N bars via 10,000-bar pages; record per-page bytes, bridge frames, orjson time, Pine compute time, frontend-visible row counts; write JSON to `output/perf/`. Deterministic, no network.
+- **Perf harness (`scripts/perf_chart_window.py`, committed):** fake Market, build a feed to N bars via 10,000-bar pages; record per-page bytes, bridge frames, orjson time, Pine compute time, frontend-visible row counts; write JSON to `output/perf/`. Deterministic, no network.
 - **In-app (ego-lite, real OKX data):** (a) 1m, max zoom-out, continuous scroll 10k → 100k → start and back to latest; (b) jump to a far date and back; (c) switch timeframe deep in history with "keep centre" on; (d) 8 panes open at 100k/300k, memory via `performance.memory` and the process RSS from `scripts.dev_host`; (e) indicator values identical (2A) or documented (2B). Screenshots and diag JSON under `output/ego/chart-window-2/` (gitignored).
 - **Gates:** `ruff`, `npm --prefix web test`, `npm --prefix web run build` (typecheck), `scripts/contracts/generate.py --check`, `check_i18n.py --strict`, target backend pytest (quiet machine; `-m "not timing"`).
 

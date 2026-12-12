@@ -1,0 +1,16 @@
+{
+  "bar": {
+    "buyVolume": null,
+    "close": 102.75,
+    "closeTime": 1700000540000,
+    "delta": null,
+    "high": 103.0,
+    "low": 102.0,
+    "open": 102.5,
+    "sellVolume": null,
+    "time": 1700000480000,
+    "volume": 6.5
+  },
+  "replay": false,
+  "type": "update"
+}

@@ -1,0 +1,112 @@
+{
+  "frameBudget": 256,
+  "pieces": [
+    {
+      "close": [
+        100.5,
+        101.0
+      ],
+      "closeTime": [
+        1700000060000,
+        1700000120000
+      ],
+      "hasMoreAfter": false,
+      "hasMoreBefore": true,
+      "high": [
+        100.9,
+        101.2
+      ],
+      "limitReached": false,
+      "low": [
+        99.6,
+        100.1
+      ],
+      "op": "replace",
+      "open": [
+        100.0,
+        100.5
+      ],
+      "priceFormat": {
+        "minMove": 0.01,
+        "precision": 2
+      },
+      "replay": false,
+      "time": [
+        1700000000000,
+        1700000060000
+      ],
+      "type": "bars",
+      "volume": [
+        12.5,
+        8.25
+      ],
+      "windowRows": 6
+    },
+    {
+      "close": [
+        100.75,
+        101.25
+      ],
+      "closeTime": [
+        1700000180000,
+        1700000240000
+      ],
+      "high": [
+        101.6,
+        101.4
+      ],
+      "low": [
+        100.5,
+        100.3
+      ],
+      "op": "append",
+      "open": [
+        101.0,
+        100.75
+      ],
+      "replay": false,
+      "time": [
+        1700000120000,
+        1700000180000
+      ],
+      "type": "bars",
+      "volume": [
+        15.0,
+        9.75
+      ]
+    },
+    {
+      "close": [
+        101.5,
+        101.9
+      ],
+      "closeTime": [
+        1700000300000,
+        1700000360000
+      ],
+      "high": [
+        101.9,
+        102.1
+      ],
+      "low": [
+        100.8,
+        101.1
+      ],
+      "op": "append",
+      "open": [
+        101.25,
+        101.5
+      ],
+      "replay": false,
+      "time": [
+        1700000240000,
+        1700000300000
+      ],
+      "type": "bars",
+      "volume": [
+        11.5,
+        7.0
+      ]
+    }
+  ]
+}

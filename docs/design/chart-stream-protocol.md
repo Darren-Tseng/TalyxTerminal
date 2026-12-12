@@ -1,0 +1,119 @@
+# Chart private stream protocol (frozen baseline, 2026-12-12)
+
+**Status:** baseline of the shapes *before* the data-window second stage. Phase 2A changes this document in the same
+commit as `modules/chart/frontend/wire.ts` and the backend emitters; the golden fixtures below are the drift guard.
+
+This stream is **hand-mirrored, not generated**: `modules/chart/backend/{flows,streams}.py` emit it and
+`modules/chart/frontend/{wire,feed}.ts` read it. Nothing in `public/` covers it, so a field added on one side and not
+the other fails silently. Two guards exist:
+1. `tests/fixtures/chart/stream/` — JSON items produced by the real backend builders, one file per item shape.
+2. `tests/unit/chart/test_stream_fixtures.py` compares regenerated items with those files **including the exact field
+   set**, and `modules/chart/frontend/feed.streamFixtures.test.ts` feeds the same files through `ChartFeed`. Adding a
+   field to an emitter therefore fails both a Python and a TS test until the fixture is regenerated and the reader
+   updated in the same commit.
+
+## 1. Transport
+
+- One chart's items go through an ordered queue (`streams.Outbox`); the kernel bridge carries them as frames.
+- `streams.FRAME_BUDGET = 1536 * 1024` bytes (the bridge carries frames up to 2 MiB including its envelope).
+- An item larger than one frame is split only when `op == "replace"` and it carries per-row lists (`split()`):
+  per-row columns are cut; `ROW_KEYS = ("type", "instanceId", "comparisonId", "replay")` and every non-row field
+  (meta, drawings, price format, flags) stay on the **first** piece; the first piece is `op: "replace"`, the rest
+  `op: "append"`, and a split bars replace carries `windowRows = <full row count>` so the frontend can tell that the
+  window is only whole once every piece arrived (`ChartFeed.completeWindow`).
+- Ordering guarantees:
+  - a bar's time is on the stream before any indicator or comparison row for that time;
+  - no forming `update` goes out ahead of a `bars` replace/append/splice queued before it;
+  - an unsent `update` (or indicator/comparison `update`) for the same instance and bar time is replaced in place by a
+    newer one (`latest_key`), so a slow reader never gets a backlog of stale ticks.
+- Everything is UTC milliseconds; bar columns are the seven parallel lists below.
+
+## 2. Items (`wire.ts` `ChartItem`)
+
+| type | ops | fields (baseline) |
+|---|---|---|
+| `document` | — | `revision, document, drawingGroup, canUndo, canRedo` |
+| `bars` | `replace`, `append`, `splice` | `replay`, `time, closeTime, open, high, low, close, volume`, `sourceTime` (projected only), `start` (splice), and on replace: `priceFormat, hasMoreBefore, hasMoreAfter, limitReached, partial?, windowRows?, boxSize?` |
+| `price_format` | — | `priceFormat` |
+| `update` | — | `replay, bar{time, closeTime, open, high, low, close, volume}` |
+| `status` | — | `state, problem, since, delayMinutes?` |
+| `indicator` | `replace`, `append`, `update`, `splice` | `instanceId, replay, time[], values{plot: (number\|null)[]}, colors{plot: unknown[]}, start? (splice), meta?, behindChart?, noScale?, drawings?, drawingChanges?, barIndexOffset?` |
+| `indicator_error` | — | `instanceId, code, message, line?` |
+| `comparison` | `replace`, `append`, `update` | `comparisonId, time[], value[], priceFormat? (replace only)` |
+| `replay` | — | `active, at, end` |
+| `navigate` | — | `requestId, op, at/from/to/autoScale` |
+
+Notes that are load-bearing:
+- `windowRows` is the full window row count of a (possibly split) replace; it is **not** emitted by
+  `flows.bars_item` itself — `streams.split` adds it to the first piece of a split replace. An unsplit replace has no
+  `windowRows` and the frontend falls back to the row count it received.
+- `partial` means "Market is still filling the initial window"; `hasMoreBefore` / `hasMoreAfter` mean history exists on
+  that side (the resident budget can slide the window both ways; round 10).
+- `barIndexOffset` shifts indicator rows left by that many bars after a window replace; the frontend aligns the rest by
+  time (`ChartFeed.rowOf`, `placesIn`), so an indicator replace may arrive with a time array that differs from the
+  current bars (the round-10 split-window hold).
+
+## 3. Where each item is built
+
+| item | builder |
+|---|---|
+| `bars` replace / append / splice | `flows.bars_item(feed, op, start, end, replay)` |
+| split of any replace | `streams.split(item)` |
+| `indicator` | `IndicatorBinding.__call__` (`flows.py`) from the Pine worker message |
+| `comparison` | `ComparisonBinding.replace/main_appended/latest` (`flows.py`) |
+| `update` | `ChartFlow.on_forming` |
+| `document`, `status`, `price_format`, `replay`, `navigate` | `ChartFlow.document_item` / feed listeners / replay and navigation code |
+
+## 4. Cost at a 100,000-bar resident window (measured 2026-12-11/12, synthetic, offline)
+
+These are the numbers the second stage exists to change (T1/T2 in `docs/design/chart-data-window-2.md`):
+bars replace 6.10 MB / ~4–6 frames; one 2-plot indicator replace 4.23 MB / ~3 frames; one backfill step with three
+indicators ≈19 MB / 12–18 frames; the main series holds up to 100,000 rows and any window change rebuilds it with
+`setData`. Phase 0 re-measures all of this with `scripts/perf_chart_window.py` on the integrated base and records the
+JSON under `output/perf/`.
+
+## 5. What phase 2A changes (planned, not in this baseline)
+
+- `bars` gains `op: "prepend"` carrying only the newly loaded older rows plus `dropAfter` (newest rows the sliding
+  budget evicted); `append` gains `dropBefore` symmetrically. A `prepend` page is emitted whole (10,000 rows ≈ 0.6 MB)
+  and is not split; `replace` stays for opening, a projection switch and a non-monotonic recovery.
+- Indicator and comparison `replace` may cover only a slice: no new fields, the row's own `time` array says which bars
+  it carries (the frontend already aligns by time), rows it does not carry stay absent until a slice covering them
+  arrives.
+- The frontend applies `prepend`/drops in place (the `bars` object is shared with indicator views, so it must not be
+  replaced) and `ChartView` gains the right-side window `lastRow`.
+- Invariants unchanged: at most one window-mutating item in flight per feed (`window_lock`), items applied in order, a
+  split item held until its window is whole, and no row for a bar before that bar.
+
+## 6. Golden fixtures
+
+`tests/fixtures/chart/stream/` (regenerate with `python -m tests.unit.chart.stream_fixtures --write`; see its README):
+
+| file | built by | shape |
+|---|---|---|
+| `bars_replace.json` | `bars_item(feed,"replace",0,6)` | six closed bars, price format, window flags; no `windowRows` (emitter-only) |
+| `bars_append.json` | `bars_item(feed,"append",6)` | two newer rows; no `start` |
+| `bars_splice.json` | `bars_item(feed,"splice",4)` | revised tail with `start: 4` |
+| `bars_replace_split.json` | `split()` under a 256-byte budget | wrapper `{"frameBudget": 256, "pieces": [replace, append, append]}`; reassembles to `bars_replace.json`, first piece carries `windowRows: 6` |
+| `indicator_replace.json` | `IndicatorBinding.__call__` replace | two plots' values and colours, meta, behindChart/noScale, barIndexOffset |
+| `indicator_append.json`, `indicator_update.json` | same, append/update | rows added / the forming row |
+| `comparison_replace.json`, `comparison_append.json`, `comparison_update.json` | `ComparisonBinding.replace/main_appended/latest` | values by time; priceFormat on replace only |
+| `update.json` | `ChartFlow.on_forming` | the forming bar (`bar` object) |
+
+Not frozen (coverage gaps, noted in the fixtures README): `partial: true`, projected `sourceTime`/`boxSize`, and the
+`document`/`status`/`price_format`/`replay`/`navigate`/`indicator_error` items.
+
+## 7. Drift found while freezing the baseline (2026-12-12)
+
+Recorded, not silently normalised:
+1. **`update.bar` carries three fields `wire.ts` does not declare** (`buyVolume`, `sellVolume`, `delta` — `null` for a
+   standard feed). `flows.on_forming` sends `feed.forming` verbatim. `ChartFeed` ignores the extras, so it is harmless
+   today, but `update.json` freezes all ten keys and both tests assert them rather than dropping the extras.
+2. **`wire.ts` declares indicator `op: "splice"` and `ChartFeed.takeIndicator` handles it, but no backend emitter**
+   produces it (the Pine worker calls `columns("replace"|"update"|"append")`). Unreachable branch: no fixture can be
+   generated; 2A should either add the emitter or remove the branch.
+3. **`start?` is declared on every bar op but `bars_item` only sets it for `splice`** (append carries none). Fine while
+   optional; 2A's `prepend`/`dropBefore`/`dropAfter` must state their own rule explicitly.
+4. **`windowRows` is emitter-only**: `bars_item` never sets it; `streams.split` adds it to the first piece of a split bars
+   replace. `ChartFeed` defaults it to the row count for an unsplit replace.
+5. Phase 2A's `prepend`/`drop*`/slice shapes are deliberately absent: these fixtures are the "before" snapshot.
