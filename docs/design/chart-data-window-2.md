@@ -25,6 +25,7 @@ busy 4-core machine; bytes and frames are exact.
 | One indicator `replace` (2 plots, values + colours, 100k rows) | **4.72 MB**, **4 frames**, orjson 12.0 ms | harness `indicatorReplace` |
 | One backfill step, 3 indicators | **≈20 MB of frames, ≈17 frames**, every step | sum of the above |
 | Phase 2A prepend page (10,000 rows + meta, forecast) | **0.61 MB, 1 frame**, orjson 2.05 ms → **9.9× fewer bytes, 4 fewer frames** | harness `pageBackfill.forecastPrependPage` |
+| One 2A backfill page as actually sent (prepend + 3 indicator slices) | **894,849 B (0.85 MiB), 4 frames**, every item one frame; today 20,191,018 B / 17 frames | harness `phase2a` (after 2A landed) |
 | Prepend / append memmove (10k rows × 7 cols) | 1.73 ms / 1.78 ms (list slice insertion / extend) | harness `memmove` |
 | Feed memory (Python objects, not RSS) | **31.2 MB per 100k rows, 312 B/row** (bar columns 240 B/row + None-filled orderflow columns 72 B/row); the Pine worker keeps another copy of the bars plus one values/colours set per instance; the frontend keeps a third copy | harness `footprint` |
 | LWC main series rows | up to **100,000** (`firstRow … applied`); any window change rebuilds them with `setData` | `ChartView.allPoints()` |

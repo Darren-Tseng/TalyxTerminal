@@ -156,10 +156,17 @@ absent on the frontend (the existing by-time alignment fills them `null`/`"na"`)
 
 - 2A still computes the whole window; it only **sends** `[sliceStart, sliceEnd)`.
 - Slice rule: `slice = [visibleStart − 2 × visibleSpan, visibleEnd + 2 × visibleSpan)` clamped to the window, at least
-  `2,000` rows, and at most the whole window. A normal view (≈200 visible) is ≈1,000 rows per indicator (≈25 KB), so a
-  backfill page is bars page + three slices ≈ 0.7 MB, well inside T1's 3 MiB / one-frame-per-item budget.
+  `2,000` rows, and at most the whole window. A normal view (≈200 visible) floors at 2,000 rows ≈ 95 KB per indicator, so
+  a backfill page is the bars page plus three slices ≈ 0.9 MB (measured 894,849 B / 4 frames), well inside T1's 3 MiB /
+  one-frame-per-item budget.
 - A pan that leaves the last sent slice re-sends it, debounced 150 ms (D11-3 policy until 2B lands); while re-sending the
-  previous rows stay as they are — absent rows draw as gaps only between the slice edge and the visible range.
+  previous rows stay as they are — absent rows draw as gaps only between the slice edge and the visible range. The feed
+  records the range each sliced replace carried (`IndicatorData.coverage`) so consumers never read absent-on-purpose rows as
+  missing data (the tick-mode legend note).
+- Before a chart's own `/charts/view` arrives, slices use `DEFAULT_VIEW = {"bars": 200}`; on opening a chart saved at a
+  wide zoom the indicator area can show gaps for the 150 ms until the view-driven slice arrives. Documented, not a 2A bug.
+- A prepend whose `dropAfter` evicts the newest rows takes the feed's forming bar with them (the backend clears it in the
+  same step); the frontend must clear its own forming bar rather than re-apply it.
 - `comparison` replace gains the same by-time alignment on the frontend (`ChartFeed.takeComparison`), because today it
   replaces `value` wholesale against the main window.
 - Indicator `splice` stays unreachable until an emitter exists (finding 2 in §7): 2A either adds it or removes the branch;
@@ -169,5 +176,6 @@ absent on the frontend (the existing by-time alignment fills them `null`/`"na"`)
 
 `replace` is still what opens a series, a projection switch and a non-monotonic recovery; the split rules (`windowRows`,
 first piece replace, rest appends) stay; `update` stays the forming bar; per-feed ordering guarantees stay. T5 (no value
-drift in 2A) is tested by feeding the same synthetic window through both the old full-window path and the sliced path and
-comparing every value at the same time.
+drift in 2A) is tested at the **transport** level: the same synthetic window goes through the old full-window emission
+and the sliced one and every value/colour at the same time is compared. No engine or worker file changed in 2A, so there
+is no compute-side drift path; a real-Pine equality run is WS-29/browser work.

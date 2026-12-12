@@ -135,6 +135,9 @@ export class ChartFeed {
       // A prepend is never split, so the whole-window row count a split replace announced moves with the rows added and
       // dropped here: a completed window stays complete, and a split replace still waits for the pieces it is missing.
       this.windowRows = Math.max(0, this.windowRows + prepended - droppedAfter);
+      // Evicting the newest rows took the backend's forming bar with them: re-applying the old one would resurrect a candle
+      // the feed has dropped (no tick can correct it while the window is away from the live tail).
+      if (droppedAfter > 0) this.forming = null;
       this.applyForming();
     } else {
       const hadForming = this.hasForming;
@@ -198,7 +201,7 @@ export class ChartFeed {
     this.hasForming = false;
     this.bars = emptyBars();
     this.hasMoreBefore = false; this.hasMoreAfter = false; this.limitReached = false; this.partial = false; this.loaded = false;
-    for (const data of this.indicators.values()) Object.assign(data, { meta: [], values: {}, colors: {}, drawings: null, barIndexOffset: 0, received: false });
+    for (const data of this.indicators.values()) Object.assign(data, { meta: [], values: {}, colors: {}, drawings: null, barIndexOffset: 0, coverage: null, received: false });
     for (const data of this.comparisons.values()) data.value = [];
     this.emit({ kind: "bars", replace: true });
   }
@@ -222,11 +225,10 @@ export class ChartFeed {
       let colors = item.colors;
       let barIndexOffset = item.barIndexOffset ?? 0;
       const barCount = this.bars.time.length;
-      if (
-        barCount > 0
+      const sliced = barCount > 0
         && item.time.length > 0
-        && (item.time.length !== barCount || item.time[0] !== this.bars.time[0])
-      ) {
+        && (item.time.length !== barCount || item.time[0] !== this.bars.time[0]);
+      if (sliced) {
         const alignedValues: Record<string, (number | null)[]> = {};
         const alignedColors: Record<string, unknown[]> = {};
         for (const id of Object.keys(item.values)) alignedValues[id] = new Array(barCount).fill(null);
@@ -245,6 +247,8 @@ export class ChartFeed {
       }
       const next = { meta: item.meta ?? data?.meta ?? [], values, colors, drawings: item.drawings ?? null,
         barIndexOffset,
+        // The range a slice carried: rows outside it are absent on purpose until their own slice arrives (protocol 8.3).
+        coverage: sliced ? { from: item.time[0], to: item.time[item.time.length - 1] } : null,
         behindChart: item.behindChart ?? data?.behindChart ?? false, noScale: item.noScale ?? data?.noScale ?? false,
         received: true };
       // In place, so an indicator view built on this object sees the new rows when it rebuilds.
@@ -317,7 +321,7 @@ export class ChartFeed {
   clearIndicator(id: string): void {
     const data = this.indicators.get(id);
     if (!data) return;
-    Object.assign(data, { meta: [], values: {}, colors: {}, drawings: null, barIndexOffset: 0, received: false });
+    Object.assign(data, { meta: [], values: {}, colors: {}, drawings: null, barIndexOffset: 0, coverage: null, received: false });
     this.emit({ kind: "indicator", id, rebuild: true, drawings: true, from: 0 });
   }
 
@@ -354,7 +358,9 @@ function prependBars(target: Bars, added: Bars): void {
 
 /** Indicator and comparison rows are aligned to the bars by row index: rows inserted before the window move every row
     right by the same count, and the rows they lack stay absent (null values, "na" colours) until their own item arrives.
-    Pine's bar_index drawings move with the rows too, so barIndexOffset grows by the inserted count. */
+    Pine's bar_index drawings move with the rows too: a drawing is placed at logical `x1 - barIndexOffset` and its `x1` is
+    the engine's row, so a bar that moved right by the inserted count needs the offset to move LEFT by it (a front drop is
+    the mirror: the bar moves left, the offset grows by the dropped count). */
 function shiftRowsBefore(indicators: Map<string, IndicatorData>, comparisons: Map<string, ComparisonData>, count: number): void {
   if (count <= 0) return;
   const values = new Array<number | null>(count).fill(null);
@@ -362,7 +368,7 @@ function shiftRowsBefore(indicators: Map<string, IndicatorData>, comparisons: Ma
   for (const data of indicators.values()) {
     for (const column of Object.values(data.values)) column.splice(0, 0, ...values);
     for (const column of Object.values(data.colors)) column.splice(0, 0, ...colors);
-    data.barIndexOffset = (data.barIndexOffset ?? 0) + count;
+    data.barIndexOffset = (data.barIndexOffset ?? 0) - count;
   }
   for (const data of comparisons.values()) data.value.splice(0, 0, ...values);
 }

@@ -254,7 +254,8 @@ describe("chart stream 2A fixtures: prepend, drops and slices", () => {
     expect(indicatorHeld.values.fast.slice(item.time.length)).toEqual(indicatorItem.values.fast);
     expect(indicatorHeld.values.fast.slice(0, item.time.length)).toEqual(item.time.map(() => null));
     expect(indicatorHeld.colors.fast.slice(0, item.time.length)).toEqual(item.time.map(() => "na"));
-    expect(indicatorHeld.barIndexOffset).toBe(item.time.length);
+    // x1 is still the engine's row and the rows moved right: the offset moves left by the prepended count.
+  expect(indicatorHeld.barIndexOffset).toBe(-item.time.length);
     expect(feed.comparisons.get(comparisonItem.comparisonId)!.value.slice(item.time.length)).toEqual(comparisonItem.value);
   });
 

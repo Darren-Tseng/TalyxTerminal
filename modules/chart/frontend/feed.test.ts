@@ -259,7 +259,9 @@ describe("ChartFeed", () => {
     expect(feed.indicators.get("rsi")!.values.p).toBe(heldValues);  // the rows moved in place too
     expect(heldValues).toEqual([null, null, 10, 20, 30, 40]);
     expect(feed.indicators.get("rsi")!.colors.p).toEqual(["na", "na", "red", "red", "red", "red"]);
-    expect(feed.indicators.get("rsi")!.barIndexOffset).toBe(2);  // Pine bar_index drawings moved right with the rows
+    // Pine bar_index drawings are placed at logical x1 - barIndexOffset with x1 still the engine's (old) row: the rows
+    // moved right, so the offset moves left by the same count to keep the drawings on their bars.
+    expect(feed.indicators.get("rsi")!.barIndexOffset).toBe(-2);
     expect(feed.comparisons.get("cmp")!.value).toEqual([null, null, 100, 200, 300, 400]);
     expect(feed.priceFormat).toEqual({ precision: 4, minMove: 0.0001 });
     expect([feed.hasMoreBefore, feed.hasMoreAfter, feed.limitReached, feed.completeWindow]).toEqual([true, false, false, true]);
@@ -295,7 +297,7 @@ describe("ChartFeed", () => {
     expect(feed.bars.open).toEqual([-1, 0]);
     expect(feed.indicators.get("rsi")!.values.p).toEqual([null, 10]);
     expect(feed.indicators.get("rsi")!.colors.p).toEqual(["na", "red"]);
-    expect(feed.indicators.get("rsi")!.barIndexOffset).toBe(1);
+    expect(feed.indicators.get("rsi")!.barIndexOffset).toBe(-1);
     expect(feed.comparisons.get("cmp")!.value).toEqual([null, 100]);
     expect([feed.hasMoreBefore, feed.hasMoreAfter, feed.completeWindow]).toEqual([true, true, true]);
     expect(events).toEqual([{ kind: "bars", replace: false, prepended: 1, droppedAfter: 5 }]);
@@ -312,8 +314,29 @@ describe("ChartFeed", () => {
     feed.takeBars(page("prepend", [-120_000, -60_000], { hasMoreBefore: true, hasMoreAfter: false, limitReached: false }));
     expect(feed.bars.time).toEqual([-120_000, -60_000, 0, 60_000, 120_000]);
     expect(feed.indicators.get("rsi")!.values.p).toEqual([null, null, 10, 20, 30]);  // the forming row moved with the rest
-    expect(feed.indicators.get("rsi")!.barIndexOffset).toBe(2);
+    expect(feed.indicators.get("rsi")!.barIndexOffset).toBe(-2);
     expect(feed.completeWindow).toBe(true);
+  });
+
+  it("clears the forming bar when a prepend's budget eviction took the newest rows", () => {
+    const feed = new ChartFeed();
+    feed.takeBars(page("replace", [0, 60_000]));
+    feed.takeUpdate({ type: "update", replay: false, bar: { time: 120_000, closeTime: 180_000, open: 2, high: 12, low: -8, close: 3, volume: 30 } });
+    expect(feed.bars.time.at(-1)).toBe(120_000);
+    // The backend evicted the newest closed rows and its forming bar in one step: re-applying the old forming row would
+    // show a candle the feed dropped.
+    feed.takeBars(page("prepend", [-60_000], { hasMoreBefore: true, hasMoreAfter: true, limitReached: false, dropAfter: 2 }));
+    expect(feed.bars.time).toEqual([-60_000]);
+  });
+
+  it("records the time range a sliced replace carried, and none for a whole-window replace", () => {
+    const feed = new ChartFeed();
+    const base = [0, 1, 2, 3].map(minute => minute * 60_000);
+    feed.takeBars(page("replace", base));
+    feed.takeIndicator(plot(base, [10, 20, 30, 40]));
+    expect(feed.indicators.get("rsi")!.coverage).toBeNull();
+    feed.takeIndicator(plot([1, 2].map(minute => minute * 60_000), [20, 30], { barIndexOffset: 1 }));
+    expect(feed.indicators.get("rsi")!.coverage).toEqual({ from: 60_000, to: 120_000 });
   });
 
   it("drops the oldest rows an append's dropBefore names, shifting rows and offsets with it", () => {

@@ -360,9 +360,13 @@ function IndicatorReadout({ chartId, entry, indicator, showValues, definition }:
   const data = entry.feed.indicators.get(indicator.id);
   const isDeltaOrCvd = indicator.definition.source === "builtin" && (indicator.definition.id === "cvd" || indicator.definition.id === "delta");
   const isTicksOnly = isDeltaOrCvd && indicator.params.mode === "ticks";
-  const ticksOnlyMissing = isTicksOnly && indicator.visible && Boolean(
-    data && (data.values[indicator.definition.id]?.some(v => v === null || v === undefined) ?? false),
-  );
+  // A 2A slice leaves rows outside its range absent on purpose; only a null inside the range the stream carried is missing
+  // tick data (rows the stream has not sent yet are not "no ticks for this span").
+  const coverage = data?.coverage ?? null;
+  const ticksOnlyMissing = isTicksOnly && indicator.visible && Boolean(data) && (
+    data!.values[indicator.definition.id] ?? []
+  ).some((value, row) => (value === null || value === undefined)
+    && (!coverage || (entry.feed.bars.time[row] >= coverage.from && entry.feed.bars.time[row] <= coverage.to)));
   const calculating = indicator.visible && (!data || (!data.received && data.meta.length === 0));
   if (calculating) return <span className="chart-muted chart-of-note">{t("Calculating…")}</span>;
   const count = entry.feed.bars.time.length;
