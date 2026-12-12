@@ -80,14 +80,15 @@ def test_a_check_waiting_behind_another_fetch_of_its_data_hears_how_far_that_one
     caller asking for one freeze hears the preparation's progress."""
     from modules.quant.backend.factor_data import FactorData
     data = FactorData(None, tmp_path / "data", None, None, clock=lambda: 100.)
-    gate = asyncio.Event()
+    begun, released = asyncio.Event(), asyncio.Event()
 
     async def resolve(settings):
         return settings
 
     async def prepare(key, settings, report, directory, calendars="one", facts=True):
+        begun.set()  # the fetch holds the freeze now: a second caller lines up behind it
+        await released.wait()
         report([{"result": None}] * 3, "prices", 1, {"total": 585, "waitingFor": "Yahoo"})
-        await gate.wait()
         directory.mkdir()
         return {"key": key, "fingerprint": "r1", "frozenAt": 100000, "how": "full"}
     monkeypatch.setattr(data, "resolve", resolve)
@@ -97,14 +98,15 @@ def test_a_check_waiting_behind_another_fetch_of_its_data_hears_how_far_that_one
     first, second = [], []
 
     async def both():
+        # No sleep-and-hope: the second caller must be listening before the fetch reports, or a loaded machine (CI) decides the test.
         fetching = asyncio.create_task(data.prepare({}, report=lambda *args: first.append(args)))
-        await asyncio.sleep(0)
+        await begun.wait()
         waiting = asyncio.create_task(data.prepare({}, report=lambda *args: second.append(args)))
-        await asyncio.sleep(.01)
-        before = list(second)
-        gate.set()
+        while sum(len(reports) for reports in data.listening.values()) < 2:  # the check is lined up behind the fetch
+            await asyncio.sleep(0)
+        released.set()
         await asyncio.gather(fetching, waiting)
-        return before
+        return list(second)
     heard = asyncio.run(both())
     assert first and heard == first  # the waiting check heard the fetch it waits behind
     assert not data.listening
