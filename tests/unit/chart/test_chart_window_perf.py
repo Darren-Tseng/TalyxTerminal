@@ -20,6 +20,7 @@ from scripts.perf_chart_window import (
     indicator_item,
     make_parameters,
     measure_window,
+    phase2a_cost,
     replace_item,
     t2_rows,
     window_checks,
@@ -78,6 +79,24 @@ def test_t2_formula():
     assert t2_rows(0, 200) == 0
 
 
+def test_phase2a_page_is_the_real_prepend_plus_slices_and_fits_t1(window):
+    cost = phase2a_cost(window, runs=1)
+    prepend = cost["prepend"]
+    assert prepend["op"] == "prepend" and prepend["rows"] == PAGE
+    assert prepend["dropAfter"] == 0
+    assert "windowRows" not in prepend and "start" not in prepend  # a prepend page is whole on arrival
+    sliced = cost["indicatorSlice"]
+    assert sliced["rows"] == sliced["sliceRows"] >= 1
+    assert sliced["sliceRows"] <= RESIDENT
+    assert cost["indicatorCount"] == 3
+    total = cost["total"]
+    assert total["bytes"] == prepend["bytes"] + 3 * sliced["bytes"]
+    assert total["frames"] == prepend["frames"] + 3 * sliced["frames"]
+    assert total["withinT1"] is True
+    assert total["everyItemOneFrame"] is True
+    assert cost["comparison"]["todayBytes"] > total["bytes"]
+
+
 def test_report_round_trips_through_json(window, tmp_path):
     measurements = measure_window(window, orjson_runs=1, move_runs=1)
     document = build_document(
@@ -106,6 +125,6 @@ def test_report_round_trips_through_json(window, tmp_path):
     assert page["forecastPrependPage"]["forecast"] is True
     assert page["forecastPrependPage"]["rows"] == PAGE
     assert set(loaded["measurements"]) == {"residentReplace", "indicatorReplace", "pageBackfill", "memmove",
-                                           "footprint", "t2"}
+                                           "footprint", "t2", "phase2a"}
     assert loaded["measurements"]["t2"]["rows"] == [{"visibleSpan": 200, "rows": 1_000},
                                                     {"visibleSpan": 10_000, "rows": RESIDENT}]
