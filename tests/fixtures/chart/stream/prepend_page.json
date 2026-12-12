@@ -1,0 +1,41 @@
+{
+  "close": [
+    99.0,
+    98.75
+  ],
+  "closeTime": [
+    1699999940000,
+    1700000000000
+  ],
+  "dropAfter": 0,
+  "hasMoreAfter": false,
+  "hasMoreBefore": true,
+  "high": [
+    99.5,
+    99.25
+  ],
+  "limitReached": false,
+  "low": [
+    98.25,
+    98.0
+  ],
+  "op": "prepend",
+  "open": [
+    98.75,
+    98.5
+  ],
+  "priceFormat": {
+    "minMove": 0.01,
+    "precision": 2
+  },
+  "replay": false,
+  "time": [
+    1699999880000,
+    1699999940000
+  ],
+  "type": "bars",
+  "volume": [
+    10.0,
+    10.5
+  ]
+}

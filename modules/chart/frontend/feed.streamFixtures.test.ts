@@ -54,9 +54,24 @@ const EXPECTED_KEYS: Record<string, string[]> = {
 
 const sorted = (values: string[]) => [...values].sort();
 
+// Phase 2A's shapes (protocol 8.1-8.3): an incremental prepend page with its tail drop, an append whose budget evicted
+// the oldest rows, and indicator/comparison replaces that cover only a middle slice of their window.
+const WINDOW_FIXTURE = "bars_window_12.json";
+const NEW_EXPECTED_KEYS: Record<string, string[]> = {
+  "bars_window_12.json": ["type", "op", "replay", "time", "closeTime", "open", "high", "low", "close", "volume",
+    "priceFormat", "hasMoreBefore", "hasMoreAfter", "limitReached"],
+  "prepend_page.json": ["type", "op", "replay", "time", "closeTime", "open", "high", "low", "close", "volume",
+    "priceFormat", "hasMoreBefore", "hasMoreAfter", "limitReached", "dropAfter"],
+  "append_with_drop.json": ["type", "op", "replay", "time", "closeTime", "open", "high", "low", "close", "volume", "dropBefore"],
+  "indicator_slice.json": ["type", "instanceId", "op", "replay", "time", "colors", "values", "meta",
+    "behindChart", "noScale", "barIndexOffset"],
+  "comparison_slice.json": ["type", "comparisonId", "op", "time", "value", "priceFormat"],
+};
+
 describe("chart stream golden fixtures", () => {
   it("freezes the field set of every item (a backend-only or wire-only field fails here)", () => {
-    for (const [name, keys] of Object.entries(EXPECTED_KEYS)) {
+    const expected = { ...EXPECTED_KEYS, ...NEW_EXPECTED_KEYS };
+    for (const [name, keys] of Object.entries(expected)) {
       expect(sorted(Object.keys(read<object>(name))), name).toEqual(sorted(keys));
     }
     // flows' update item carries the feed's forming row verbatim, and bars.row also has the orderflow columns;
@@ -202,5 +217,121 @@ describe("chart stream golden fixtures", () => {
     expect(feed.bars.time).toEqual([...replace.time, update.bar.time]);
     expect(feed.bars.close.at(-1)).toBe(update.bar.close);
     expect(feed.bars.time.at(-1)).toBe(update.bar.time);
+  });
+});
+
+// Phase 2A's items, built by the same real emitters once the backend builder lands them. They freeze the shapes the backend
+// sends for an incremental window: a whole prepend page with its tail drop, an append whose budget evicted the oldest rows,
+// and indicator/comparison replaces that cover only a middle slice of the window.
+describe("chart stream 2A fixtures: prepend, drops and slices", () => {
+  it("prepends a whole page, moves the indicator and comparison rows with it and applies its flags and format", () => {
+    const base = bars("bars_replace.json");
+    const item = bars("prepend_page.json");
+    const indicatorItem = indicator("indicator_replace.json");
+    const comparisonItem = comparison("comparison_replace.json");
+    expect(item.op).toBe("prepend");
+    expect(item.dropAfter).toBe(0);
+    expect(item.time.at(-1)!).toBeLessThan(base.time[0]);  // the page is older history, not a rewrite
+    expect(item.time).toHaveLength(2);
+
+    const feed = new ChartFeed();
+    feed.takeBars(copy(base));
+    feed.takeIndicator(copy(indicatorItem));
+    feed.takeComparison(copy(comparisonItem));
+    const heldBars = feed.bars;
+    feed.takeBars(copy(item));
+
+    expect(feed.bars).toBe(heldBars);  // in place: the chart's series read this object
+    expect(feed.bars.time).toEqual([...item.time, ...base.time]);
+    expect(feed.bars.close).toEqual([...item.close, ...base.close]);
+    expect(feed.bars.volume).toEqual([...item.volume, ...base.volume]);
+    expect(feed.priceFormat).toEqual(item.priceFormat);
+    expect([feed.hasMoreBefore, feed.hasMoreAfter, feed.limitReached]).toEqual([true, false, false]);
+    expect(feed.loaded).toBe(true);
+    expect(feed.completeWindow).toBe(true);
+    // Every row of the opening window moved right by the page; the rows the new page does not carry stay absent.
+    const indicatorHeld = feed.indicators.get(indicatorItem.instanceId)!;
+    expect(indicatorHeld.values.fast.slice(item.time.length)).toEqual(indicatorItem.values.fast);
+    expect(indicatorHeld.values.fast.slice(0, item.time.length)).toEqual(item.time.map(() => null));
+    expect(indicatorHeld.colors.fast.slice(0, item.time.length)).toEqual(item.time.map(() => "na"));
+    expect(indicatorHeld.barIndexOffset).toBe(item.time.length);
+    expect(feed.comparisons.get(comparisonItem.comparisonId)!.value.slice(item.time.length)).toEqual(comparisonItem.value);
+  });
+
+  it("appends newer rows and drops the oldest ones the append's dropBefore names", () => {
+    const base = bars("bars_replace.json");
+    const item = bars("append_with_drop.json");
+    const indicatorItem = indicator("indicator_replace.json");
+    const comparisonItem = comparison("comparison_replace.json");
+    expect(item.op).toBe("append");
+    expect(item.dropBefore).toBeGreaterThan(0);
+    expect(item.time[0]).toBeGreaterThan(base.time.at(-1)!);  // newer rows
+
+    const feed = new ChartFeed();
+    feed.takeBars(copy(base));
+    feed.takeIndicator(copy(indicatorItem));
+    feed.takeComparison(copy(comparisonItem));
+    const drop = item.dropBefore!;
+    feed.takeBars(copy(item));
+
+    expect(feed.bars.time).toEqual([...base.time.slice(drop), ...item.time]);
+    expect(feed.bars.close).toEqual([...base.close.slice(drop), ...item.close]);
+    expect(feed.hasMoreBefore).toBe(true);  // the evicted rows stay reachable by extending back
+    expect(feed.completeWindow).toBe(true);
+    const indicatorHeld = feed.indicators.get(indicatorItem.instanceId)!;
+    expect(indicatorHeld.values.fast).toEqual(indicatorItem.values.fast.slice(drop));
+    expect(indicatorHeld.barIndexOffset).toBe(drop);
+    expect(feed.comparisons.get(comparisonItem.comparisonId)!.value).toEqual(comparisonItem.value.slice(drop));
+  });
+
+  it("aligns an indicator replace that covers only a middle slice of the window", () => {
+    const item = indicator("indicator_slice.json");
+    const window = bars(WINDOW_FIXTURE);
+    expect(item.op).toBe("replace");
+    expect(item.time.length).toBeGreaterThan(0);
+    expect(item.time.length).toBeLessThan(window.time.length);  // a slice, not the whole window
+
+    const feed = new ChartFeed();
+    feed.takeBars(copy(window));
+    feed.takeIndicator(copy(item));
+    const held = feed.indicators.get(item.instanceId)!;
+
+    expect(held.values.fast).toHaveLength(window.time.length);
+    window.time.forEach((time, index) => {
+      const row = item.time.indexOf(time);
+      if (row >= 0) expect(held.values.fast[index], String(time)).toBe(item.values.fast[row]);
+      else expect(held.values.fast[index], String(time)).toBeNull();
+    });
+    // A middle slice: both ends of the window are gaps until a slice covering them arrives.
+    expect(held.values.fast[0]).toBeNull();
+    expect(held.values.fast.at(-1)).toBeNull();
+    expect(held.colors.fast[0]).toBe("na");
+    expect(held.meta).toEqual(item.meta);
+    expect([held.behindChart, held.noScale]).toEqual([false, false]);
+    // The emitter adds the slice's leading rows to barIndexOffset; by-time alignment takes them back out, so Pine's
+    // bar_index maps exactly as it would after a whole-window replace.
+    expect(held.barIndexOffset).toBe(0);
+  });
+
+  it("aligns a comparison replace that covers only a middle slice of the window", () => {
+    const item = comparison("comparison_slice.json");
+    const window = bars(WINDOW_FIXTURE);
+    expect(item.op).toBe("replace");
+    expect(item.time.length).toBeLessThan(window.time.length);
+
+    const feed = new ChartFeed();
+    feed.takeBars(copy(window));
+    feed.takeComparison(copy(item));
+    const held = feed.comparisons.get(item.comparisonId)!;
+
+    expect(held.value).toHaveLength(window.time.length);
+    window.time.forEach((time, index) => {
+      const row = item.time.indexOf(time);
+      if (row >= 0) expect(held.value[index], String(time)).toBe(item.value[row]);
+      else expect(held.value[index], String(time)).toBeNull();
+    });
+    expect(held.value[0]).toBeNull();
+    expect(held.value.at(-1)).toBeNull();
+    expect(held.priceFormat).toEqual(item.priceFormat);
   });
 });

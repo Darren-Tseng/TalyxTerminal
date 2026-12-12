@@ -39,6 +39,13 @@ EXPECTED_KEYS = {
     "comparison_append.json": {"type", "comparisonId", "op", "time", "value"},
     "comparison_update.json": {"type", "comparisonId", "op", "time", "value"},
     "update.json": {"type", "replay", "bar"},
+    # Phase 2A: the incremental window items and the sliced replaces (protocol 8.1-8.3).
+    "bars_window_12.json": BARS_ITEM | {"priceFormat", "hasMoreBefore", "hasMoreAfter", "limitReached"},
+    "prepend_page.json": BARS_ITEM | {"priceFormat", "hasMoreBefore", "hasMoreAfter", "limitReached", "dropAfter"},
+    "append_with_drop.json": BARS_ITEM | {"dropBefore"},
+    "indicator_slice.json": {"type", "instanceId", "op", "replay", "time", "colors", "values",
+                             "meta", "behindChart", "noScale", "barIndexOffset"},
+    "comparison_slice.json": {"type", "comparisonId", "op", "time", "value", "priceFormat"},
 }
 
 # flows' update item carries the feed's forming row verbatim, and bars.row also has the orderflow
@@ -102,6 +109,62 @@ def test_fixture_bytes_are_canonical(name: str, built) -> None:
         f"regenerate with: {REGENERATE}"
     )
     assert json.loads(text) == built[name]  # the bytes round-trip to the regenerated item
+
+
+def test_prepend_page_carries_only_the_new_older_rows(built) -> None:
+    """The prepend item names the new page and nothing else: the window behind it is already on the
+    stream, so a whole-window re-send (windowRows, a replace's rows) is exactly what 2A removed."""
+    item = built["prepend_page.json"]
+    window = built["bars_replace.json"]
+    step = stream_fixtures.STEP_MS
+    assert len(item["time"]) == stream_fixtures.PREPEND_STEP_COUNT == 2
+    assert item["time"][-1] + step == window["time"][0]  # the page ends right before the six rows
+    assert "windowRows" not in item and "start" not in item and "partial" not in item
+    assert item["dropAfter"] == 0 and item["hasMoreBefore"] is True and item["hasMoreAfter"] is False
+    assert item["priceFormat"] == stream_fixtures.PRICE_FORMAT  # this step changed the format
+
+
+def test_prepend_carries_its_price_format_only_when_it_changed(built) -> None:
+    """The frozen page is the changed-format case; an unchanged format adds no field to the item."""
+    frozen = built["prepend_page.json"]
+    older = stream_fixtures._bars_at(stream_fixtures.PREPEND_TIMES, first_open=99.0)
+    window = {name: older[name] + stream_fixtures._main_columns()[name] for name in
+              ("time", "closeTime", "open", "high", "low", "close", "volume")}
+    feed = stream_fixtures._feed(window)
+    flow = stream_fixtures._flow(feed)
+    flow.sent_price_format = dict(stream_fixtures.PRICE_FORMAT)  # the stream already carries this format
+    flow.on_prepended(feed, len(stream_fixtures.PREPEND_TIMES), 0)
+    assert stream_fixtures._sent(flow) == {key: value for key, value in frozen.items() if key != "priceFormat"}
+
+
+def test_append_with_drop_names_the_rows_and_the_oldest_rows_it_evicted(built) -> None:
+    """An append at the resident budget carries the new rows and dropBefore: the frontend drops
+    that many oldest rows and appends, instead of learning it from a whole-window replace."""
+    item = built["append_with_drop.json"]
+    rows = stream_fixtures._main_columns()
+    assert item["op"] == "append" and item["dropBefore"] == 2
+    assert item["time"] == rows["time"][6:8]
+    assert item["close"] == rows["close"][6:8]
+    # Nothing evicted means no field: the frozen pre-2A append fixture stays byte-identical.
+    assert "dropBefore" not in built["bars_append.json"] and "dropBefore" not in built["bars_splice.json"]
+
+
+def test_slice_fixtures_cover_the_middle_of_their_window(built) -> None:
+    """Both replaces carry a middle slice: rows [1, 11) of the twelve-bar window, no new field, and
+    the indicator's barIndexOffset moved by the one leading row the slice dropped (2A alignment)."""
+    window = built["bars_window_12.json"]
+    for name in ("indicator_slice.json", "comparison_slice.json"):
+        item = built[name]
+        assert item["time"] == window["time"][1:-1]
+        assert len(item["time"]) == stream_fixtures.SLICE_WINDOW - 2
+        assert item["time"][0] > window["time"][0]  # a gap on the old side
+        assert item["time"][-1] < window["time"][-1]  # ... and on the new side
+    indicator = built["indicator_slice.json"]
+    assert indicator["barIndexOffset"] == 1  # engine 0 + the leading row sliced away
+    assert len(indicator["values"]["fast"]) == len(indicator["time"])
+    assert len(indicator["colors"]["slow"]) == len(indicator["time"])
+    # No new alignment field: the item's own time array is what tells the reader its rows.
+    assert set(indicator) == set(EXPECTED_KEYS["indicator_slice.json"])
 
 
 def test_split_replace_pieces_reassemble_the_whole_item(built) -> None:

@@ -7,7 +7,11 @@ import type { PriceFormat } from "./engine/precision";
 import type { ChartItem } from "./wire";
 
 export type FeedEvent =
-  | { kind: "bars"; replace: boolean }
+  /** A window change. `replace` means the series are set again from the feed (a new window, or a row inserted before the
+      forming bar). Otherwise the rows moved in place and the shift fields say how: `prepended` rows were inserted at the
+      oldest end, `droppedBefore` oldest rows are gone, and `droppedAfter` newest closed rows are gone (a `prepend`
+      applying the sliding budget's evictions). Omitted means zero. */
+  | { kind: "bars"; replace: boolean; prepended?: number; droppedBefore?: number; droppedAfter?: number }
   | { kind: "format" }
   /** `from`: the first row that changed (rows may arrive a frame after their bar). */
   | { kind: "indicator"; id: string; rebuild: boolean; drawings: boolean; from: number }
@@ -74,6 +78,9 @@ export class ChartFeed {
     const wasComplete = this.completeWindow;
     const rows: Bars = { time: item.time, closeTime: item.closeTime, open: item.open, high: item.high, low: item.low, close: item.close, volume: item.volume };
     let insertedBeforeForming = false;
+    let prepended = 0;
+    let droppedBefore = 0;
+    let droppedAfter = 0;
     if (item.op === "replace") {
       // Indicator and comparison rows line up with the old window: until their own replace for this window arrives, each
       // row stands at its bar's place in the new one (Market's newest page, then its whole window: nothing blinks out), and
@@ -102,33 +109,72 @@ export class ChartFeed {
       this.hasForming = false;
       truncateBars(this.bars, item.start!);
       appendBars(this.bars, rows);
+    } else if (item.op === "prepend") {
+      // A prepend is a whole page (the backend never splits one): insert its rows at the oldest end in place — the bars
+      // object is shared with indicator views, so it is never replaced — then drop the rows the sliding budget evicted at
+      // the newest end. The forming bar is stripped first so a tail drop counts closed bars, exactly like an append.
+      this.stripForming();
+      const closed = this.bars.time.length;
+      prepended = rows.time.length;
+      prependBars(this.bars, rows);
+      shiftRowsBefore(this.indicators, this.comparisons, prepended);
+      droppedAfter = Math.min(closed, Math.max(0, item.dropAfter ?? 0));
+      if (droppedAfter > 0) {
+        for (const column of barsColumns(this.bars)) column.splice(column.length - droppedAfter, droppedAfter);
+        // Indicator and comparison rows are aligned to the bars: drop the rows of the evicted newest bars. A forming row
+        // to re-apply sits after them and is not evicted, so the same count comes off at the shifted place.
+        for (const data of this.indicators.values()) {
+          for (const column of [...Object.values(data.values), ...Object.values(data.colors)]) column.splice(closed + prepended - droppedAfter, droppedAfter);
+        }
+        for (const data of this.comparisons.values()) data.value.splice(closed + prepended - droppedAfter, droppedAfter);
+      }
+      if (item.priceFormat) this.priceFormat = item.priceFormat;
+      this.hasMoreBefore = item.hasMoreBefore === true;
+      this.hasMoreAfter = item.hasMoreAfter === true;
+      this.limitReached = item.limitReached === true;
+      // A prepend is never split, so the whole-window row count a split replace announced moves with the rows added and
+      // dropped here: a completed window stays complete, and a split replace still waits for the pieces it is missing.
+      this.windowRows = Math.max(0, this.windowRows + prepended - droppedAfter);
+      this.applyForming();
     } else {
       const hadForming = this.hasForming;
       this.stripForming();
+      const before = this.bars.time.length;
       const lastClosed = this.bars.time.length ? this.bars.time[this.bars.time.length - 1] : -Infinity;
       for (let index = 0; index < rows.time.length; index++) {
         if (rows.time[index] < lastClosed) continue;
         putBar(this.bars, barAt(rows, index));
       }
-      let trimmed = false;
-      const drop = this.bars.time.length - MAX_BARS;
+      // `dropBefore` is the sliding budget evicting the oldest rows; the local MAX_BARS cap does the same when the backend
+      // did not (or could not) trim, so both are one front drop.
+      const drop = Math.max(Math.max(0, item.dropBefore ?? 0), this.bars.time.length - MAX_BARS);
       if (drop > 0) {
-        for (const col of [this.bars.time, this.bars.closeTime, this.bars.open, this.bars.high, this.bars.low, this.bars.close, this.bars.volume]) {
-          col.splice(0, drop);
-        }
+        const remove = Math.min(drop, this.bars.time.length);
+        droppedBefore = remove;
+        for (const column of barsColumns(this.bars)) column.splice(0, remove);
         for (const data of this.indicators.values()) {
-          for (const col of Object.values(data.values)) col.splice(0, drop);
-          for (const col of Object.values(data.colors)) col.splice(0, drop);
-          data.barIndexOffset = (data.barIndexOffset ?? 0) + drop;
+          for (const column of Object.values(data.values)) column.splice(0, remove);
+          for (const column of Object.values(data.colors)) column.splice(0, remove);
+          data.barIndexOffset = (data.barIndexOffset ?? 0) + remove;
         }
-        for (const data of this.comparisons.values()) data.value.splice(0, drop);
+        for (const data of this.comparisons.values()) data.value.splice(0, remove);
         this.hasMoreBefore = true;  // dropped oldest rows stay reachable: extend() re-fetches them (no limit)
-        trimmed = true;
       }
+      const appended = this.bars.time.length - before;
       this.applyForming();
-      insertedBeforeForming = trimmed || (hadForming && this.hasForming);
+      // Outside a split the window's whole-row count moves with the rows appended and the oldest rows dropped; while a split
+      // replace is still arriving the pieces are its own rows and must not complete it early.
+      if (wasComplete) this.windowRows = Math.max(0, this.windowRows + appended - droppedBefore);
+      // A row inserted before the forming bar moves only the last rows: listeners cannot follow that as a window shift.
+      insertedBeforeForming = hadForming && this.hasForming;
     }
-    this.emit({ kind: "bars", replace: item.op === "replace" || insertedBeforeForming || !wasComplete && this.completeWindow });
+    this.emit({
+      kind: "bars",
+      replace: item.op === "replace" || insertedBeforeForming || (!wasComplete && this.completeWindow),
+      prepended: prepended || undefined,
+      droppedBefore: droppedBefore || undefined,
+      droppedAfter: droppedAfter || undefined,
+    });
   }
 
   /** Market's price increment arrived after the bars: the format changes, the bars stay. */
@@ -232,10 +278,22 @@ export class ChartFeed {
   takeComparison(item: ComparisonItem): void {
     let from = 0;
     if (item.op === "replace") {
+      // 2A sends a replace of only a slice: align its rows to the bars by time, like takeIndicator, so the values it does
+      // not carry stay absent (null) around it. An unsplit whole window keeps the rows it came with.
+      let value = item.value;
+      const barCount = this.bars.time.length;
+      if (barCount > 0 && item.time.length > 0 && (item.time.length !== barCount || item.time[0] !== this.bars.time[0])) {
+        const aligned = new Array<number | null>(barCount).fill(null);
+        for (let row = 0; row < item.time.length; row++) {
+          const index = this.rowOf(item.time[row]);
+          if (index >= 0) aligned[index] = item.value[row];
+        }
+        value = aligned;
+      }
       // The same object stays: a comparison line drawn from it keeps reading it.
       const data = this.comparisons.get(item.comparisonId);
-      if (data) Object.assign(data, { value: item.value, priceFormat: item.priceFormat! });
-      else this.comparisons.set(item.comparisonId, { value: item.value, priceFormat: item.priceFormat! });
+      if (data) Object.assign(data, { value, priceFormat: item.priceFormat! });
+      else this.comparisons.set(item.comparisonId, { value, priceFormat: item.priceFormat! });
     } else {
       const data = this.comparisons.get(item.comparisonId);
       if (!data) return;
@@ -276,6 +334,37 @@ export class ChartFeed {
     }
     return -1;
   }
+}
+
+/** The seven per-row columns of a window, in bars.row's order. */
+function barsColumns(bars: Bars): (number | null)[][] {
+  return [bars.time, bars.closeTime, bars.open, bars.high, bars.low, bars.close, bars.volume];
+}
+
+/** A prepend page's rows, in front of the window's first row. In place: the bars object is shared with indicator views. */
+function prependBars(target: Bars, added: Bars): void {
+  target.time.splice(0, 0, ...added.time);
+  target.closeTime.splice(0, 0, ...added.closeTime);
+  target.open.splice(0, 0, ...added.open);
+  target.high.splice(0, 0, ...added.high);
+  target.low.splice(0, 0, ...added.low);
+  target.close.splice(0, 0, ...added.close);
+  target.volume.splice(0, 0, ...added.volume);
+}
+
+/** Indicator and comparison rows are aligned to the bars by row index: rows inserted before the window move every row
+    right by the same count, and the rows they lack stay absent (null values, "na" colours) until their own item arrives.
+    Pine's bar_index drawings move with the rows too, so barIndexOffset grows by the inserted count. */
+function shiftRowsBefore(indicators: Map<string, IndicatorData>, comparisons: Map<string, ComparisonData>, count: number): void {
+  if (count <= 0) return;
+  const values = new Array<number | null>(count).fill(null);
+  const colors = new Array<unknown>(count).fill("na");
+  for (const data of indicators.values()) {
+    for (const column of Object.values(data.values)) column.splice(0, 0, ...values);
+    for (const column of Object.values(data.colors)) column.splice(0, 0, ...colors);
+    data.barIndexOffset = (data.barIndexOffset ?? 0) + count;
+  }
+  for (const data of comparisons.values()) data.value.splice(0, 0, ...values);
 }
 
 /** Where each old bar time stands among the new times (-1: not there); both ascend. */
