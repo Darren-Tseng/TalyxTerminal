@@ -342,6 +342,14 @@ export class ChartNavigationController {
     };
   }
 
+  /** Whether the view keeps its slot (anchor bar + logical offset) rather than its right margin across a window change. A
+      view that reaches past the newest bar (`right < 0`: the max zoom-out case, where the visible span is wider than the
+      window it sits on) reads as "following", but its place is still the slot — anchoring it by the right margin moves it
+      right by every row a window adds. So it counts as slot-anchored even when nothing was prepended. */
+  private anchorsBySlot(keep: TimeWindow, grewOlder: boolean): boolean {
+    return !keep.following || grewOlder || keep.right < 0;
+  }
+
   /** The logical `from` the kept view lands on in the bars now on the scale: the kept slot offset from the old
       first bar, shifted by that bar's index in the new window. Exact for prepends (the backfill case) and inside
       the runway, where a time-based anchor would extrapolate. Null when the anchor bar is gone (a forward slide
@@ -351,7 +359,7 @@ export class ChartNavigationController {
       (which would otherwise read as "following" and be dragged right by every prepended row). */
   restoredFrom(keep: TimeWindow, grewOlder = false): number | null {
     if (keep.fromLogical === null || keep.anchorTime === null) return null;
-    if (keep.following && !grewOlder) return null;
+    if (!this.anchorsBySlot(keep, grewOlder)) return null;
     const times = this.host.getBars().time;
     const at = upperBound(times, keep.anchorTime) - 1;
     return at >= 0 && times[at] === keep.anchorTime ? at + keep.fromLogical : null;
@@ -362,7 +370,7 @@ export class ChartNavigationController {
     this.anchoredShort = false;
     this.preShortSpacing = null;
     const last = this.host.getBars().time.length - 1;
-    const target = this.restoredFrom(keep, grewOlder) ?? ((keep.following && !grewOlder) || keep.from === null
+    const target = this.restoredFrom(keep, grewOlder) ?? (!this.anchorsBySlot(keep, grewOlder) || keep.from === null
       ? last - keep.right - keep.width
       : this.host.getTimeMap().toLogical(keep.from));
     // A window that dropped the bars the view was on cannot restore the old slot: the view shows the newest bars the
