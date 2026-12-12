@@ -5,7 +5,7 @@
      outside it stay on the time scale as whitespace, so logical indexes are bar indexes everywhere. Lightweight Charts
      walks every row of a series on each paint after a data change, so 8 live charts of 10,000 bars would cost ~100 ms a
      tick — the window keeps the main series to five visible spans of rows (T2), and a prepend of older bars pays only
-     for the rows that enter it.
+     for the rows that enter the main series (the whitespace series is still rebuilt with the window, as before 2A).
    - Following the newest bar and pointer-anchored wheel zoom are done here (the engine's own wheel handling is off;
      the view stops following once the right end is whitespace, engine spike pitfalls 5 and 6). */
 import {
@@ -347,8 +347,13 @@ export class ChartView implements DrawingSurface {
     const grow = first < this.firstRow || last > this.lastRow;
     const shrink = first > this.firstRow || last < this.lastRow;
     const oldFirst = this.firstRow, oldLast = this.lastRow;
-    // Both edges' rows: a shrinking edge hands its rows to the whitespace, a growing edge takes its rows from it.
-    if (shrink) this.setWhitespace(Math.max(first, oldFirst), Math.min(last, oldLast));
+    // Both edges' rows: a shrinking edge hands its rows to the whitespace, a growing edge takes its rows from it. Only an
+    // overlapping move can be handed over in one step: for a disjoint window (reset view, go to date, a keep-centre
+    // timeframe switch, a jump to the latest bar) the intersection is inverted, and every row the new window takes is
+    // already on the whitespace series, so the handover is skipped and the main series switches straight to it below.
+    if (shrink && Math.max(first, oldFirst) < Math.min(last, oldLast)) {
+      this.setWhitespace(Math.max(first, oldFirst), Math.min(last, oldLast));
+    }
     this.firstRow = first;
     this.lastRow = last;
     this.main.setData(this.allPoints());

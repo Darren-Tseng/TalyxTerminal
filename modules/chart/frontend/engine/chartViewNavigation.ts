@@ -45,7 +45,8 @@ export function centeredRange(
 
 /** Rows the series hold beyond each edge of the view, in visible spans: the series window is the visible range plus two
     spans on each side, so the main series never holds more than five visible spans of rows (T2) whatever the resident
-    window. A prepend pays only for the rows it brings into that window, and a pan pays for one span of rows. */
+    window. A prepend pays only for the rows it brings into the main series (the whitespace series is rebuilt with the window,
+  as before 2A), and a pan pays for one span of rows. */
 export const WINDOW_SLACK_SPANS = 2;
 
 /** The rows the main series hold around a visible range, as indexes into the bars: `[first, last)`. The window ends at

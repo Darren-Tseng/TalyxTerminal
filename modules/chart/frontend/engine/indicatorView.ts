@@ -40,6 +40,9 @@ export interface IndicatorData {
   noScale: boolean;
   /** True once at least one replace frame has arrived for the current symbol/window (distinguishes pure-drawing scripts from loading). */
   received?: boolean;
+  /** The time range the last replace carried when it was a slice (phase 2A); null/absent when it covered the whole window.
+      Rows outside it are absent on purpose (not missing data), which the legend's notes must not misread. */
+  coverage?: { from: number; to: number } | null;
 }
 
 export interface IndicatorPlacement {

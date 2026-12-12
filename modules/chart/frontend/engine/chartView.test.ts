@@ -645,6 +645,24 @@ describe("two-sided series window (T2)", () => {
     expect(whitespace[model.firstRow - 1].time).toBe(live.time[model.firstRow - 1]);
   });
 
+  it("moves to a disjoint window without handing the whitespace an inverted range (ascending times only)", () => {
+    const bars = windowBars(10_000);
+    const { model, whitespaceData } = windowHarness({
+      bars, firstRow: 400, lastRow: 600, applied: 10_000, range: { from: 450, to: 550 }, following: false,
+    });
+    // A jump far past the current window (reset view, go to date, a keep-centre switch, jump to latest): the new window
+    // shares no row with the old one. Every setData the whitespace gets must still be strictly ascending — Lightweight
+    // Charts asserts it in development builds and the scale is built from it.
+    model.placeWindow(6_000, 6_200, false);
+    expect(whitespaceData.length).toBeGreaterThan(0);
+    for (const data of whitespaceData) {
+      for (let index = 1; index < data.length; index++) expect(data[index].time).toBeGreaterThan(data[index - 1].time);
+    }
+    // And the window did move to the new range.
+    expect(model.firstRow).toBeGreaterThan(5_000);
+    expect(model.lastRow).toBeGreaterThan(model.firstRow);
+  });
+
   it("applies the rows when a prepend enters the window, keeping the slot (round-10 zoom-out regression)", () => {
     // A head-pinned view wider than the window at max zoom-out: the window is pinned at row 0, so older rows land inside it.
     const bars = windowBars(180);
