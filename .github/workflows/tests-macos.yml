@@ -53,7 +53,7 @@ jobs:
         run: npm --prefix web test
 
       - name: Python unit tests
-        run: .venv/bin/python -m pytest tests/unit -n 4 -m "not timing"
+        run: .venv/bin/python -m pytest tests/unit scripts/release -n 4 -m "not timing"
 
       - name: Timing-sensitive tests
         # The perf budgets are calibrated for a quiet machine; a shared runner misses them by a few

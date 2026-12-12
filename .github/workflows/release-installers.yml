@@ -63,7 +63,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $py = (uv python find --system --managed-python --no-project 3.13).Trim()
-          & $py -B scripts/release.py fetch-attachments --tag $env:TAG_NAME
+          & $py -B -m scripts.release fetch-attachments --tag $env:TAG_NAME
 
       - name: Build full and update Windows installers
         shell: pwsh
@@ -78,7 +78,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $py = (uv python find --system --managed-python --no-project 3.13).Trim()
-          & $py -B scripts/release.py upload --tag $env:TAG_NAME
+          & $py -B -m scripts.release upload --tag $env:TAG_NAME
 
   build-macos:
     runs-on: macos-15
@@ -119,7 +119,7 @@ jobs:
       - name: Fetch locked Nautilus runtime attachments
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 -B scripts/release.py fetch-attachments --tag "$TAG_NAME"
+        run: python3 -B -m scripts.release fetch-attachments --tag "$TAG_NAME"
 
       - name: Import the Developer ID certificate
         env:
@@ -170,7 +170,7 @@ jobs:
       - name: Upload macOS assets to the draft release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 -B scripts/release.py upload --tag "$TAG_NAME"
+        run: python3 -B -m scripts.release upload --tag "$TAG_NAME"
 
   publish:
     needs: [build-windows, build-macos]
@@ -186,4 +186,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG_NAME: ${{ inputs.tag }}
-        run: python3 -B scripts/release.py publish --tag "$TAG_NAME" --publish "${{ inputs.publish }}"
+        run: python3 -B -m scripts.release publish --tag "$TAG_NAME" --publish "${{ inputs.publish }}"

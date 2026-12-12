@@ -240,8 +240,8 @@ the unit suite, `ruff`, the contract check and the strict translation check. The
 only on a manual dispatch: their performance budgets are calibrated for a quiet machine.
 
 `.github/workflows/release-installers.yml` builds both platforms for a release tag: `build-windows` and
-`build-macos` each download the locked Nautilus attachments for their platform (`scripts/release.py
-fetch-attachments`), build, and upload their assets to the draft release (`scripts/release.py upload`); `publish`
+`build-macos` each download the locked Nautilus attachments for their platform (`python -m scripts.release
+fetch-attachments`), build, and upload their assets to the draft release (`python -m scripts.release upload`); `publish`
 checks that both platforms' assets are attached and verified, publishes the draft and probes every public download
 URL. The macOS job is ad-hoc signed unless these repository secrets are set:
 
@@ -255,6 +255,6 @@ URL. The macOS job is ad-hoc signed unless these repository secrets are set:
 With the certificate but without the notary credentials the app is signed and the DMG is not notarized (the job
 logs a warning); with neither it is ad-hoc signed.
 
-The workflow checks out the release tag for the build, so the tag must contain `scripts/release.py`; cut release
+The workflow checks out the release tag for the build, so the tag must contain `scripts/release/`; cut release
 tags after this workflow is on `main`.
 

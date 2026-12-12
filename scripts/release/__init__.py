@@ -9,7 +9,7 @@ Three commands, run by the release workflow on the platform that builds the inst
   download URL is probed.
 
 The release is the one with ``--tag``; the repository and token come from ``GITHUB_REPOSITORY`` and ``GH_TOKEN``.
-``scripts/release.py`` is deliberately standard-library only, so the release jobs need no project environment."""
+``scripts/release`` is deliberately standard-library only, so the release jobs need no project environment."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 RUNTIME = ROOT / "modules/quant/runtime"
 OUT = ROOT / "output/installer"
 API = "https://api.github.com/repos/{}"
