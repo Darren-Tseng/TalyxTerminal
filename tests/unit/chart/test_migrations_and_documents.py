@@ -512,10 +512,15 @@ def test_flows_backfill_releases_all_pinned_feeds_on_error_and_close_is_reentran
 
         flow.switch_feed = fake_switch
         flow.follow_indicators = fake_follow_indicators
+        # The flow is built with __new__: finish_backfill's window items need a real feed, and have their own
+        # tests; what this test asserts is the cleanup around a failed backfill and that the window still finishes.
+        finished: list[str] = []
+        flow.finish_backfill = lambda: finished.append("finish")
 
         with pytest.raises(RuntimeError, match="base release failed"):
             await flow.backfill(to=None, bars=50)
         assert released == ["base", "extended"]
+        assert finished == ["finish"]
         assert base.users == 1
         assert extended.users == 1
 
