@@ -9,7 +9,7 @@ import type { IChartApiBase, ISeriesApi, SeriesType } from "lightweight-charts";
 const COLORS: ChartColors = {
   background: "#000", text: "#fff", textStrong: "#fff", textMuted: "#888", grid: "#111", font: "sans-serif", fontSize: 12,
   vertGrid: "#111", horzGrid: "#111", crosshair: "#888", crosshairLabel: "#222",
-  separator: "#222", watermark: "#333", accent: "#f90", tooltipFill: "#111", clear: "transparent", handleFill: "#000",
+  separator: "#222", accent: "#f90", tooltipFill: "#111", clear: "transparent", handleFill: "#000",
   up: "#0f0", down: "#f00", borderUp: "#0f0", borderDown: "#f00", wickUp: "#0f0", wickDown: "#f00",
   series: ["#f90"],
 };

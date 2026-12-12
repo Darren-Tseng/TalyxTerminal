@@ -915,7 +915,6 @@
   "Symbol last price line": "品种最新价线",
   "Symbol match": "品种匹配",
   "Symbol search": "搜索品种",
-  "Symbol watermark": "品种水印",
   "Symbol {symbol} not found": "找不到品种 {symbol}",
   "Symbol, name or code": "代码、名称或标识",
   "Symbols": "品种",
@@ -1193,5 +1192,5 @@
   "{value}% YoY": "同比 {value}%",
   "{value}px": "{value} 像素",
   "Give exactly one of to, bars and after": "to、bars、after 三者须恰选其一",
-  "No earlier data": "没有更早的数据"
+  "No earlier K-lines": "没有更早的 K 线"
 }

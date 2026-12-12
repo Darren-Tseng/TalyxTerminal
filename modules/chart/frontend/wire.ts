@@ -23,7 +23,7 @@ export interface Projection { source: "close" | "ohlc"; boxSize?: number | null;
 
 export interface Appearance {
   up?: string; down?: string; borderUp?: string; borderDown?: string; wickUp?: string; wickDown?: string;
-  background?: string; vertGrid?: boolean; horzGrid?: boolean; watermark?: boolean;
+  background?: string; vertGrid?: boolean; horzGrid?: boolean;
 }
 
 export interface FootprintSettings {

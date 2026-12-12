@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ModuleContext } from "@talyx/sdk";
-import { fetchOlderHistory, forwardChartHistory, historyWatermarkAlign, historyWatermarkText, nextBackfillBars, type HistoryHost } from "./bindingHistory";
+import { fetchOlderHistory, forwardChartHistory, historyStartVisible, nextBackfillBars, reachedHistoryStart, type HistoryHost } from "./bindingHistory";
 import { ChartFeed } from "../feed";
 import { clearDataLoading, setDataLoading, store, upsertAlert, type ChartEntry } from "../store";
 import type { Alert, ChartDocument, ChartState } from "../wire";
@@ -139,43 +139,32 @@ describe("dataLoading lifecycle and alert revision upsert", () => {
     expect(store.getState().charts.c1.focus).toBeNull();
   });
 
-  it("adds the no-earlier-data note to the watermark only at the far end of history", () => {
-    const base = { base: "BTCUSDT, 1M", loaded: true, hasMoreBefore: false, limitReached: false };
-    expect(historyWatermarkText({ ...base, from: -5 })).toContain("BTCUSDT, 1M");
-    expect(historyWatermarkText({ ...base, from: -5 })).toContain("No earlier data");
-    expect(historyWatermarkText({ ...base, from: 0 })).toContain("No earlier data");
-    expect(historyWatermarkText({ ...base, from: 5 })).toBe("BTCUSDT, 1M");
-    expect(historyWatermarkText({ ...base, hasMoreBefore: true, from: -5 })).toBe("BTCUSDT, 1M");
-    expect(historyWatermarkText({ ...base, loaded: false, from: -5 })).toBe("BTCUSDT, 1M");
-    expect(historyWatermarkText({ ...base, partial: true, from: -5 })).toBe("BTCUSDT, 1M");
-    expect(historyWatermarkText({ ...base, limitReached: true, from: -5 })).toBe("BTCUSDT, 1M");
-    expect(historyWatermarkText({ ...base, from: null })).toBe("BTCUSDT, 1M");
-    expect(historyWatermarkText({ ...base, base: null, from: -5 })).toBe("No earlier data");
-    expect(historyWatermarkText({ ...base, base: null, from: 5 })).toBeNull();
+  it("shows the start-of-history edge only once nothing older exists and the bars are loaded", () => {
+    const base = { loaded: true, hasMoreBefore: false, limitReached: false, hasBars: true };
+    expect(reachedHistoryStart(base)).toBe(true);
+    expect(reachedHistoryStart({ ...base, loaded: false })).toBe(false);
+    expect(reachedHistoryStart({ ...base, partial: true })).toBe(false);
+    expect(reachedHistoryStart({ ...base, hasMoreBefore: true })).toBe(false);
+    expect(reachedHistoryStart({ ...base, limitReached: true })).toBe(false);
+    expect(reachedHistoryStart({ ...base, hasBars: false })).toBe(false);
+    expect(historyStartVisible(false, base)).toBe(true);
+    expect(historyStartVisible(true, base)).toBe(false);
   });
 
-  it("puts the watermark at the left edge only while the view is in the blank runway", () => {
-    expect(historyWatermarkAlign(-5)).toBe("left");
-    expect(historyWatermarkAlign(-0.2)).toBe("left");
-    expect(historyWatermarkAlign(0)).toBe("center");
-    expect(historyWatermarkAlign(5)).toBe("center");
-    expect(historyWatermarkAlign(null)).toBe("center");
-  });
-
-  it("re-derives the watermark when a fetch settles at the start with nothing loaded", async () => {
+  it("re-derives the start-of-history edge when a fetch settles at the start with nothing loaded", async () => {
     const { feed, doc } = seedChart("s1");
-    const updateWatermark = vi.fn();
+    const updateHistoryStart = vi.fn();
     const ctx = {
       routes: { fetch: vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ loaded: 0, reachedStart: true, limitReached: false, hasMoreAfter: false }) })) },
     } as unknown as ModuleContext;
     const host: HistoryHost & { disposed: boolean } = {
       ctx, chartId: "c1", document: doc, barsSeries: "s1", view: null,
-      disposed: false, backfilling: false, showFocus: vi.fn(), fetchOlder: vi.fn(), updateWatermark,
+      disposed: false, backfilling: false, showFocus: vi.fn(), fetchOlder: vi.fn(), updateHistoryStart,
     };
     fetchOlderHistory(host, { bars: 500 });
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(feed.hasMoreBefore).toBe(false);
-    expect(updateWatermark).toHaveBeenCalledTimes(1);
+    expect(updateHistoryStart).toHaveBeenCalledTimes(1);
   });
 
   it("upserts updated alert revisions immediately without regressing newer revisions", () => {

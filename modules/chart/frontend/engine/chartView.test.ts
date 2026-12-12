@@ -256,7 +256,7 @@ describe("ChartView navigation, barcolor, scale margins, and custom series", () 
       up: "#00aa00", down: "#aa0000", borderUp: "#00aa00", borderDown: "#aa0000",
       wickUp: "#00aa00", wickDown: "#aa0000", background: "#000000", text: "#ffffff",
       textMuted: "#888888", vertGrid: "#111", horzGrid: "#111", separator: "#222",
-      crosshair: "#333", crosshairLabel: "#444", watermark: "#555", accent: "#666",
+      crosshair: "#333", crosshairLabel: "#444", accent: "#666",
       handleFill: "#fff", series: ["#123456"], fontSize: 12, font: "sans-serif",
     } as ChartColors;
     const point = mainPoint("hlc_area", {

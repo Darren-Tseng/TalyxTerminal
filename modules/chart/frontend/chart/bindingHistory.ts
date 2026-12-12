@@ -24,32 +24,23 @@ export function nextBackfillBars(currentRows: number): number {
 
 export type HistoryRange = { to: number } | { bars: number } | { after: number } | { ahead: number };
 
-export interface HistoryWatermarkState {
-  /** The symbol watermark text, or null when the Canvas watermark setting is off. */
-  base: string | null;
+export interface HistoryStartState {
   loaded: boolean;
   partial?: boolean;
   hasMoreBefore: boolean;
   limitReached: boolean;
-  /** Logical from of the view (negative inside the left runway), or null when unreadable. */
-  from: number | null;
+  hasBars: boolean;
 }
 
-/** The pane watermark: at the far end of history (loaded window, nothing earlier to fetch, view at or left of
-    the first bar) the "No earlier data" note rides along so the blank runway says why it is blank;
-    anywhere else the plain symbol watermark (or none) shows. */
-export function historyWatermarkText(state: HistoryWatermarkState): string | null {
-  const atStart = state.loaded && !state.partial && !state.hasMoreBefore && !state.limitReached
-    && state.from !== null && state.from < 1;
-  if (!atStart) return state.base;
-  const note = t("No earlier data");
-  return state.base ? state.base + " \u00b7 " + note : note;
+/** Whether the loaded window has reached the true beginning of the instrument's history: Market has nothing
+    older to fetch, so the first bar is the chart's left boundary (the start-of-history edge is drawn there). */
+export function reachedHistoryStart(state: HistoryStartState): boolean {
+  return state.loaded && !state.partial && !state.hasMoreBefore && !state.limitReached && state.hasBars;
 }
 
-/** Where the watermark sits: at the left edge while the view is left of the first bar (the blank runway), so the note
-    reads in the empty space where the bars will land, and centred over the pane everywhere else. */
-export function historyWatermarkAlign(from: number | null): "left" | "center" {
-  return from !== null && from < 0 ? "left" : "center";
+/** Whether the start-of-history edge is drawn: at the true start of history, but never over a replay's bounded window. */
+export function historyStartVisible(replayActive: boolean, state: HistoryStartState): boolean {
+  return !replayActive && reachedHistoryStart(state);
 }
 
 /** Whether prices for this asset class are strictly non-negative so Y-axis auto margins should not show negative ticks. */
@@ -79,9 +70,9 @@ export interface HistoryHost {
   backfilling: boolean;
   backfillToken?: number;
   showFocus(): void;
-  /** Re-derive the pane watermark after a history fetch settles (a loaded: 0 answer changes hasMoreBefore
+  /** Re-derive the start-of-history edge after a history fetch settles (a loaded: 0 answer changes hasMoreBefore
       without any new window, so no range event follows). */
-  updateWatermark?(): void;
+  updateHistoryStart?(): void;
   settleKeepCenter?(completedRange?: HistoryRange, failed?: boolean): void;
   fetchOlder(range: HistoryRange): void;
   onNotice?(title: string, detail: string): void;
@@ -176,8 +167,8 @@ export function fetchOlderHistory(host: HistoryHost, range: HistoryRange): void 
       }
       host.settleKeepCenter?.(range, false);
       // After the settle: a loaded: 0 answer changed hasMoreBefore without any new window or range event,
-      // so the watermark re-derives here (in the real binding the settle centering may already have done so).
-      host.updateWatermark?.();
+      // so the start-of-history edge re-derives here (in the real binding the settle centering may already have done so).
+      host.updateHistoryStart?.();
     }
   }).catch(error => {
     const current = chartEntry(host.chartId)?.feed;
