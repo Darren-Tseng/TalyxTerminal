@@ -1,7 +1,9 @@
 # Chart private stream protocol (frozen baseline, 2026-12-12)
 
-**Status:** baseline of the shapes *before* the data-window second stage. Phase 2A changes this document in the same
-commit as `modules/chart/frontend/wire.ts` and the backend emitters; the golden fixtures below are the drift guard.
+**Status:** §1–§7 are the baseline of the shapes *before* the data-window second stage (round 12, 2026-12-12); §8 is
+phase 2A as implemented on 2026-12-12. Protocol changes land in the same commit as `modules/chart/frontend/wire.ts`
+and the backend emitters; the golden fixtures below are the drift guard (the five 2A fixtures are listed in the
+fixtures README).
 
 This stream is **hand-mirrored, not generated**: `modules/chart/backend/{flows,streams}.py` emit it and
 `modules/chart/frontend/{wire,feed}.ts` read it. Nothing in `public/` covers it, so a field added on one side and not
@@ -72,7 +74,7 @@ indicators ≈19 MB / 12–18 frames; the main series holds up to 100,000 rows a
 `setData`. Phase 0 re-measures all of this with `scripts/perf_chart_window.py` on the integrated base and records the
 JSON under `output/perf/`.
 
-## 5. What phase 2A changes (planned, not in this baseline)
+## 5. What phase 2A changes (implemented 2026-12-12; §8 has the final shapes)
 
 - `bars` gains `op: "prepend"` carrying only the newly loaded older rows plus `dropAfter` (newest rows the sliding
   budget evicted); `append` gains `dropBefore` symmetrically. A `prepend` page is emitted whole (10,000 rows ≈ 0.6 MB)
@@ -118,9 +120,10 @@ Recorded, not silently normalised:
    replace. `ChartFeed` defaults it to the row count for an unsplit replace.
 5. Phase 2A's `prepend`/`drop*`/slice shapes are deliberately absent: these fixtures are the "before" snapshot.
 
-## 8. Phase 2A additions (agreed shapes, 2026-12-12)
+## 8. Phase 2A additions (implemented 2026-12-12)
 
-These are the exact shapes 2A builds against. They are added to `wire.ts`, the emitters, the fixtures and both tests in
+These are the exact shapes 2A was built against; the emitters (`flows.bars_item`, `visible_slice`) and
+`ChartFeed`/`ChartView` implement them. They are added to `wire.ts`, the emitters, the fixtures and both tests in
 the same commit as their first use.
 
 ### 8.1 `bars` op `prepend`
