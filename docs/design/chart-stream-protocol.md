@@ -117,3 +117,54 @@ Recorded, not silently normalised:
 4. **`windowRows` is emitter-only**: `bars_item` never sets it; `streams.split` adds it to the first piece of a split bars
    replace. `ChartFeed` defaults it to the row count for an unsplit replace.
 5. Phase 2A's `prepend`/`drop*`/slice shapes are deliberately absent: these fixtures are the "before" snapshot.
+
+## 8. Phase 2A additions (agreed shapes, 2026-12-12)
+
+These are the exact shapes 2A builds against. They are added to `wire.ts`, the emitters, the fixtures and both tests in
+the same commit as their first use.
+
+### 8.1 `bars` op `prepend`
+
+```json
+{"type": "bars", "op": "prepend", "replay": false,
+ "time": [...], "closeTime": [...], "open": [...], "high": [...], "low": [...], "close": [...], "volume": [...],
+ "priceFormat": {...}, "hasMoreBefore": true, "hasMoreAfter": false, "limitReached": false, "dropAfter": 0}
+```
+
+- Carries **only the newly loaded older rows** (one Market page, 10,000 rows ≈ 0.6 MB, one bridge frame); never split.
+- `dropAfter`: how many rows the sliding budget removed from the newest end in the same step (0 normally). The window
+  becomes `prependRows + oldRows - dropAfter` rows.
+- `priceFormat` rides along only when it changed; `hasMoreBefore`/`hasMoreAfter`/`limitReached` are the state after the
+  step. `partial` does not apply to a prepend. No `windowRows`: a prepend page is whole on arrival.
+- Frontend applies in place: insert rows at index 0, shift every indicator/comparison column by the same count (they are
+  row-index aligned), then drop `dropAfter` at the end (do not replace the `bars` object: indicator views hold it).
+- Ordering: at most one window-mutating item in flight per feed (`window_lock`); the backend emits it whole.
+
+### 8.2 `bars` op `append` gains `dropBefore`
+
+Symmetric: newer rows appended, `dropBefore` = rows the budget removed from the oldest end (0 normally). `replace` keeps
+no drop fields. `splice` keeps `start` only.
+
+### 8.3 Indicator and comparison slices (no new fields)
+
+A `replace` may cover only a slice of the window: its own `time` array says which bars it has; rows it does not carry are
+absent on the frontend (the existing by-time alignment fills them `null`/`"na"`). Nothing else changes: `meta`,
+`behindChart`, `noScale`, `barIndexOffset`, `drawings` stay on the item.
+
+- 2A still computes the whole window; it only **sends** `[sliceStart, sliceEnd)`.
+- Slice rule: `slice = [visibleStart − 2 × visibleSpan, visibleEnd + 2 × visibleSpan)` clamped to the window, at least
+  `2,000` rows, and at most the whole window. A normal view (≈200 visible) is ≈1,000 rows per indicator (≈25 KB), so a
+  backfill page is bars page + three slices ≈ 0.7 MB, well inside T1's 3 MiB / one-frame-per-item budget.
+- A pan that leaves the last sent slice re-sends it, debounced 150 ms (D11-3 policy until 2B lands); while re-sending the
+  previous rows stay as they are — absent rows draw as gaps only between the slice edge and the visible range.
+- `comparison` replace gains the same by-time alignment on the frontend (`ChartFeed.takeComparison`), because today it
+  replaces `value` wholesale against the main window.
+- Indicator `splice` stays unreachable until an emitter exists (finding 2 in §7): 2A either adds it or removes the branch;
+  it is not part of the slices.
+
+### 8.4 Unchanged
+
+`replace` is still what opens a series, a projection switch and a non-monotonic recovery; the split rules (`windowRows`,
+first piece replace, rest appends) stay; `update` stays the forming bar; per-feed ordering guarantees stay. T5 (no value
+drift in 2A) is tested by feeding the same synthetic window through both the old full-window path and the sliced path and
+comparing every value at the same time.
