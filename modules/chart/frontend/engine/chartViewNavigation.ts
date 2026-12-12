@@ -43,6 +43,41 @@ export function centeredRange(
   return { from, to };
 }
 
+/** Rows the series hold beyond each edge of the view, in visible spans: the series window is the visible range plus two
+    spans on each side, so the main series never holds more than five visible spans of rows (T2) whatever the resident
+    window. A prepend pays only for the rows it brings into that window, and a pan pays for one span of rows. */
+export const WINDOW_SLACK_SPANS = 2;
+
+/** The rows the main series hold around a visible range, as indexes into the bars: `[first, last)`. The window ends at
+    the newest row while the view follows it (no right margin), and reaches {@link WINDOW_SLACK_SPANS} visible spans past
+    the view on each side otherwise. Both ends clamp to the rows that exist; the width is capped at five visible spans
+    because the fractional edges of a view can otherwise add a row to the target. */
+export function seriesWindow(from: number, to: number, rows: number, following: boolean): { first: number; last: number } {
+  const span = Math.max(1, to - from);
+  const slack = WINDOW_SLACK_SPANS * span;
+  let first = Math.min(rows, Math.max(0, Math.floor(from - slack)));
+  const last = following ? rows : Math.min(rows, Math.max(first, Math.ceil(to + slack) + 1));
+  const cap = Math.max(2, Math.floor((1 + 2 * WINDOW_SLACK_SPANS) * span));
+  if (last - first > cap) first = Math.max(0, last - cap);
+  return { first, last };
+}
+
+/** Whether the visible range has left the series window far enough to move it: the view came within half the slack of an
+    edge (another pan would leave it there, and every time the window moves it slides on the chart) or is more than twice
+    the slack past one. A window already against the start of the bars, or at the newest row while the view follows it,
+    cannot move further that way and is left alone: the round-10 range where the visible span is wider than the window
+    stays head-pinned without a rebuild on every range change. */
+export function windowNeedsRefresh(from: number, to: number, rows: number, first: number, last: number): boolean {
+  const span = Math.max(1, to - from);
+  const slack = WINDOW_SLACK_SPANS * span, margin = slack / 2;
+  const ahead = from - first;
+  if (first !== 0 && (ahead < margin || ahead > 2 * slack)) return true;
+  if (to >= rows - 1) return last !== rows;
+  if (last === rows) return false;
+  const behind = last - 1 - to;
+  return behind < margin || behind > 2 * slack;
+}
+
 export interface CrosshairAt {
   index: number | null;
   time: number | null;

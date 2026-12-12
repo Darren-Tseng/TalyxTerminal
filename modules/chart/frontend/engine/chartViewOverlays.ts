@@ -21,6 +21,17 @@ import type { GeometryBar } from "../drawings/types";
 export interface AlertLook { color?: string; width?: number; style?: "solid" | "dashed" | "dotted" }
 const ALERT_STYLES = { solid: LineStyle.Solid, dashed: LineStyle.Dashed, dotted: LineStyle.Dotted } as const;
 
+/** The main series' last price label: the feed's newest bar, which the right-side series window can leave out of the
+    series — the engine's own last value is then the window's last bar, an older price, and the countdown would hang
+    under it. The colour is the series' own last value colour: what the engine paints the label with where the series
+    ends (the fallback is the main line colour, for the moment between a series swap and its first data). */
+export function lastPriceLabel(series: ISeriesApi<SeriesType, number>, bars: Bars, fallbackColor: string): PriceLabel[] {
+  const newest = bars.time.length - 1;
+  if (newest < 0) return [];
+  const own = lastValueLabel(series);
+  return [{ price: bars.close[newest], color: own[0]?.color ?? fallbackColor }];
+}
+
 /** Zero-draw series primitive that notifies DOM overlays only when Lightweight Charts paints the main pane. */
 class PaintHookPrimitive implements ISeriesPrimitive<number> {
   private readonly view: IPrimitivePaneView;
@@ -289,11 +300,11 @@ export class ChartOverlayManager {
   }
 
   private readonly mainLabelsOf = (series: ISeriesApi<SeriesType, number>): PriceLabel[] => {
-    const last = this.lastPrice.label ? lastValueLabel(series) : [], closeTime = this.closeTime;
-    const bars = this.host.getBars(), colors = this.host.getColors();
-    if (last.length && this.host.getType() === "footprint" && this.host.isFootprintCanvasActive() && bars.time.length) {
-      const idx = bars.time.length - 1;
-      last[0].color = bars.close[idx] >= bars.open[idx] ? colors.up : colors.down;
+    const bars = this.host.getBars(), colors = this.host.getColors(), closeTime = this.closeTime;
+    const last = this.lastPrice.label ? lastPriceLabel(series, bars, colors.series[0]) : [];
+    if (last.length && this.host.getType() === "footprint" && this.host.isFootprintCanvasActive()) {
+      const newest = bars.time.length - 1;
+      last[0].color = bars.close[newest] >= bars.open[newest] ? colors.up : colors.down;
     }
     if (last.length && closeTime !== null && closeTime > Date.now()) {
       last[0].under = { text: countdownText(closeTime - Date.now()) };

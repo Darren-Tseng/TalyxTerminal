@@ -346,9 +346,9 @@ describe("footprintLayout pure math", () => {
 });
 
 describe("chartViewScale pure helpers", () => {
-  it("builds future whitespace for continuous & calendar schedules and skips snapshot/brick projections", () => {
+  it("builds whitespace before, after and ahead of the series window and skips snapshot/brick projections", () => {
     const bars = [1000, 2000, 3000];
-    const continuous = computeFutureWhitespaceTimes(bars, 1, { kind: "continuous", step: 1000 }, false, false);
+    const continuous = computeFutureWhitespaceTimes(bars, 1, bars.length, { kind: "continuous", step: 1000 }, false, false);
     expect(continuous).toHaveLength(1 + FUTURE_AHEAD);
     expect(continuous[0]).toEqual({ time: 1000 });
     expect(continuous[1]).toEqual({ time: 4000 });
@@ -357,22 +357,37 @@ describe("chartViewScale pure helpers", () => {
     const calendar = computeFutureWhitespaceTimes(
       bars,
       0,
+      bars.length,
       { kind: "calendar", open: [2000, 3000, 5000, 7000], close: [3000, 4000, 6000, 8000], coveredUntil: 10_000 },
       false,
       false,
     );
     expect(calendar).toEqual([{ time: 5000 }, { time: 7000 }]);
 
-    expect(computeFutureWhitespaceTimes(bars, 1, { kind: "continuous", step: 1000 }, true, false)).toEqual([{ time: 1000 }]);
-    expect(computeFutureWhitespaceTimes(bars, 1, { kind: "continuous", step: 1000 }, false, true)).toEqual([{ time: 1000 }]);
-    expect(computeFutureWhitespaceTimes([], 0, { kind: "continuous", step: 1000 }, false, false)).toEqual([]);
+    expect(computeFutureWhitespaceTimes(bars, 1, bars.length, { kind: "continuous", step: 1000 }, true, false)).toEqual([{ time: 1000 }]);
+    expect(computeFutureWhitespaceTimes(bars, 1, bars.length, { kind: "continuous", step: 1000 }, false, true)).toEqual([{ time: 1000 }]);
+    expect(computeFutureWhitespaceTimes([], 0, 0, { kind: "continuous", step: 1000 }, false, false)).toEqual([]);
   });
 
-  it("never puts an undefined time on the scale when the first row is past the bars", () => {
+  it("puts the rows after the series window on the time scale and keeps every time ascending", () => {
+    const bars = [1000, 2000, 3000, 4000, 5000];
+    // A right-side window: rows 1 and 2 in the series, rows 0 and 3.. on the scale as whitespace, then the future.
+    const times = computeFutureWhitespaceTimes(bars, 1, 3, { kind: "continuous", step: 1000 }, false, false);
+    expect(times.slice(0, 3)).toEqual([{ time: 1000 }, { time: 4000 }, { time: 5000 }]);
+    expect(times[3]).toEqual({ time: 6000 });
+    for (let index = 1; index < times.length; index++) expect(times[index].time).toBeGreaterThan(times[index - 1].time);
+    expect(times.every(point => Number.isFinite(point.time))).toBe(true);
+    // A window that reaches the newest row leaves no rows after it.
+    expect(computeFutureWhitespaceTimes(bars, 0, bars.length, { kind: "continuous", step: 1000 }, true, false)).toEqual([]);
+  });
+
+  it("never puts an undefined time on the scale when a row bound is past the bars", () => {
     // A window that lost the view's bars can ask for rows past its own end: only the rows that exist go out.
-    const spare = computeFutureWhitespaceTimes([1000, 2000], 5, { kind: "continuous", step: 1000 }, true, false);
+    const spare = computeFutureWhitespaceTimes([1000, 2000], 5, 9, { kind: "continuous", step: 1000 }, true, false);
     expect(spare).toEqual([{ time: 1000 }, { time: 2000 }]);
     expect(spare.every(point => Number.isFinite(point.time))).toBe(true);
+    const empty = computeFutureWhitespaceTimes([1000, 2000], 0, 9, { kind: "continuous", step: 1000 }, true, false);
+    expect(empty).toEqual([]);
   });
 
   it("guards non-negative margins, normal-spacing restoration, anchoring, and wheel zoom limits", () => {

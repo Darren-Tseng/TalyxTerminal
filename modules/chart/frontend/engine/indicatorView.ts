@@ -169,7 +169,9 @@ export class IndicatorView {
   }
 
   private readonly flush = () => {
-    const rows = this.view.barCount();
+    // The rows the view's series window holds: a row past its last one (the right-side window's margin) is not drawn
+    // until the window reaches it.
+    const rows = this.view.lastRow;
     const start = Math.max(this.view.firstRow, Math.min(this.applied - 1, this.dirtyFrom));
     this.dirtyFrom = Infinity;
     for (const output of this.outputs) output.from(start);
@@ -277,7 +279,7 @@ export class IndicatorView {
       const overlayBg = pane !== this.view.pricePane ? bg.filter(m => m.force_overlay) : [];
       const localBg = pane !== this.view.pricePane ? bg.filter(m => !m.force_overlay) : bg;
       const attachBg = (items: PineMeta[], target: ISeriesApi<SeriesType, number>) => {
-        const primitive = new BarBackground(index => this.colorOf(items, index), () => this.view.barCount());
+        const primitive = new BarBackground(index => this.colorOf(items, index), () => this.view.lastRow);
         target.attachPrimitive(primitive);
         this.backgroundPrimitives.push({ target, primitive });
         this.outputs.push({ from: () => primitive.requestUpdate(), all: () => undefined, dispose: () => undefined });
@@ -303,7 +305,7 @@ export class IndicatorView {
       }
     }
     for (const output of this.outputs) output.all();
-    this.applied = this.view.barCount();
+    this.applied = this.view.lastRow;
     // The chart's series window moved: the same rows as the bars.
     this.stopWindow = this.view.onWindow(() => { for (const output of this.outputs) output.all(); });
   }
@@ -482,7 +484,9 @@ export class IndicatorView {
     extraBars = 0,
     minOffset = 0,
   ): Output {
-    const endRow = () => this.view.barCount() + extraBars;
+    const endRow = () => this.view.lastRow + extraBars;
+    // `show_last` counts the script's last bars, not the window's: scrolled back past them the plot draws nothing (as
+    // before the window: those rows were in the series but off screen).
     const first = () => Math.max(this.view.firstRow, showLast === undefined ? 0 : this.view.barCount() - showLast);
     const scale = this.view.scaleUnit(series), format = series.options().priceFormat;
     let unit = 1;
@@ -637,10 +641,10 @@ export class IndicatorView {
     const hasShowLast = items.some(item => item.show_last !== undefined);
     const all = () => {
       byIndex.clear();
-      const barCount = this.view.barCount();
-      for (let index = this.view.firstRow; index < barCount; index++) {
-        const rows = rowMarkers(index, barCount);
-        if (rows.length) byIndex.set(index, rows);
+      const rows = this.view.lastRow, applied = this.view.barCount();
+      for (let index = this.view.firstRow; index < rows; index++) {
+        const markers = rowMarkers(index, applied);
+        if (markers.length) byIndex.set(index, markers);
       }
       publish();
     };
@@ -650,13 +654,13 @@ export class IndicatorView {
       all,
       from: start => {
         if (hasShowLast) { all(); return; }
-        const barCount = this.view.barCount();
+        const rows = this.view.lastRow, applied = this.view.barCount();
         for (const key of [...byIndex.keys()]) {
-          if (key >= start || key < this.view.firstRow) byIndex.delete(key);
+          if (key >= start || key < this.view.firstRow || key >= rows) byIndex.delete(key);
         }
-        for (let index = Math.max(this.view.firstRow, start); index < barCount; index++) {
-          const rows = rowMarkers(index, barCount);
-          if (rows.length) byIndex.set(index, rows);
+        for (let index = Math.max(this.view.firstRow, start); index < rows; index++) {
+          const markers = rowMarkers(index, applied);
+          if (markers.length) byIndex.set(index, markers);
         }
         publish();
       },

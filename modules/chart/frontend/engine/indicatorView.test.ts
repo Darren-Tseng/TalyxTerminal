@@ -49,6 +49,7 @@ function makeMockView(barCount = 10) {
     main,
     pricePane: 0,
     firstRow: 0,
+    lastRow: barCount,
     font: "sans-serif",
     colors: { text: "#fff" },
     timeMap: {},
@@ -85,7 +86,7 @@ it.each([true, false])("uses the series' assigned price scale in comparison mode
   const measure = vi.fn();
   const view = {
     chart: { addSeries, priceScale: () => ({ applyOptions: vi.fn() }) },
-    measure, pricePane: 0, firstRow: 0, barCount: () => 0, onWindow: vi.fn(),
+    measure, pricePane: 0, firstRow: 0, lastRow: 0, barCount: () => 0, onWindow: vi.fn(),
     scaleUnit: () => ({ unitFor: () => 1, join: vi.fn() }),
   } as unknown as ChartView;
   new IndicatorView(view, {
@@ -239,6 +240,7 @@ describe("IndicatorView drawing rules", () => {
       main,
       pricePane: 0,
       firstRow: 0,
+      lastRow: 6,
       font: "sans-serif",
       colors: { text: "#fff" },
       timeMap: {},
@@ -295,4 +297,27 @@ describe("IndicatorView drawing rules", () => {
     expect(localCall.history.at(-1)!.map(m => m.time)).toEqual([0, 120_000, 180_000, 240_000]);
     expect(overlayCall.history.at(-1)!.map(m => m.time)).toEqual([240_000, 300_000]);
   });
+});
+
+it("draws only the rows of the view's series window, firstRow to lastRow", () => {
+  const { view, createdSeries } = makeMockView(10);
+  view.firstRow = 2;
+  view.lastRow = 5;
+  const data: IndicatorData = {
+    meta: [{ kind: "plot", id: "p", style: "line", color: "#00FF00FF" }],
+    values: { p: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] },
+    colors: {},
+    drawings: null,
+    behindChart: false,
+    noScale: false,
+  };
+  new IndicatorView(view, data, {
+    pane: 0, visible: true, styles: {}, palette: ["#fff"], labels: false,
+    format: { precision: 2, minMove: 0.01 }, side: "right", scale: "right",
+  });
+  expect((createdSeries[0].data as { time: number; value: number }[])).toEqual([
+    { time: 120_000, value: 3 },
+    { time: 180_000, value: 4 },
+    { time: 240_000, value: 5 },
+  ]);
 });

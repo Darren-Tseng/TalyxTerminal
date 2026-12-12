@@ -28,10 +28,10 @@ export class ComparisonView {
     return value === null || value === undefined ? { time } : { time, value };
   }
 
-  /** Every row again (a replace, a new window). */
+  /** Every row again (a replace, a new window): the rows the view's series window holds. */
   all(): void {
     const data = [];
-    for (let index = this.view.firstRow; index < this.view.barCount(); index++) data.push(this.point(index));
+    for (let index = this.view.firstRow; index < this.view.lastRow; index++) data.push(this.point(index));
     this.series.setData(data);
   }
 
@@ -40,7 +40,7 @@ export class ComparisonView {
   private dirtyFrom = Infinity;
 
   private readonly flush = () => {
-    const from = Math.max(this.view.firstRow, this.dirtyFrom), rows = this.view.barCount();
+    const from = Math.max(this.view.firstRow, this.dirtyFrom), rows = this.view.lastRow;
     this.dirtyFrom = Infinity;
     // Each update walks the whole series (Lightweight Charts 5.3): many rows at once are set together.
     if (rows - from > 8) { this.all(); return; }

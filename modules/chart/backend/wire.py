@@ -550,12 +550,14 @@ class PriceFormat(TypedDict):
 class BarsItem(TypedDict):
     """Closed bars as columns. ``replace``: the whole window (start, the fill to 10,000 bars when
     Market had fewer locally, revision, recovery, switch, backfill, replay start) — drop
-    everything and take these. ``append``: newly closed bars after the last one. ``splice``
-    (Heikin Ashi and brick chart types): drop bars from index ``start`` on, then append these.
-    ``volume`` items may be null. ``sourceTime`` only on projected types. A replace's
-    ``priceFormat`` may come from the data until Market's terms arrive (``price_format``)."""
+    everything and take these. ``prepend``: one older Market page inserted before the window (the
+    data-window second stage), never split. ``append``: newly closed bars after the last one.
+    ``splice`` (Heikin Ashi and brick chart types): drop bars from index ``start`` on, then append
+    these. ``volume`` items may be null. ``sourceTime`` only on projected types. A replace's
+    ``priceFormat`` may come from the data until Market's terms arrive (``price_format``); a
+    prepend carries it only when it changed."""
     type: Literal["bars"]
-    op: Literal["replace", "append", "splice"]
+    op: Literal["replace", "prepend", "append", "splice"]
     replay: bool
     time: list[int]
     closeTime: list[int]
@@ -566,8 +568,10 @@ class BarsItem(TypedDict):
     volume: list[float | None]
     sourceTime: NotRequired[list[int]]
     start: NotRequired[int]                 # splice
-    priceFormat: NotRequired[PriceFormat]   # replace
-    hasMoreBefore: NotRequired[bool]        # replace: Market has older bars than the window start
+    priceFormat: NotRequired[PriceFormat]   # replace, or prepend when it changed
+    dropAfter: NotRequired[int]             # prepend: newest rows the sliding budget evicted (0 normally)
+    dropBefore: NotRequired[int]            # append: oldest rows the sliding budget evicted (only when non-zero)
+    hasMoreBefore: NotRequired[bool]        # replace/prepend: Market has older bars than the window start
     hasMoreAfter: NotRequired[bool]         # replace: Market has newer bars than the window end (window slid back)
     windowRows: NotRequired[int]            # first frame of a window delivered in several pieces
     limitReached: NotRequired[bool]         # always false now (kept for compatibility; the window slides)

@@ -13,7 +13,9 @@ request.security) waits for it in one place, ``Hub.acquire(whole=True)``: the wi
 Market's replace no longer says filling and the feed reached back as far as it was asked to.
 
 Listeners get ``on_replaced(feed)``, ``on_appended(feed, count)`` (raw feeds), ``on_spliced(feed,
-start)`` (projected feeds), ``on_forming(feed)`` and ``on_status(feed)``.
+start)`` (projected feeds), ``on_forming(feed)`` and ``on_status(feed)``. A flow that sends the
+phase 2A incremental bars items also gets ``on_prepended(feed, count, drop_after)`` per older page
+(it is additive: a listener without it hears the on_replaced that ends the backfill instead).
 """
 from __future__ import annotations
 
@@ -49,6 +51,10 @@ COLUMNS = wire_bars.FIELDS
 ALL_COLUMNS = wire_bars.ALL_FIELDS
 RECONNECT_DELAYS = (2.0, 5.0, 10.0)
 TERMINAL_FEED_ERRORS = frozenset({"not_found", "unauthorized", "forbidden", "unsupported", "invalid_input"})
+# Events only a listener that applies the change in place needs (phase 2A): one that does not
+# implement them is not a broken listener, it recomputes the whole window on the on_replaced that
+# follows the backfill instead.
+INCREMENTAL_EVENTS = frozenset({"on_prepended"})
 
 
 def empty() -> dict:
@@ -73,6 +79,12 @@ class Feed:
         self.has_more_before = False
         self.has_more_after = False  # the window slid back: Market has newer bars than its end
         self.limit_reached = False  # always false now: the budget slides, it does not refuse
+        # A flow sends phase 2A's incremental items (prepend/append with drop counts) off these:
+        # window_version names the current window so the on_replaced that ends a backfill is not
+        # mistaken for another whole window, and appended_drop is how many oldest rows the last
+        # append evicted (an append item's dropBefore).
+        self.window_version = 0
+        self.appended_drop = 0
         self.syminfo: dict = {}
         self.listeners: list = []
         self.users = 0
@@ -271,6 +283,7 @@ class Feed:
             self.notify("on_forming")
             return
         self.columns = columns
+        self.window_version += 1
         self.forming = wire_bars.row(page["forming"]) if page["forming"] else None
         if self.forming is not None:
             self.forming_seq += 1
@@ -309,8 +322,9 @@ class Feed:
         try:
             # Newest-anchored: a scrolled-back or request.security window re-reads toward its
             # start but never past its cap from the newest side (the user's own backfill slides
-            # instead, anchored at its target).
-            return (await self.extend(to=to, slide=False))["loaded"]
+            # instead, anchored at its target). The replace this runs under carries the window, so
+            # its pages are not announced as prepends of their own.
+            return (await self.extend(to=to, slide=False, announce=False))["loaded"]
         except ContractError as error:
             LOG.warning("Could not reach %s back to %d: %s", self.key, to, error.message)
             return 0
@@ -368,18 +382,23 @@ class Feed:
                 self.has_more_before = True  # oldest dropped: still reachable by extending back
                 if self.start is not None and self.columns["time"]:
                     self.start = self.columns["time"][0]
+            self.window_version += 1
+            self.appended_drop = max(0, drop)
             self.notify("on_appended", min(len(keep), len(self.columns["time"])))
 
-    async def extend(self, *, to: int | None = None, bars: int | None = None, slide: bool = True) -> dict:
+    async def extend(self, *, to: int | None = None, bars: int | None = None, slide: bool = True,
+                     announce: bool = True) -> dict:
         """Older bars from Market until the window starts at or before ``to`` or grew by ``bars``,
         or Market has nothing older. There is no total limit: past the resident budget the window
         slides — the newest tail is dropped (``has_more_after``) and can be fetched forward again
         with ``extend_forward``. Pages are 10,000 bars; prepending is a C-speed memmove bounded by
-        the budget, so reaching a far date costs one pass over the fetched pages."""
+        the budget, so reaching a far date costs one pass over the fetched pages. ``announce``: tell
+        listeners each page as a prepend item (a reach-back inside Market's own replace is not
+        announced: that replace carries the whole window)."""
         async with self.window_lock:
-            return await self._extend(to=to, bars=bars, slide=slide)
+            return await self._extend(to=to, bars=bars, slide=slide, announce=announce)
 
-    async def _extend(self, *, to: int | None, bars: int | None, slide: bool) -> dict:
+    async def _extend(self, *, to: int | None, bars: int | None, slide: bool, announce: bool = True) -> dict:
         loaded = 0
         while self.columns["time"] and self.has_more_before:
             if to is not None and self.columns["time"][0] <= to or bars is not None and loaded >= bars:
@@ -410,6 +429,12 @@ class Feed:
                     del self.columns[name][self.cap:]
                 self.has_more_after = True  # newest dropped: reachable again by extend_forward
                 self.forming = None  # the live forming bar belongs to the dropped tail, not this window
+            self.window_version += 1
+            # One page, one prepend item (protocol 8.1): the rows just read and the newest rows the
+            # budget evicted in the same step. A listener that applies it in place hears it at once;
+            # the on_replaced that ends the backfill tells the others to recompute.
+            if announce:
+                self.notify("on_prepended", len(older["time"]), drop if drop > 0 and slide else 0)
         self.limit_reached = False
         self.start = self.columns["time"][0] if self.columns["time"] else self.start
         return {"loaded": loaded, "reachedStart": not self.has_more_before,
@@ -482,6 +507,7 @@ class Feed:
                 for name in ALL_COLUMNS:
                     del self.columns[name][:drop]
                 self.has_more_before = True
+            self.window_version += 1  # the backfill's closing on_replaced must not look like the same window
         self.limit_reached = False
         self.start = self.columns["time"][0] if self.columns["time"] else self.start
         return {"loaded": loaded, "reachedStart": not self.has_more_before,
@@ -526,6 +552,7 @@ class Feed:
                 if not low:
                     self.has_more_before = page["hasMoreBefore"]
                     self.start = self.columns["time"][0]
+                self.window_version += 1
                 self.notify("on_replaced")
             self.refill_later(page, start, end)
 
@@ -548,6 +575,8 @@ class Feed:
 
     def notify(self, event: str, *args) -> None:
         for listener in list(self.listeners):
+            if event in INCREMENTAL_EVENTS and not hasattr(listener, event):
+                continue  # additive event: this listener recomputes on the on_replaced after the backfill
             try:
                 getattr(listener, event)(self, *args)
             except Exception:  # noqa: BLE001 -- isolate a failing listener from the shared feed and other consumers
@@ -728,6 +757,12 @@ class ProjectedFeed:
             self.notify("on_spliced", start)
         except Exception as error:  # noqa: BLE001 -- isolate projection failure from shared raw feed
             self._fail(error)
+
+    def on_prepended(self, base: Feed, count: int, drop_after: int) -> None:
+        """Older raw bars change the whole projection (a Heikin Ashi open depends on every earlier
+        bar, brick types rebuild their boxes), so a projected feed never sends a prepend item: the
+        on_replaced that ends the backfill recomputes the projection and the chart takes that window."""
+        return
 
     def on_appended(self, base: Feed, count: int) -> None:
         if self.error_status is not None:

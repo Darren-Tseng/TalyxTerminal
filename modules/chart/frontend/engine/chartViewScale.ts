@@ -72,10 +72,6 @@ export const MAIN_SCALE_MARGINS = { top: 0.1, bottom: 0.08 } as const;
 export const FOOTPRINT_SCALE_MARGINS = { top: 0.08, bottom: 0.25 } as const;
 /** Extra vertical breathing room for indicator sub-panes (CVD/Delta/Volume) so top ticks never clip against the pane divider. */
 export const SUBPANE_SCALE_MARGINS = { top: 0.16, bottom: 0.14 } as const;
-/** Bars the series hold to the left of the view: at least this many, or the view's own width when wider. The window
-    moves when the view comes within one margin of its start or is more than four margins past it. */
-export const WINDOW_MARGIN = 1000;
-
 /** Where the view is, kept across a new window: following the newest bar (`right` bars of margin), else from a time.
     `fromLogical`/`anchorTime` anchor by slot, not by time: the logical `from` (negative inside the left runway,
     before the first bar) and the first bar's time it counts from, so a prepended window restores the exact slot
@@ -232,10 +228,14 @@ export function computeAnchoredRange(
   return { from, to, rightMargin };
 }
 
-/** Build whitespace points covering bars before `firstRow` and future bar slots past the latest bar. */
+/** Build whitespace points covering the bars the series window leaves out — before `firstRow` and after
+    `lastRow` — and future bar slots past the latest bar. The series keep logical indexes equal to bar indexes, so the
+    times of the rows they do not hold must stay on the scale: without the ones after `lastRow` the engine would merge
+    the remaining times and every index would move. */
 export function computeFutureWhitespaceTimes(
   barTimes: readonly number[],
   firstRow: number,
+  lastRow: number,
   future: FutureBars,
   isSnapshot: boolean,
   isBrick: boolean,
@@ -246,6 +246,7 @@ export function computeFutureWhitespaceTimes(
   // Only rows that exist: a first row past the window (a window that lost the view's bars) must not put an undefined
   // time on the scale — Lightweight Charts would read the internal time of it and fail the whole paint.
   for (let index = 0; index < firstRow && index < barTimes.length; index++) times.push({ time: barTimes[index] });
+  for (let index = Math.max(0, lastRow); index < barTimes.length; index++) times.push({ time: barTimes[index] });
   if (!isSnapshot && !isBrick) {
     if (future.kind === "continuous") {
       for (let step = 1; step <= FUTURE_AHEAD; step++) times.push({ time: last + step * future.step });

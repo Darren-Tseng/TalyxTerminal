@@ -18,6 +18,11 @@ import type { HistoryRange } from "./bindingHistory";
 export interface PendingFeedBatch {
   replace: boolean;
   bars: boolean;
+  /** Rows the frame inserted at the oldest end, removed from there, or removed from the newest end (a prepend page and
+      the sliding budget's evictions). The view shifts its window by these before following the rows that were added. */
+  prepended: number;
+  droppedBefore: number;
+  droppedAfter: number;
   format: boolean;
   indicators: Map<string, { rebuild: boolean; drawings: boolean; from: number }>;
   comparisons: Map<string, { replace: boolean; from: number }>;
@@ -27,6 +32,9 @@ export function createPendingFeedBatch(): PendingFeedBatch {
   return {
     replace: false,
     bars: false,
+    prepended: 0,
+    droppedBefore: 0,
+    droppedAfter: 0,
     format: false,
     indicators: new Map(),
     comparisons: new Map(),
@@ -37,7 +45,12 @@ export function createPendingFeedBatch(): PendingFeedBatch {
 export function recordFeedEvent(pending: PendingFeedBatch, event: FeedEvent): void {
   if (event.kind === "bars") {
     if (event.replace) pending.replace = true;
-    else pending.bars = true;
+    // A prepend is a pure shift of the rows already held: it is applied through barsShifted only. Setting bars here would
+    // make flushBars see rows it has not applied and rebuild the whole window, which the two-sided window exists to avoid.
+    else if (!(event.prepended ?? 0)) pending.bars = true;
+    pending.prepended += event.prepended ?? 0;
+    pending.droppedBefore += event.droppedBefore ?? 0;
+    pending.droppedAfter += event.droppedAfter ?? 0;
   } else if (event.kind === "format") {
     pending.format = true;
   } else if (event.kind === "indicator") {
@@ -357,8 +370,13 @@ export function flushFeedBatch(host: FeedFlushHost, pending: PendingFeedBatch, d
     host.showFocus();
     host.resendView();
     if (hasBars) host.onBarsReplaced();
-  } else if (bars) {
-    host.view.barsChanged();
+  } else {
+    // A prepend or a sliding-budget drop moves every row index in place; the view shifts its window to the same bars first,
+    // then follows the rows that were actually added, so a page older than the window never sets the series again (T2).
+    if (pending.prepended || pending.droppedBefore || pending.droppedAfter) {
+      host.view.barsShifted(pending.prepended, pending.droppedBefore, pending.droppedAfter);
+    }
+    if (bars) host.view.barsChanged();
   }
   if (format && !replace) host.view.setFormat(host.format());
   // Price-pane plots show the symbol's format: a new one rebuilds them.

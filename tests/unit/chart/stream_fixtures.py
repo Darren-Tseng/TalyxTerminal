@@ -18,7 +18,7 @@ import json
 from pathlib import Path
 
 from modules.chart.backend import bars as wire_bars
-from modules.chart.backend import streams
+from modules.chart.backend import flows, streams
 from modules.chart.backend.feeds import Feed
 from modules.chart.backend.flows import (
     ChartFlow,
@@ -38,6 +38,16 @@ FORMING_TIME = TIMES[-1] + STEP_MS
 
 # Small enough that the 6-row replace comes out in several pieces; see the fixtures README.
 SPLIT_FRAME_BUDGET = 256
+
+# The two slice fixtures come from a twelve-bar window cut by the real slice rule. That rule keeps
+# at least 2,000 rows, which on a twelve-bar window would always be the whole window, so the
+# generator lowers the floor while it builds them (as it lowers FRAME_BUDGET for the split item).
+SLICE_FIXTURE_MIN_ROWS = 4
+SLICE_WINDOW = 12
+PREPEND_STEP_COUNT = 2
+SLICE_TIMES = [BASE_TIME + index * STEP_MS for index in range(SLICE_WINDOW)]
+PREPEND_TIMES = [BASE_TIME - (PREPEND_STEP_COUNT - index) * STEP_MS for index in range(PREPEND_STEP_COUNT)]
+SLICE_LEFT, SLICE_RIGHT = 5, 6  # the visible bars of the slice fixtures: rows [5, 7) of the window
 
 INDICATOR_ID = "bb-2"
 COMPARISON_ID = "cmp-eth"
@@ -77,10 +87,11 @@ def _comparison_columns() -> dict:
     }
 
 
-def _feed(columns: dict, forming: dict | None = None) -> Feed:
+def _feed(columns: dict, forming: dict | None = None, cap: int | None = None) -> Feed:
     """A feed as the item builders read one, never opened: columns, format, window flags and the
     forming bar. "whole" is set so a replace is a whole window (no "partial" flag)."""
-    feed = Feed(None, "stream-fixtures", {}, {}, None)
+    feed = Feed(None, "stream-fixtures", {}, {}, None) if cap is None else \
+        Feed(None, "stream-fixtures", {}, {}, None, cap)
     feed.columns = {name: list(values) for name, values in columns.items()}
     feed.price_format = dict(PRICE_FORMAT)
     feed.has_more_before = True
@@ -90,6 +101,38 @@ def _feed(columns: dict, forming: dict | None = None) -> Feed:
     feed.whole.set()
     feed.ready.set()
     return feed
+
+
+def _bars_at(times: list[int], *, first_open: float = 100.0) -> dict:
+    """Deterministic closed bars at the given times for the phase 2A fixtures: each row a fixed step
+    around the first open, high and low bounding it, volume positive. Times ascend as given."""
+    columns: dict = {"time": [], "closeTime": [], "open": [], "high": [], "low": [], "close": [], "volume": []}
+    for position, time in enumerate(times):
+        close = round(first_open + (position % 5) * 0.25 - (position % 3) * 0.5, 2)
+        opening = round(close - 0.25, 2)
+        columns["time"].append(time)
+        columns["closeTime"].append(time + STEP_MS)
+        columns["open"].append(opening)
+        columns["high"].append(round(max(opening, close) + 0.5, 2))
+        columns["low"].append(round(min(opening, close) - 0.5, 2))
+        columns["close"].append(close)
+        columns["volume"].append(round(10.0 + position * 0.5, 2))
+    return columns
+
+
+def _slice_window() -> dict:
+    """The twelve closed bars the two slice fixtures cut their rows from."""
+    return _bars_at(SLICE_TIMES)
+
+
+def _with_slice_floor(work) -> None:
+    """Build an item with the slice rule's row floor lowered to this fixture's size."""
+    previous = flows.SLICE_MIN_ROWS
+    flows.SLICE_MIN_ROWS = SLICE_FIXTURE_MIN_ROWS
+    try:
+        work()
+    finally:
+        flows.SLICE_MIN_ROWS = previous
 
 
 def _forming_bar(*, open: float, high: float, low: float, close: float, volume: float) -> dict:
@@ -244,6 +287,62 @@ def forming_update() -> dict:
     return _sent(flow)
 
 
+def bars_window_12() -> dict:
+    """The twelve-row window the two slice fixtures cut their rows from: bars_replace's shape."""
+    return bars_item(_feed(_slice_window()), "replace", 0)
+
+
+def prepend_page() -> dict:
+    """One older Market page (two rows) going into a six-row window: only the new older rows and
+    the window's flags travel, with the price format because this step changed it."""
+    older = _bars_at(PREPEND_TIMES, first_open=99.0)
+    window = {name: older[name] + _main_columns()[name] for name in
+              ("time", "closeTime", "open", "high", "low", "close", "volume")}
+    feed = _feed(window)
+    flow = _flow(feed)
+    flow.sent_price_format = {"precision": 4, "minMove": 0.0001}  # the format changed in this step
+    flow.on_prepended(feed, len(PREPEND_TIMES), 0)
+    return _sent(flow)
+
+
+def append_with_drop() -> dict:
+    """Two newer bars at the resident budget: the window evicted its two oldest rows, so the append
+    carries dropBefore 2 (an append with nothing evicted carries no dropBefore at all)."""
+    feed = _feed({name: values[:6] for name, values in _main_columns().items()}, cap=6)
+    flow = _flow(feed)
+    feed.listeners.append(flow)
+    feed.append_columns({name: values[6:8] for name, values in _main_columns().items()})
+    return _sent(flow)
+
+
+def indicator_slice() -> dict:
+    """A replace covering only the middle of a twelve-bar window: the real IndicatorBinding slices
+    its rows to the view (rows [1, 11) of 12), with barIndexOffset moved by the leading row it dropped."""
+    feed = _feed(_slice_window())
+    flow = _flow(feed)
+    flow.view = {"left": SLICE_TIMES[SLICE_LEFT], "right": SLICE_TIMES[SLICE_RIGHT]}
+    binding = IndicatorBinding(flow, INDICATOR_ID, {"source": "builtin", "id": "bb"}, {})
+    binding.feed = feed
+    flow.bindings[binding.id] = binding
+    message = _indicator_message(
+        "replace", list(SLICE_TIMES),
+        [round(52.5 + 0.5 * index, 2) for index in range(SLICE_WINDOW)],
+        [round(50.0 + 0.75 * index, 2) for index in range(SLICE_WINDOW)],
+    )
+    # The engine adds barIndexOffset to every result it hands on; this output starts at the window's first row.
+    message["barIndexOffset"] = 0
+    _with_slice_floor(lambda: binding(message))
+    return _sent(flow)
+
+
+def comparison_slice() -> dict:
+    """A comparison replace over the same middle slice: its own time array names the bars it carries."""
+    flow, binding = _comparison_binding(_feed(_slice_window()), _feed(_bars_at(SLICE_TIMES, first_open=50.0)))
+    flow.view = {"left": SLICE_TIMES[SLICE_LEFT], "right": SLICE_TIMES[SLICE_RIGHT]}
+    _with_slice_floor(binding.replace)
+    return _sent(flow)
+
+
 def build_all() -> dict[str, dict]:
     """Every fixture, in the order the README lists them: name -> the exact object stored as JSON."""
     return {
@@ -258,6 +357,11 @@ def build_all() -> dict[str, dict]:
         "comparison_append.json": comparison_append(),
         "comparison_update.json": comparison_update(),
         "update.json": forming_update(),
+        "bars_window_12.json": bars_window_12(),
+        "prepend_page.json": prepend_page(),
+        "append_with_drop.json": append_with_drop(),
+        "indicator_slice.json": indicator_slice(),
+        "comparison_slice.json": comparison_slice(),
     }
 
 
