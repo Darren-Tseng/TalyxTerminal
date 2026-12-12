@@ -243,8 +243,11 @@ export class ChartView implements DrawingSurface {
       this.timeMap = new TimeMap(bars, this.future);
       const last = bars.time.length - 1;
       // The series window starts from the same slot the view will be restored to (exact inside the left runway too).
-      const restored = keep ? this.nav.restoredFrom(keep, grewOlder) : null;
-      const target = !keep ? last - 200 : restored ?? ((keep.following && !grewOlder) || keep.from === null ? last - keep.right - keep.width : this.timeMap.toLogical(keep.from) ?? 0);
+      // A head-pinned view at max zoom-out reads as "following" (its right edge is past the newest bar) but its place is the
+      // slot, exactly like a prepended window: anchoring it by the right margin moves it right by the rows the window adds.
+      const pinnedPastEnd = keep !== null && keep.right < 0;
+      const restored = keep ? this.nav.restoredFrom(keep, grewOlder || pinnedPastEnd) : null;
+      const target = !keep ? last - 200 : restored ?? ((keep.following && !grewOlder && !pinnedPastEnd) || keep.from === null ? last - keep.right - keep.width : this.timeMap.toLogical(keep.from) ?? 0);
       // A restored slot past the window (a window that dropped the bars the view was on) falls back to the newest bars
       // the window has: the series window never starts past the bars it holds, and no empty row time reaches the scale.
       const from = keep && target > last && last >= 0 ? Math.max(0, last - keep.width) : target;
@@ -263,7 +266,7 @@ export class ChartView implements DrawingSurface {
       // The first bars of a window open at the newest bar; later windows keep the user's place in time. Not animated: a
       // window that comes during the animation would take its passing place for the user's.
       if (keep) {
-        this.nav.restoreWindow(keep, grewOlder);
+        this.nav.restoreWindow(keep, grewOlder || pinnedPastEnd);
         // The range the engine took is the one the window is placed against (a clamped restore lands elsewhere).
         const range = this.chart.timeScale().getVisibleLogicalRange();
         if (range) this.placeWindow(range.from, range.to, this.nav.isFollowing());
@@ -405,10 +408,17 @@ export class ChartView implements DrawingSurface {
     // The visible range moves with the rows it shows; a view following the newest bar moves with the newest bar, whose
     // rows past it went with `droppedAfter`.
     const shift = following ? delta - droppedAfter : delta;
-    // The whitespace takes the new rows before the range moves onto them: the engine keeps the logical range over the
-    // times the series carry, so the shifted range would otherwise land on the rows before them.
+    // The whitespace takes the new rows before the range moves onto them. Rebuilding it moves the time scale's first time
+    // back by the prepended rows, and the engine keeps the visible *times* over the moved axis, so the logical range it
+    // reports moves by that many rows too: the rows the user sees already moved with it. Take that move out of the shift,
+    // or the view would be shifted twice (a prepend page at the left wall would fling the chart one page toward the newest
+    // bars). The measured move is used rather than `delta` because a rebuild that changes nothing on the axis (a pure
+    // tail drop, a window that already held the earlier rows) must not take anything out.
+    const before = this.chart.timeScale().getVisibleLogicalRange();
     this.extendFuture();
-    if (shift) this.nav.shift(shift);
+    const remap = before ? (this.chart.timeScale().getVisibleLogicalRange()?.from ?? before.from) - before.from : 0;
+    const move = shift - remap;
+    if (move) this.nav.shift(move);
     this.syncMainPriceLineColor();
     const range = this.chart.timeScale().getVisibleLogicalRange();
     if (!range) return;

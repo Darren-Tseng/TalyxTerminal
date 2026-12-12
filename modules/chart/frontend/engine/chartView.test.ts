@@ -430,14 +430,19 @@ describe("left runway clamp and slot-anchored restore", () => {
       following: true, right: -31, width: 250,
       from: first - 40 * step, fromLogical: -40, anchorTime: times[50],
     };
-    // Slot anchoring keeps the bars the user sees: the old first bar is at index 50 in the prepended window.
-    expect(nav.restoredFrom(keep)).toBeNull();
+    // Slot anchoring keeps the bars the user sees: the old first bar is at index 50 in the prepended window. A view that
+    // reaches past the newest bar is slot-anchored even when nothing was prepended (right margin < 0 would drag it right).
+    expect(nav.restoredFrom(keep)).toBe(10);
     expect(nav.restoredFrom(keep, true)).toBe(10);
     nav.restoreWindow(keep, true);
     expect(state.range).toEqual({ from: 10, to: 260 });
-    // A plain window replacement (nothing prepended) still keeps the right margin where it was.
     nav.restoreWindow(keep);
-    expect(state.range).toEqual({ from: -40, to: 210 });
+    expect(state.range).toEqual({ from: 10, to: 260 });
+    // A view that really follows the newest bar (right margin >= 0) still keeps that margin across a plain replacement.
+    const following = { ...keep, right: 2 };
+    expect(nav.restoredFrom(following)).toBeNull();
+    nav.restoreWindow(following);
+    expect(state.range).toEqual({ from: 179 - 2 - 250, to: 179 - 2 });
     nav.dispose();
   });
 
@@ -500,6 +505,8 @@ function windowHarness(options: {
     range: { ...(options.range ?? { from: 450, to: 550 }) },
     following: options.following ?? false,
     shifts: [] as number[],
+    /** Rows the fake engine moves every reported logical range by when the whitespace rebuild moves the time axis. */
+    remap: 0,
   };
   const mainData: { time: number }[][] = [];
   const updates: [{ time: number }, boolean][] = [];
@@ -544,7 +551,12 @@ function windowHarness(options: {
     allPoints: WINDOW_PROTO.allPoints,
     syncMainPriceLineColor: WINDOW_PROTO.syncMainPriceLineColor,
     setWhitespace: WINDOW_PROTO.setWhitespace,
-    extendFuture: WINDOW_PROTO.extendFuture,
+    // The real engine keeps the visible times over the rebuilt axis, so a rebuild that adds earlier times moves every
+    // logical index it reports by that many rows. Tests set `state.remap` to emulate it.
+    extendFuture: function () {
+      WINDOW_PROTO.extendFuture.call(model);
+      if (state.remap) state.range = { from: state.range.from + state.remap, to: state.range.to + state.remap };
+    },
     setSeriesWindow: WINDOW_PROTO.setSeriesWindow,
     placeWindow: WINDOW_PROTO.placeWindow,
     barsShifted: WINDOW_PROTO.barsShifted,
@@ -643,6 +655,48 @@ describe("two-sided series window (T2)", () => {
     const whitespace = whitespaceData.at(-1)!;
     expect(whitespace[0].time).toBe(live.time[0]);
     expect(whitespace[model.firstRow - 1].time).toBe(live.time[model.firstRow - 1]);
+  });
+
+  it("moves a wall-pinned view by one prepend page, not two, when the whitespace rebuild moves the axis (WS-29 B1)", () => {
+    // The engine keeps the visible times over the rebuilt axis: adding earlier whitespace times moves every logical index
+    // it reports by the prepended rows. The view already moved with them, so an extra nav shift would fling the chart one
+    // page toward the newest bars — the WS-29 in-app finding (a backfill page at the left wall jumped +7.5k rows).
+    const bars = windowBars(1_000);
+    const { model, state } = windowHarness({
+      bars, firstRow: 0, lastRow: 900, applied: 990, range: { from: -30, to: 70 }, following: false,
+    });
+    prependRows(bars, 100);
+    state.remap = 100;
+    model.barsShifted(100, 0, 0);
+    expect(state.shifts).toEqual([]);
+    expect(state.range).toEqual({ from: 70, to: 170 });
+  });
+
+  it("moves the same one page when the rebuild does not touch the axis (no double correction either way)", () => {
+    const bars = windowBars(1_000);
+    const { model, state } = windowHarness({
+      bars, firstRow: 0, lastRow: 900, applied: 990, range: { from: -30, to: 70 }, following: false,
+    });
+    prependRows(bars, 100);
+    model.barsShifted(100, 0, 0);
+    expect(state.shifts).toEqual([100]);
+    expect(state.range).toEqual({ from: 70, to: 170 });
+  });
+
+  it("keeps following the newest bar when the axis moved and the budget evicted its tail", () => {
+    const bars = windowBars(1_000);
+    const open = seriesWindow(950, 999, 1_000, true);
+    const { model, state, bars: live } = windowHarness({
+      bars, firstRow: open.first, lastRow: open.last, applied: 1_000,
+      range: { from: 950, to: 999 }, following: true,
+    });
+    prependRows(live, 500);
+    for (const column of [live.time, live.closeTime, live.open, live.high, live.low, live.close, live.volume]) column.splice(column.length - 100, 100);
+    state.remap = 500;
+    model.barsShifted(500, 0, 100);
+    // Following moves with the newest bar: +500 prepended, -100 evicted = +400 rows; the axis move is taken out.
+    expect(state.shifts).toEqual([-100]);
+    expect(state.range).toEqual({ from: 1_350, to: 1_399 });
   });
 
   it("moves to a disjoint window without handing the whitespace an inverted range (ascending times only)", () => {
