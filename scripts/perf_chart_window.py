@@ -19,7 +19,10 @@ Measured (the JSON's ``measurements`` carry the method of each number):
   * memmove: list-slice prepend and append of one page to each of the 7 bar columns (median ms);
   * feed footprint: ``sys.getsizeof`` over the column lists and their items (Python objects,
     not RSS, and not Market's own copy);
-  * T2: the most rows the view series may hold, ``min(resident, 5 * visible span)``.
+  * T2: the most rows the view series may hold, ``min(resident, 5 * visible span)``;
+  * phase 2A: the page the stage actually sends — one older page as bars ``prepend`` plus each
+    indicator's sliced replace, built with the real emitters (``flows.bars_item``,
+    ``flows.visible_slice``), checked against T1 (<= 3 MiB total, every item one frame).
 
 Results go under ``output/perf/`` only (a path elsewhere is refused): the requested file
 (default ``output/perf/chart_window_<git short rev>.json``) and ``chart_window_latest.json``.
@@ -50,8 +53,8 @@ if str(ROOT) not in sys.path:
 from modules.chart.backend.bars import ALL_FIELDS, FIELDS  # noqa: E402
 from modules.chart.backend.streams import FRAME_BUDGET, split  # noqa: E402
 
-SCHEMA = "talyx.chart_window_perf/1"
-SCHEMA_VERSION = 1
+SCHEMA = "talyx.chart_window_perf/2"
+SCHEMA_VERSION = 2
 PERF_DIR = ROOT / "output" / "perf"
 LATEST_NAME = "chart_window_latest.json"
 
@@ -74,6 +77,9 @@ VISIBLE_SPANS = (200, 10_000)
 ORJSON_RUNS = 5
 MOVE_RUNS = 5
 INDICATOR_INSTANCE = "perf-indicator"
+SLICE_VISIBLE_BARS = 200   # a normal view: the slice is built around this many visible bars
+PHASE2A_INDICATORS = 3     # what one chart with three indicators sends per page
+T1_BUDGET_BYTES = 3 * 1024 * 1024  # T1: one page, total
 
 FOOTPRINT_METHOD = (
     "sys.getsizeof of each column list, plus sys.getsizeof of each element, plus sys.getsizeof of "
@@ -277,6 +283,48 @@ def t2_rows(resident: int, visible_span: int) -> int:
     return min(resident, 5 * visible_span)
 
 
+def phase2a_cost(window: Window, *, visible_bars: int = SLICE_VISIBLE_BARS,
+                 indicators: int = PHASE2A_INDICATORS, runs: int = ORJSON_RUNS) -> dict:
+    """The page phase 2A sends: one older page as a bars ``prepend`` plus each indicator's sliced
+    replace, built with the real emitters, checked against T1 (<= 3 MiB total, one frame an item).
+
+    The prepend is read off a feed that already holds the page in front of the window (as a live one
+    does when its listener is told), so the item is exactly what ``bars_item(..., "prepend", ...)``
+    produces; the indicator slice is ``flows.visible_slice``'s range of a full indicator output.
+    """
+    from modules.chart.backend.flows import (  # lazy: they pull the Pine stack
+        bars_item,
+        visible_slice,
+    )
+
+    columns = {name: window.page_columns[name] + window.columns[name] for name in window.columns}
+    extended = build_feed(columns)
+    prepend = encode_cost(bars_item(extended, "prepend", 0, window.page), runs=runs)
+    prepend.update(op="prepend", pageRows=window.page, dropAfter=0)
+    times = window.columns["time"]
+    start, end = visible_slice(times, {"bars": visible_bars})
+    full = indicator_item(window.columns)
+    sliced = {"type": "indicator", "instanceId": full["instanceId"], "op": "replace", "replay": False,
+              "time": times[start:end],
+              "values": {name: column[start:end] for name, column in full["values"].items()},
+              "colors": {name: column[start:end] for name, column in full["colors"].items()},
+              "meta": full["meta"], "behindChart": full["behindChart"], "noScale": full["noScale"]}
+    slice_cost = encode_cost(sliced, runs=runs)
+    slice_cost.update(visibleBars=visible_bars, sliceStart=start, sliceRows=end - start)
+    total_bytes = prepend["bytes"] + indicators * slice_cost["bytes"]
+    total_frames = prepend["frames"] + indicators * slice_cost["frames"]
+    # What the same page costs today: the whole window re-sent, bars and every indicator.
+    today_bytes = len(orjson.dumps(replace_item(window.feed))) + indicators * len(orjson.dumps(full))
+    return {"prepend": prepend,
+            "indicatorSlice": slice_cost,
+            "indicatorCount": indicators,
+            "total": {"bytes": total_bytes, "frames": total_frames, "t1BudgetBytes": T1_BUDGET_BYTES,
+                      "withinT1": total_bytes <= T1_BUDGET_BYTES,
+                      "everyItemOneFrame": prepend["fitsOneFrame"] and slice_cost["fitsOneFrame"]},
+            "comparison": {"todayBytes": today_bytes, "bytesSaved": today_bytes - total_bytes,
+                           "ratio": round(today_bytes / total_bytes, 2) if total_bytes else 0.0}}
+
+
 def window_checks(window: Window) -> dict:
     """What the synthetic window must satisfy for the measurements to mean anything."""
     times = window.columns["time"]
@@ -316,7 +364,8 @@ def measure_window(window: Window, *, orjson_runs: int = ORJSON_RUNS, move_runs:
             "t2": {"formula": "min(resident, 5 * visibleSpan)",
                    "residentRows": window.resident,
                    "rows": [{"visibleSpan": span, "rows": t2_rows(window.resident, span)}
-                            for span in VISIBLE_SPANS]}}
+                            for span in VISIBLE_SPANS]},
+            "phase2a": phase2a_cost(window, runs=orjson_runs)}
 
 
 # ------------------------------------------------------------------------------------------------- the report
@@ -433,6 +482,12 @@ def human_summary(document: dict) -> list[str]:
         f"({foot['barColumnsBytes']:,} B bars + {foot['orderflowColumnsBytes']:,} B orderflow None columns)",
         "  T2 rows               : " + "; ".join(
             f"{item['visibleSpan']:,} visible -> {item['rows']:,} rows" for item in t2["rows"]),
+        f"  2A page               : prepend {measurements['phase2a']['prepend']['bytes']:,} B / "
+        f"{measurements['phase2a']['prepend']['frames']} frame + {measurements['phase2a']['indicatorCount']} slices x "
+        f"{measurements['phase2a']['indicatorSlice']['bytes']:,} B = "
+        f"{measurements['phase2a']['total']['bytes']:,} B / {measurements['phase2a']['total']['frames']} frames "
+        f"(T1 {'pass' if measurements['phase2a']['total']['withinT1'] else 'FAIL'}; "
+        f"today {measurements['phase2a']['comparison']['todayBytes']:,} B)",
     ]
 
 
