@@ -270,7 +270,10 @@ export class ChartFeed {
       for (const [id, colors] of Object.entries(item.colors)) (data.colors[id] ??= [])[index] = colors[row];
     }
     if (!applied && !item.meta && !item.drawings && !item.drawingChanges) return;
-    if (item.barIndexOffset !== undefined && item.barIndexOffset > (data.barIndexOffset ?? 0)) {
+    // A live row's offset is the engine's own (rows it trimmed from its output); a non-replace item may only RAISE the
+    // mapping, and never undo a negative one: a prepend made the mapping negative on purpose (the rows moved right while
+    // the engine's x1 stayed), and forming ticks and appends carry offset 0 until the replace that recomputes the window.
+    if (item.barIndexOffset !== undefined && item.barIndexOffset > Math.max(0, data.barIndexOffset ?? 0)) {
       data.barIndexOffset = item.barIndexOffset;
     }
     if (item.meta) data.meta = item.meta;

@@ -318,6 +318,25 @@ describe("ChartFeed", () => {
     expect(feed.completeWindow).toBe(true);
   });
 
+  it("keeps a prepend's negative barIndexOffset through live indicator rows until the next replace", () => {
+    const feed = new ChartFeed();
+    const base = [0, 1, 2].map(minute => minute * 60_000);
+    feed.takeBars(page("replace", base));
+    feed.takeIndicator(plot(base, [10, 20, 30]));
+    feed.takeBars(page("prepend", [-120_000, -60_000], { hasMoreBefore: true }));
+    const data = feed.indicators.get("rsi")!;
+    expect(data.barIndexOffset).toBe(-2);
+    // Forming ticks and appends arrive with the engine's offset 0 while a backfill is running: they must not raise the
+    // negative mapping, or a bar_index drawing jumps off its bar until the closing replace.
+    feed.takeIndicator({ ...plot([180_000], [40]), op: "update", barIndexOffset: 0 });
+    expect(data.barIndexOffset).toBe(-2);
+    feed.takeIndicator({ ...plot([240_000], [50]), op: "append", barIndexOffset: 0 });
+    expect(data.barIndexOffset).toBe(-2);
+    // The replace that recomputes the window carries the absolute mapping again.
+    feed.takeIndicator({ ...plot(feed.bars.time, [1, 2, 3, 4, 5]), barIndexOffset: 0 });
+    expect(data.barIndexOffset).toBe(0);
+  });
+
   it("clears the forming bar when a prepend's budget eviction took the newest rows", () => {
     const feed = new ChartFeed();
     feed.takeBars(page("replace", [0, 60_000]));
