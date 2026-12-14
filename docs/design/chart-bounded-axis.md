@@ -44,7 +44,7 @@ The counter-experiment (main series over all 100k rows, no axis) measured 120–
 
 Axis sizes:
 
-- window = view + `WINDOW_SLACK_SPANS` (2) spans each side, capped at 5 spans (T2; unchanged).
+- window = view + `WINDOW_SLACK_SPANS` (now 1, round 17 lever ②; originally 2) spans each side, capped at 5 spans (T2).
 - axis lead/trail = `ceil(span / 4)`, at least 64 rows, each side — enough for one frame of kinetic panning; a pan that outruns it stalls for one frame at the axis edge and the refresh (same frame) restores it.
 - future = `FUTURE_AHEAD` (500).
 - At 10k visible (max zoom, 1m): main ≤ 50,000, axis ≈ 55,000 rows + 500 future slots, instead of 100,000 + 500.
@@ -138,6 +138,17 @@ Levers, in order, all still inside T2 and the 150 ms rule:
 3. Defer the indicator/comparison window flush to the next frame (borrowed from `stash@{0}`, needs its own measurement; every frame must still be ≤150 ms and no visible gap may appear).
 
 Not allowed: raising T4, changing the scenario, putting main back on the full axis, or adopting the bucketed axis from `stash@{0}` (incompatible with a bounded axis; it keeps the axis point count unchanged).
+
+**Round 17 outcome (2026-12-14).** Lever ② is in: the series window is three visible spans (30,030 rows at
+10,010 visible) and a window application's main `setData` dropped from p50 64.4 to 44.8–51.0 ms. Lever ③
+was built, measured, and **reverted**: it does bring the frame budget to p100 146.7 ms, but the deferred
+frame keeps the previous window's rows in the follower series while the axis (which equals the window at
+slack 1) has already moved, so the content is painted one window shift out of place — measured as 5,400 to
+10,800 rows (≈850–1,700 px) in single frames during a smooth pan, against zero for the inline write (A/B on
+the same build; `output/ego/chart-window-2/T4-BOUNDED-AXIS.md`). With lever ② alone T4 is **186.6 ms
+p100**, i.e. over budget: the levers in this section are exhausted and the next step needs a decision
+(smaller window than T2's three spans, an axis that carries the union of the old and new window for the
+deferred frame, incremental indicator writes, or a wider budget).
 
 ## 5. Failure fallback and rollback
 

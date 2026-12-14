@@ -488,8 +488,6 @@ const WINDOW_PROTO = ChartView.prototype as unknown as {
   syncMainPriceLineColor(): void;
   extendFuture(): void;
   setSeriesWindow(first: number, last: number): void;
-  notifyWindow(): void;
-  flushWindowListeners(): void;
   layoutAxis(fromRow: number, toRow: number, first: number, last: number): void;
   reanchor(fromRow: number, toRow: number): void;
   placeWindowRows(fromRow: number, toRow: number, following: boolean): void;
@@ -522,8 +520,6 @@ function windowHarness(options: {
   };
   const mainData: { time: number }[][] = [];
   const updates: [{ time: number }, boolean][] = [];
-  // "Next frame" tasks: the follower write is queued here and only runs when the test says the frame came.
-  const frameTasks = new Set<() => void>();
   const whitespaceData: { time: number }[][] = [];
   const appliedOptions: Record<string, unknown>[] = [];
   const model = {
@@ -551,8 +547,6 @@ function windowHarness(options: {
     mainPriceLineColor: "",
     barColorSources: new Map<object, (index: number) => string | null>(),
     windowListeners: new Set<() => void>(),
-    notificationPending: false,
-    schedule: (task: () => void) => { frameTasks.add(task); },
     chart: {
       timeScale: () => ({
         getVisibleLogicalRange: () => state.range,
@@ -580,8 +574,6 @@ function windowHarness(options: {
     syncMainPriceLineColor: WINDOW_PROTO.syncMainPriceLineColor,
     extendFuture: WINDOW_PROTO.extendFuture,
     setSeriesWindow: WINDOW_PROTO.setSeriesWindow,
-    notifyWindow: WINDOW_PROTO.notifyWindow,
-    flushWindowListeners: WINDOW_PROTO.flushWindowListeners,
     layoutAxis: WINDOW_PROTO.layoutAxis,
     reanchor: WINDOW_PROTO.reanchor,
     placeWindowRows: WINDOW_PROTO.placeWindowRows,
@@ -600,55 +592,9 @@ function windowHarness(options: {
   WINDOW_PROTO.extendFuture.call(model);
   mainData.length = 0;
   whitespaceData.length = 0;
-  const runFrame = () => {
-    const tasks = [...frameTasks];
-    frameTasks.clear();
-    for (const task of tasks) task();
-  };
-  return { model, state, mainData, updates, whitespaceData, appliedOptions, bars, runFrame, frameTasks };
+  return { model, state, mainData, updates, whitespaceData, appliedOptions, bars };
 }
 
-describe("deferred follower write (T4)", () => {
-  // The window move writes the main series at once; the series that follow the window (indicators, comparisons) take the
-  // same rows on the next frame, so one move never costs one long frame.
-  const place = (model: ReturnType<typeof windowHarness>["model"]) =>
-    WINDOW_PROTO.placeWindowFromView.call(model as unknown as ChartView);
-
-  it("gives the followers their rows on the next frame, not in the frame that moves the main series", () => {
-    const { model, mainData, frameTasks, runFrame } = windowHarness();
-    const written: number[] = [];
-    model.windowListeners.add(() => { written.push(model.firstRow); });
-    place(model);
-    expect(mainData).toHaveLength(1);
-    expect(written).toEqual([]);
-    expect(frameTasks.size).toBe(1);
-    runFrame();
-    expect(written).toEqual([model.firstRow]);
-    expect(frameTasks.size).toBe(0);
-  });
-
-  it("coalesces window moves within one frame into a single follower write", () => {
-    const { model, state, frameTasks, runFrame } = windowHarness();
-    let calls = 0;
-    model.windowListeners.add(() => { calls += 1; });
-    place(model);
-    state.range = { from: 700, to: 800 };
-    place(model);
-    expect(calls).toBe(0);
-    expect(frameTasks.size).toBe(1);
-    runFrame();
-    expect(calls).toBe(1);
-  });
-
-  it("writes the followers at once in snapshot mode, whose canvas is read before another frame", () => {
-    const { model, frameTasks } = windowHarness({ snapshot: true });
-    let calls = 0;
-    model.windowListeners.add(() => { calls += 1; });
-    place(model);
-    expect(calls).toBe(1);
-    expect(frameTasks.size).toBe(0);
-  });
-});
 describe("two-sided series window (T2)", () => {
   it("holds at most three visible spans of rows, whatever the resident window", () => {
     for (const span of [1, 4.5, 200, 1_000, 10_000]) {
