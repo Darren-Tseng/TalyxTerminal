@@ -80,7 +80,7 @@ describe("ChartView navigation, barcolor, scale margins, and custom series", () 
     const nav = new ChartNavigationController({
       element, chart: chart as never, getMain: () => ({} as never), getBars: () => bars,
       getTimeMap: () => timeMap, getType: () => "candles", getBox: () => null, getApplied: () => 100,
-      getPricePaneHeight: () => 200, setAutoScale: () => undefined,
+      getOrigin: () => 0, getPricePaneHeight: () => 200, setAutoScale: () => undefined,
     });
 
     expect(nav.isAwayFromLatest()).toBe(false);
@@ -144,7 +144,7 @@ describe("ChartView navigation, barcolor, scale margins, and custom series", () 
     const nav = new ChartNavigationController({
       element, chart: chart as never, getMain: () => main as never, getBars: () => bars,
       getTimeMap: () => timeMap, getType: () => "candles", getBox: () => null, getApplied: () => 3,
-      getPricePaneHeight: () => paneHeight, setAutoScale: () => undefined,
+      getOrigin: () => 0, getPricePaneHeight: () => paneHeight, setAutoScale: () => undefined,
     });
 
     // 1. Same-symbol price inside pane: projects exact cursor price (107.5, NOT candle close 110), keeps horzLine visible.
@@ -386,7 +386,7 @@ describe("left runway clamp and slot-anchored restore", () => {
       getTimeMap: () => new TimeMap(state.bars, { kind: "continuous", step }),
       getType: () => "candles", getBox: () => null,
       getApplied: () => state.bars.time.length,
-      getPricePaneHeight: () => 200, setAutoScale: () => undefined,
+      getOrigin: () => 0, getPricePaneHeight: () => 200, setAutoScale: () => undefined,
     });
     return { nav, state, rangeCbs };
   }
@@ -409,7 +409,7 @@ describe("left runway clamp and slot-anchored restore", () => {
     const { nav, state } = harness(times);
     const keep = {
       following: false, right: 0, width: 50,
-      from: first - 30 * step, fromLogical: -30, anchorTime: first,
+      from: first - 30 * step, slotOffset: -30, anchorTime: first,
     };
     expect(nav.restoredFrom(keep)).toBe(50);
     nav.restoreWindow(keep);
@@ -428,7 +428,7 @@ describe("left runway clamp and slot-anchored restore", () => {
     // past the newest bar, which reads as "following" (right = 179 - 210 = -31).
     const keep = {
       following: true, right: -31, width: 250,
-      from: first - 40 * step, fromLogical: -40, anchorTime: times[50],
+      from: first - 40 * step, slotOffset: -40, anchorTime: times[50],
     };
     // Slot anchoring keeps the bars the user sees: the old first bar is at index 50 in the prepended window. A view that
     // reaches past the newest bar is slot-anchored even when nothing was prepended (right margin < 0 would drag it right).
@@ -453,7 +453,7 @@ describe("left runway clamp and slot-anchored restore", () => {
     const times = Array.from({ length: 120 }, (_, i) => first + i * step);
     const { nav, state } = harness(times);
     // The view sat far ahead of this window (a forward slide dropped its bars): the restored slot is past the last bar.
-    const keep = { following: false, right: 0, width: 50, from: first, fromLogical: 500, anchorTime: first };
+    const keep = { following: false, right: 0, width: 50, from: first, slotOffset: 500, anchorTime: first };
     expect(nav.restoredFrom(keep)).toBe(500);
     nav.restoreWindow(keep);
     expect(state.range).toEqual({ from: 69, to: 119 });
@@ -492,6 +492,8 @@ const WINDOW_PROTO = ChartView.prototype as unknown as {
   placeWindow(from: number, to: number, following: boolean): void;
   barsShifted(prepended: number, droppedBefore: number, droppedAfter: number): void;
   flushBars(): void;
+  toLogical(row: number): number;
+  toRow(logical: number): number;
 };
 
 /** A ChartView with the engine replaced by recorders: the window methods only read the bars, the visible range and the
@@ -515,6 +517,7 @@ function windowHarness(options: {
   const model = {
     bars,
     applied: options.applied ?? bars.time.length,
+    originRow: 0,
     firstRow: options.firstRow ?? 400,
     lastRow: options.lastRow ?? 600,
     options: {
@@ -561,6 +564,8 @@ function windowHarness(options: {
     placeWindow: WINDOW_PROTO.placeWindow,
     barsShifted: WINDOW_PROTO.barsShifted,
     flushBars: WINDOW_PROTO.flushBars,
+    toLogical: WINDOW_PROTO.toLogical,
+    toRow: WINDOW_PROTO.toRow,
   };
   return { model, state, mainData, updates, whitespaceData, appliedOptions, bars };
 }

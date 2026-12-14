@@ -10,7 +10,7 @@
      the view stops following once the right end is whitespace, engine spike pitfalls 5 and 6). */
 import {
   createChartEx, CrosshairMode, LineSeries, PriceScaleMode,
-  type IChartApiBase, type ISeriesApi, type ISeriesPrimitive, type LogicalRange, type SeriesType,
+  type IChartApiBase, type ISeriesApi, type ISeriesPrimitive, type Logical, type LogicalRange, type SeriesType,
 } from "lightweight-charts";
 import type { Bars } from "./bars";
 import { ZonedTimeScale } from "./timeScale";
@@ -30,9 +30,12 @@ import {
   SUBPANE_SCALE_MARGINS,
   buildChartOptions,
   buildRestyleOptions,
+  clampToAxis,
   computeFutureWhitespaceTimes,
   footprintInitialSpacing,
+  logicalOfRow,
   measureTimeLabelHalfWidth,
+  rowOfLogical,
   type ChartViewOptions,
   type ScaleMode,
   type ScaleSide,
@@ -84,6 +87,11 @@ export class ChartView implements DrawingSurface {
   private type: ChartType;
   private readonly barColorSources = new Map<object, (index: number) => string | null>();
   private applied = 0;
+  /** The global row of logical 0 on this chart's time scale. Drawings, indicators, the feed and every caller outside the
+      engine address bars by **global row**; the engine's logical index is `row − originRow`. This class owns it and is
+      the only place it is written: WS-31a keeps it at 0 (the axis still carries every applied row) until the bounded
+      axis state machine lands, so the same code path can A/B the two modes. */
+  originRow = 0;
   /** First bar index the visible series hold; earlier bars are whitespace on the time scale. */
   firstRow = 0;
   /** One past the last bar index the visible series hold; later bars are whitespace on the time scale too. It is the
@@ -198,7 +206,8 @@ export class ChartView implements DrawingSurface {
     return {
       element, chart: this.chart, getMain: () => this.main, getBars: () => this.bars,
       getTimeMap: () => this.timeMap, getType: () => this.type, getBox: () => this.options.box,
-      getApplied: () => this.applied, getPricePaneHeight: () => this.chart.panes()[this.pricePane]?.getHeight() ?? 0,
+      getApplied: () => this.applied, getOrigin: () => this.originRow,
+      getPricePaneHeight: () => this.chart.panes()[this.pricePane]?.getHeight() ?? 0,
       setAutoScale: () => this.setScale({ auto: true }),
     };
   }
@@ -231,11 +240,15 @@ export class ChartView implements DrawingSurface {
     // A same-series window that arrives without its keep (a short window re-anchoring its spacing, or a window replaced
     // before its first paint) still must not take the user to the newest bar: keep the slot the view is on. Only an
     // empty previous window (another series loading) has no place of its own — the next one opens at the newest bar.
-    if (!keep && previousApplied > 0 && previous.time.length && currentRange && currentRange.to < previousApplied - 1) {
-      keep = {
-        following: false, right: previousApplied - 1 - currentRange.to, width: currentRange.to - currentRange.from,
-        from: this.timeMap.toTime(currentRange.from), fromLogical: currentRange.from, anchorTime: previous.time[0],
-      };
+    // The range is logical, the rows compared with it are global: convert once here (the old axis is still in place).
+    if (!keep && previousApplied > 0 && previous.time.length && currentRange) {
+      const rangeTo = this.toRow(currentRange.to), rangeFrom = this.toRow(currentRange.from);
+      if (rangeTo < previousApplied - 1) {
+        keep = {
+          following: false, right: previousApplied - 1 - rangeTo, width: currentRange.to - currentRange.from,
+          from: this.timeMap.toTime(rangeFrom), slotOffset: rangeFrom, anchorTime: previous.time[0],
+        };
+      }
     }
     const placing = this.nav.beginPlacing(bars.time.length ? keep : null);
     try {
@@ -328,7 +341,7 @@ export class ChartView implements DrawingSurface {
   /** The series window follows the view (see the header): set again from a new first or last row, the indicators with it. */
   private readonly followWindow = (range: LogicalRange | null) => {
     if (!range || this.applied === 0) return;
-    if (!windowNeedsRefresh(range.from, range.to, this.applied, this.firstRow, this.lastRow)) return;
+    if (!windowNeedsRefresh(this.toRow(range.from), this.toRow(range.to), this.applied, this.firstRow, this.lastRow)) return;
     this.schedule(this.moveWindow);
   };
 
@@ -337,9 +350,9 @@ export class ChartView implements DrawingSurface {
     if (range) this.placeWindow(range.from, range.to, this.nav.isFollowing());
   };
 
-  /** Put the series window around a visible range (the placement rule is {@link seriesWindow}). */
+  /** Put the series window around a visible (logical) range; the placement rule, {@link seriesWindow}, counts rows. */
   private placeWindow(from: number, to: number, following: boolean): void {
-    const { first, last } = seriesWindow(from, to, this.applied, following);
+    const { first, last } = seriesWindow(this.toRow(from), this.toRow(to), this.applied, following);
     this.setSeriesWindow(first, last);
   }
 
@@ -425,7 +438,7 @@ export class ChartView implements DrawingSurface {
     if (!range) return;
     // A row the window held left the bars (dropped under it), or the shift left the window outside them: place it again.
     const outside = shiftedFirst < 0 || shiftedFirst > rows || shiftedLast < shiftedFirst || shiftedLast > rows;
-    if (outside || windowNeedsRefresh(range.from, range.to, rows, this.firstRow, this.lastRow)) {
+    if (outside || windowNeedsRefresh(this.toRow(range.from), this.toRow(range.to), rows, this.firstRow, this.lastRow)) {
       this.placeWindow(range.from, range.to, this.nav.isFollowing());
     }
   }
@@ -597,6 +610,10 @@ export class ChartView implements DrawingSurface {
 
   barCount(): number { return this.applied; }
 
+  /** One past the last global row the time axis carries (exclusive): every time written to a series must be inside
+      `[originRow, axisEnd)`. Stage 1 keeps the axis over every applied row, so this is the row count. */
+  get axisEnd(): number { return this.applied; }
+
   /** The document's panes, the price pane first: kept even while empty so indexes stay put; a collapsed pane keeps a sliver. */
   layoutPanes(panes: readonly { id: string; height: number; collapsed: boolean }[]): void {
     this.paneIds = panes.map(pane => pane.id);
@@ -628,9 +645,25 @@ export class ChartView implements DrawingSurface {
     this.schedule(this.observePanes);
   }
 
-  /** A logical position's time: the bar's own inside the window, the time map's past it (null past the calendar). */
-  timeAtLogical(logical: number): number | null {
-    return logical >= 0 && logical < this.bars.time.length ? this.bars.time[logical] : this.timeMap.toTime(logical);
+  /** The engine's logical index of a global row: the one conversion every layer outside the engine goes through (R3 in
+      `docs/design/chart-bounded-axis.md`). */
+  toLogical(row: number): number { return logicalOfRow(row, this.originRow); }
+  /** The global row an engine logical index addresses. */
+  toRow(logical: number): number { return rowOfLogical(logical, this.originRow); }
+  /** The x of a global row whether or not the window's series carry it (the engine extrapolates from the axis). */
+  xAtRow(row: number): number | null { return this.chart.timeScale().logicalToCoordinate(this.toLogical(row) as Logical); }
+  /** The global row nearest an x in the plot area. */
+  rowAtX(x: number): number | null {
+    const logical = this.chart.timeScale().coordinateToLogical(x);
+    return logical === null ? null : Math.round(this.toRow(logical));
+  }
+  /** A global row clamped to the rows the axis carries (`axisEnd` is exclusive). */
+  clampToAxis(row: number): number { return clampToAxis(row, this.originRow, this.axisEnd); }
+
+  /** A **global row**'s time: the bar's own inside the window, the time map's past it (null past the calendar). The
+      parameter is a row, not an engine logical index (the name predates the axis); `timeAtX` converts before calling. */
+  timeAtLogical(row: number): number | null {
+    return row >= 0 && row < this.bars.time.length ? this.bars.time[row] : this.timeMap.toTime(row);
   }
 
   /** A freehand stroke sample as a document point: interpolates the exact fractional logical position using LWC's
@@ -644,7 +677,7 @@ export class ChartView implements DrawingSurface {
     const price = layer.series.coordinateToPrice(y);
     if (!range || width <= 0 || price === null) return null;
     const logical = (range.from - 0.5) + (x / width) * (range.to - range.from + 1);
-    const instant = this.timeMap.toTime(logical);
+    const instant = this.timeMap.toTime(this.toRow(logical));
     return instant === null ? null : { time: Math.round(instant), price };
   }
 
@@ -669,7 +702,7 @@ export class ChartView implements DrawingSurface {
   /** The time of the bar under a pane x (replay picks its start this way). */
   timeAtX(x: number): number | null {
     const logical = this.chart.timeScale().coordinateToLogical(x);
-    return logical === null ? null : this.timeAtLogical(Math.round(logical));
+    return logical === null ? null : this.timeAtLogical(this.toRow(Math.round(logical)));
   }
 
   /** Resolve the bar timestamp (ms) at a client point in any chart pane plot area or the bottom time scale.
@@ -742,6 +775,7 @@ export class ChartView implements DrawingSurface {
   onVisibleRange(listener: (range: LogicalRange | null, interactive: boolean) => void): () => void { return this.nav.onVisibleRange(listener); }
   showCrosshairAt(time: number | null, options?: CrosshairShowOptions): void { this.nav.showCrosshairAt(time, options); }
   visibleRange(): LogicalRange | null { return this.nav.visibleRange(); }
+  /** The visible rows as global rows; `visibleRange()` stays the raw logical range the engine reports (engine-internal). */
   visibleBars(): { from: number; to: number; following: boolean; rightMargin: number } | null { return this.nav.visibleBars(); }
   barTimes(): readonly number[] { return this.bars.time; }
   showTimes(from: number, to: number): void { this.nav.showTimes(from, to); }

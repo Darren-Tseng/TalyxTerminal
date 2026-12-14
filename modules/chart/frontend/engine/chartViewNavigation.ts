@@ -13,13 +13,17 @@ import {
   computeWheelRange,
   footprintInitialSpacing,
   leftRunwaySlots,
+  logicalOfRow,
+  rowOfLogical,
   shouldRestoreNormalBarSpacing,
   type TimeWindow,
   type WheelRangeState,
 } from "./chartViewScale";
 
-/** Compute a logical range centered on `at` that preserves `range`'s width while clamping left of bar 0 and preventing
-    short histories (e.g. switching 1m -> 1w) from pushing dozens of empty future bars onto the right edge. */
+/** Compute a range centered on `at` that preserves `range`'s width while clamping left of bar 0 and preventing short
+    histories (e.g. switching 1m -> 1w) from pushing dozens of empty future bars onto the right edge. All of `at`,
+    `barCount` and the result are **global rows** (`range` is read for its width only, which is a count); the caller
+    turns the result into engine logical indexes with the chart's origin. */
 export function centeredRange(
   at: number,
   range: { from: number; to: number },
@@ -139,6 +143,9 @@ export interface NavigationHost {
   getType(): ChartType;
   getBox(): number | null;
   getApplied(): number;
+  /** The global row of the chart's logical 0 (ChartView's `originRow`): the one mapping between logical indexes and
+      the global rows every caller outside the engine uses. */
+  getOrigin(): number;
   getPricePaneHeight(): number;
   setAutoScale(): void;
 }
@@ -245,6 +252,9 @@ export class ChartNavigationController {
 
   /** The runway wall as a clamp: shifts a range whose left edge passed the runway back to it, width kept. */
   private clampToRunway(range: LogicalRange): boolean {
+    // The runway is the blank before the first bar, so it exists only at the true head of the history. Away from it there
+    // is no "before the first bar": the axis lead is the only blank, and the axis refresh keeps the view inside the axis.
+    if (this.host.getOrigin() !== 0) return false;
     const minFrom = -leftRunwaySlots(Math.max(1, range.to - range.from));
     if (range.from >= minFrom) return false;
     const delta = minFrom - range.from;
@@ -263,14 +273,26 @@ export class ChartNavigationController {
 
   isFollowing(): boolean {
     const range = this.host.chart.timeScale().getVisibleLogicalRange();
-    return range !== null && range.to >= this.host.getApplied() - 1;
+    return range !== null && range.to >= (this.latestLogical() ?? -1);
   }
 
   isAwayFromLatest(): boolean {
-    const applied = this.host.getApplied();
-    if (applied === 0) return false;
+    const latest = this.latestLogical();
+    if (latest === null) return false;
     const range = this.host.chart.timeScale().getVisibleLogicalRange();
-    return range !== null && range.to < applied - 2;
+    return range !== null && range.to < latest - 1;
+  }
+
+  /** The global row of a logical index on the axis in place (ChartView keeps the only origin). */
+  private toRow(logical: number): number { return rowOfLogical(logical, this.host.getOrigin()); }
+
+  /** The logical index of a global row on the axis in place. */
+  private toLogical(row: number): number { return logicalOfRow(row, this.host.getOrigin()); }
+
+  /** The logical index of the newest bar, null when no bar is applied. */
+  private latestLogical(): number | null {
+    const applied = this.host.getApplied();
+    return applied > 0 ? this.toLogical(applied - 1) : null;
   }
 
   shift(bars: number): void {
@@ -334,11 +356,11 @@ export class ChartNavigationController {
   private timeWindow(): TimeWindow | null {
     const range = this.host.chart.timeScale().getVisibleLogicalRange();
     if (!range) return null;
-    const right = this.host.getApplied() - 1 - range.to;
     return {
-      following: this.isFollowing(), right, width: range.to - range.from,
-      from: this.host.getTimeMap().toTime(range.from),
-      fromLogical: range.from, anchorTime: this.host.getBars().time[0] ?? null,
+      following: this.isFollowing(), right: this.host.getApplied() - 1 - this.toRow(range.to),
+      width: range.to - range.from,
+      from: this.host.getTimeMap().toTime(this.toRow(range.from)),
+      slotOffset: this.toRow(range.from), anchorTime: this.host.getBars().time[0] ?? null,
     };
   }
 
@@ -350,19 +372,20 @@ export class ChartNavigationController {
     return !keep.following || grewOlder || keep.right < 0;
   }
 
-  /** The logical `from` the kept view lands on in the bars now on the scale: the kept slot offset from the old
-      first bar, shifted by that bar's index in the new window. Exact for prepends (the backfill case) and inside
-      the runway, where a time-based anchor would extrapolate. Null when the anchor bar is gone (a forward slide
-      dropped the window's head), or when the view follows the newest bar — unless the window prepended older rows
+  /** The **global row** the kept view lands on in the bars now on the scale: the kept slot offset from the old first
+      bar, shifted by that bar's row in the new window (a prepend moves the anchor's row, not the offset). Exact for
+      prepends (the backfill case) and inside the runway, where a time-based anchor would extrapolate. Null when the
+      anchor bar is gone (a forward slide dropped the window's head), or when the view follows the newest bar — unless
+      the window prepended older rows
       (`grewOlder`): then the tail did not move, so the slot still is the place the user sees. That matters at max
       zoom-out, where the visible span is wider than the window and a head-pinned view reaches past the newest bar
       (which would otherwise read as "following" and be dragged right by every prepended row). */
   restoredFrom(keep: TimeWindow, grewOlder = false): number | null {
-    if (keep.fromLogical === null || keep.anchorTime === null) return null;
+    if (keep.slotOffset === null || keep.anchorTime === null) return null;
     if (!this.anchorsBySlot(keep, grewOlder)) return null;
     const times = this.host.getBars().time;
     const at = upperBound(times, keep.anchorTime) - 1;
-    return at >= 0 && times[at] === keep.anchorTime ? at + keep.fromLogical : null;
+    return at >= 0 && times[at] === keep.anchorTime ? at + keep.slotOffset : null;
   }
 
   restoreWindow(keep: TimeWindow, grewOlder = false): void {
@@ -370,13 +393,15 @@ export class ChartNavigationController {
     this.anchoredShort = false;
     this.preShortSpacing = null;
     const last = this.host.getBars().time.length - 1;
+    // Every branch below is a global row; the engine takes logical indexes, so the origin is taken out once at the end.
     const target = this.restoredFrom(keep, grewOlder) ?? (!this.anchorsBySlot(keep, grewOlder) || keep.from === null
       ? last - keep.right - keep.width
       : this.host.getTimeMap().toLogical(keep.from));
     // A window that dropped the bars the view was on cannot restore the old slot: the view shows the newest bars the
     // window has instead of a range past its end.
-    const from = target !== null && last >= 0 && target > last ? Math.max(0, last - keep.width) : target;
-    if (from === null) return;
+    const row = target !== null && last >= 0 && target > last ? Math.max(0, last - keep.width) : target;
+    if (row === null) return;
+    const from = this.toLogical(row);
     this.suppressRangeSync();
     this.host.chart.timeScale().setVisibleLogicalRange({ from, to: from + keep.width });
   }
@@ -397,14 +422,18 @@ export class ChartNavigationController {
       ? Math.max(baseSpacing, footprintInitialSpacing(width))
       : baseSpacing || DEFAULT_BAR_SPACING);
     const barCount = this.host.getBars().time.length;
-    const anchored = computeAnchoredRange(barCount, width, targetSpacing);
+    const origin = this.host.getOrigin();
+    // The anchored range is engine math: it counts the rows the axis carries from logical 0, which is the first bar only
+    // at the head of the history. Away from it the axis' own head is logical 0, so the count is the rows on the axis.
+    const logicalRows = barCount - origin;
+    const anchored = computeAnchoredRange(logicalRows, width, targetSpacing);
     if (!anchored) {
       this.anchoredShort = false;
       this.preShortSpacing = null;
       scale.applyOptions({ barSpacing: targetSpacing, rightOffset: RIGHT_MARGIN });
       return;
     }
-    const short = !interactive && anchored.from === 0 && barCount <= Math.max(1, width / Math.max(0.5, targetSpacing));
+    const short = !interactive && anchored.from === 0 && logicalRows <= Math.max(1, width / Math.max(0.5, targetSpacing));
     this.anchoredShort = short;
     this.preShortSpacing = short ? (this.preShortSpacing ?? targetSpacing) : null;
     if (interactive) {
@@ -510,9 +539,12 @@ export class ChartNavigationController {
       : width;
     const next = computeWheelRange({
       range: baseRange, spacing: baseSpacing, width: effectiveWidth,
-      appliedBars: this.host.getApplied(), deltaX: event.deltaX, deltaY: event.deltaY, deltaMode: event.deltaMode,
+      // The wheel math works in logical indexes: the newest bar is at `applied − 1 − origin`, and the runway clamp
+      // only exists at the true head of the history (away from it the axis lead is the blank, kept by the axis refresh).
+      appliedBars: this.host.getApplied() - this.host.getOrigin(),
+      deltaX: event.deltaX, deltaY: event.deltaY, deltaMode: event.deltaMode,
       sensitivity: this.wheelZoom, ...this.pointerAnchor(event, baseRange),
-      minFrom: -leftRunwaySlots(Math.max(1, baseRange.to - baseRange.from)),
+      minFrom: this.host.getOrigin() === 0 ? -leftRunwaySlots(Math.max(1, baseRange.to - baseRange.from)) : 0,
     });
     if (Math.abs(next.from - baseRange.from) < 1e-7 && Math.abs(next.to - baseRange.to) < 1e-7) return;
     this.pendingWheelRange = next;
@@ -528,9 +560,12 @@ export class ChartNavigationController {
   private readonly crosshair = (param: MouseEventParams<number>) => {
     if (param.sourceEvent !== undefined) this.setHorzLineVisible(true);
     const applied = this.host.getApplied();
+    // The readout is one space for every producer: a global row. The pointer path gives a logical index, the programmatic
+    // one (`showCrosshairAt`) already has a row, and both must reach `store.hover` as the row into `feed.bars`.
+    const row = param.point && param.logical !== undefined ? this.toRow(Math.round(param.logical)) : null;
     const at = param.point && param.logical !== undefined
       ? {
-          index: param.logical >= 0 && param.logical < applied ? Math.round(param.logical) : null,
+          index: row !== null && row >= 0 && row < applied ? row : null,
           time: param.time ?? null,
           x: param.point.x,
           y: param.point.y,
@@ -615,27 +650,33 @@ export class ChartNavigationController {
   visibleBars(): { from: number; to: number; following: boolean; rightMargin: number } | null {
     const range = this.host.chart.timeScale().getVisibleLogicalRange(), last = this.host.getApplied() - 1;
     if (!range || last < 0) return null;
-    const from = Math.min(last, Math.max(0, Math.ceil(range.from)));
-    const to = Math.max(from, Math.min(last, Math.floor(range.to)));
-    return { from, to, following: this.isFollowing(), rightMargin: Math.max(0, Math.floor(range.to) - to) };
+    // Clamped in logical indexes (the first bar is logical `−origin`) and reported as the global rows callers index with.
+    const origin = this.host.getOrigin(), lastLogical = last - origin;
+    const fromLogical = Math.min(lastLogical, Math.max(-origin, Math.ceil(range.from)));
+    const toLogical = Math.max(fromLogical, Math.min(lastLogical, Math.floor(range.to)));
+    return {
+      from: origin + fromLogical, to: origin + toLogical,
+      following: this.isFollowing(), rightMargin: Math.max(0, Math.floor(range.to) - toLogical),
+    };
   }
 
   /** Show the bars between two times (time range buttons, go to date). */
   showTimes(from: number, to: number): void {
     const timeMap = this.host.getTimeMap();
-    const start = timeMap.toLogical(from), end = timeMap.toLogical(to);
-    if (start === null || end === null) return;
+    const startRow = timeMap.toLogical(from), endRow = timeMap.toLogical(to);
+    if (startRow === null || endRow === null) return;
+    const start = this.toLogical(startRow), end = this.toLogical(endRow);
     this.resetPendingWheel();
     this.markUserDriven();
     if (this.placing) {
       this.placing.interactive = true;
       const applied = this.host.getApplied();
       this.placing.keep = {
-        following: end + 2 >= applied - 1,
-        right: applied - 1 - (end + 2),
+        following: end + 2 >= this.toLogical(applied - 1),
+        right: applied - 1 - this.toRow(end + 2),
         width: end + 2 - start,
-        from: timeMap.toTime(start),
-        fromLogical: start, anchorTime: this.host.getBars().time[0] ?? null,
+        from: timeMap.toTime(startRow),
+        slotOffset: startRow, anchorTime: this.host.getBars().time[0] ?? null,
       };
     }
     this.host.chart.timeScale().setVisibleLogicalRange({ from: start, to: end + 2 });
@@ -644,8 +685,9 @@ export class ChartNavigationController {
   /** Sync exact visible date range across multi-chart panes without extra padding drift or echo bounce. */
   syncDateRange(from: number, to: number): void {
     const timeMap = this.host.getTimeMap();
-    const start = timeMap.toLogical(from), end = timeMap.toLogical(to);
-    if (start === null || end === null || end <= start) return;
+    const startRow = timeMap.toLogical(from), endRow = timeMap.toLogical(to);
+    if (startRow === null || endRow === null || endRow <= startRow) return;
+    const start = this.toLogical(startRow), end = this.toLogical(endRow);
     this.resetPendingWheel();
     this.suppressRangeSync();
     const cur = this.host.chart.timeScale().getVisibleLogicalRange();
@@ -657,8 +699,8 @@ export class ChartNavigationController {
       false when the chart has no bar to place it on. Pass `interactive = false` for programmatic timeframe centering so
       multi-pane sync is not triggered. */
   centerOn(time: number, interactive = true): boolean {
-    const at = this.host.getTimeMap().toLogical(time), range = this.host.chart.timeScale().getVisibleLogicalRange();
-    if (at === null || !range) return false;
+    const row = this.host.getTimeMap().toLogical(time), range = this.host.chart.timeScale().getVisibleLogicalRange();
+    if (row === null || !range) return false;
     this.resetPendingWheel();
     this.anchoredShort = false;
     this.preShortSpacing = null;
@@ -670,26 +712,29 @@ export class ChartNavigationController {
       this.suppressRangeSync();
     }
     const applied = this.host.getApplied();
-    const target = centeredRange(at, range, applied);
+    // Centred in global rows, placed as logical indexes (the range is read for its width, a count).
+    const target = centeredRange(row, range, applied);
+    const from = this.toLogical(target.from), to = this.toLogical(target.to);
     if (this.placing) {
       this.placing.keep = {
         following: target.to >= applied - 1,
         right: applied - 1 - target.to,
         width: target.to - target.from,
         from: this.host.getTimeMap().toTime(target.from),
-        fromLogical: target.from, anchorTime: this.host.getBars().time[0] ?? null,
+        slotOffset: target.from, anchorTime: this.host.getBars().time[0] ?? null,
       };
     }
-    this.host.chart.timeScale().setVisibleLogicalRange(target);
+    this.host.chart.timeScale().setVisibleLogicalRange({ from, to });
     return true;
   }
 
   /** Sync time center across multi-chart panes without echoing back to other charts. */
   syncCenterOn(time: number): boolean {
-    const at = this.host.getTimeMap().toLogical(time), range = this.host.chart.timeScale().getVisibleLogicalRange();
-    if (at === null || !range) return false;
+    const row = this.host.getTimeMap().toLogical(time), range = this.host.chart.timeScale().getVisibleLogicalRange();
+    if (row === null || !range) return false;
     const applied = this.host.getApplied();
-    const target = centeredRange(at, range, applied);
+    const target = centeredRange(row, range, applied);
+    const from = this.toLogical(target.from), to = this.toLogical(target.to);
     this.resetPendingWheel();
     this.anchoredShort = false;
     this.preShortSpacing = null;
@@ -701,11 +746,11 @@ export class ChartNavigationController {
         right: applied - 1 - target.to,
         width: target.to - target.from,
         from: this.host.getTimeMap().toTime(target.from),
-        fromLogical: target.from, anchorTime: this.host.getBars().time[0] ?? null,
+        slotOffset: target.from, anchorTime: this.host.getBars().time[0] ?? null,
       };
     }
-    if (Math.abs((range.from + range.to) / 2 - (target.from + target.to) / 2) < 1e-4) return true;
-    this.host.chart.timeScale().setVisibleLogicalRange(target);
+    if (Math.abs((range.from + range.to) / 2 - (from + to) / 2) < 1e-4) return true;
+    this.host.chart.timeScale().setVisibleLogicalRange({ from, to });
     return true;
   }
 }

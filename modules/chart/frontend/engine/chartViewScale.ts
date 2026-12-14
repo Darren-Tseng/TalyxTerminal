@@ -73,16 +73,38 @@ export const FOOTPRINT_SCALE_MARGINS = { top: 0.08, bottom: 0.25 } as const;
 /** Extra vertical breathing room for indicator sub-panes (CVD/Delta/Volume) so top ticks never clip against the pane divider. */
 export const SUBPANE_SCALE_MARGINS = { top: 0.16, bottom: 0.14 } as const;
 /** Where the view is, kept across a new window: following the newest bar (`right` bars of margin), else from a time.
-    `fromLogical`/`anchorTime` anchor by slot, not by time: the logical `from` (negative inside the left runway,
-    before the first bar) and the first bar's time it counts from, so a prepended window restores the exact slot
-    (monthly bars have variable lengths; a time extrapolated into the runway would drift by a bar or more). */
+    `slotOffset`/`anchorTime` anchor by slot, not by time: how many rows the view's first row sits after the anchor
+    bar (the first bar of the window it was taken on, which is row 0 there), counted in **global rows** — never in
+    engine logical indexes, which move with the origin — so a prepended window restores the exact slot with the
+    origin's own move taken out (monthly bars have variable lengths; a time extrapolated into the runway would drift
+    by a bar or more). */
 export interface TimeWindow {
   following: boolean;
+  /** Bars between the view's right edge and the newest bar (negative when the view reaches past it). */
   right: number;
   width: number;
   from: number | null;
-  fromLogical: number | null;
+  /** Global rows from the anchor bar to the view's first row (negative inside the left runway). */
+  slotOffset: number | null;
   anchorTime: number | null;
+}
+
+/** The engine's logical index of a global row: `L = G − originRow`. `originRow` is the global row of logical 0 on the
+    chart's time axis (ChartView owns it, and it is the only place it is written). */
+export function logicalOfRow(row: number, originRow: number): number {
+  return row - originRow;
+}
+
+/** The global row an engine logical index addresses: `G = L + originRow`. */
+export function rowOfLogical(logical: number, originRow: number): number {
+  return logical + originRow;
+}
+
+/** A global row clamped to the rows a (possibly bounded) axis carries, `[originRow, axisEnd]`. `axisEnd` is exclusive,
+    so `clampToAxis(originRow, axisEnd) === axisEnd` is the one past the last row: callers that loop over rows take
+    `axisEnd - 1` themselves. */
+export function clampToAxis(row: number, originRow: number, axisEnd: number): number {
+  return Math.max(originRow, Math.min(axisEnd, row));
 }
 
 /** Empty bar slots allowed left of the first bar while earlier history loads (or is exhausted). With
