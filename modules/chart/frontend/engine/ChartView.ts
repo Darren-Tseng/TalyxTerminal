@@ -30,8 +30,9 @@ import {
   SUBPANE_SCALE_MARGINS,
   buildChartOptions,
   buildRestyleOptions,
+  axisLead,
   clampToAxis,
-  computeFutureWhitespaceTimes,
+  computeAxisWhitespaceTimes,
   FUTURE_AHEAD,
   footprintInitialSpacing,
   logicalOfRow,
@@ -93,6 +94,14 @@ export class ChartView implements DrawingSurface {
       the only place it is written: WS-31a keeps it at 0 (the axis still carries every applied row) until the bounded
       axis state machine lands, so the same code path can A/B the two modes. */
   originRow = 0;
+  /** One past the last global row the time axis carries (exclusive). Every series time must be inside
+      `[originRow, axisEnd)` or in the future slots past `applied` (R2): the engine unions every series' times into one
+      scale, so a time off the axis silently widens it back out. */
+  axisEnd = 0;
+  /** True while the view is re-anchored after an axis change: the logical range the engine reports meanwhile is ours. */
+  private reanchoring = false;
+  /** The origin the drawing layers were last laid out at: their pixels come from the axis, so a change re-draws them. */
+  private drawnOrigin = 0;
   /** First bar index the visible series hold; earlier bars are whitespace on the time scale. */
   firstRow = 0;
   /** One past the last bar index the visible series hold; later bars are whitespace on the time scale too. It is the
@@ -102,6 +111,8 @@ export class ChartView implements DrawingSurface {
   private frame = 0;
   /** The rows and newest time the whitespace series was last built for; a change rebuilds it. */
   private whitespaceKey = "";
+  /** The times the whitespace series was last given, to skip a rebuild that would write the same ones again. */
+  private whitespaceTimes: number[] = [];
   private readonly frameTasks = new Set<() => void>();
   private footprintCanvasActive = false;
   private mainPriceLineColor = "";
@@ -275,11 +286,18 @@ export class ChartView implements DrawingSurface {
       this.firstRow = window.first;
       this.lastRow = window.last;
       this.applied = bars.time.length;
+      // The axis the view will be placed on: the window it opens with, its lead, and the slot the view is restored to.
+      const lead = axisLead(width);
+      this.originRow = this.options.snapshot ? 0 : Math.max(0, Math.min(window.first, Math.floor(from) - lead));
+      this.axisEnd = this.options.snapshot
+        ? bars.time.length
+        : Math.max(this.originRow, Math.min(bars.time.length, Math.max(window.last, Math.ceil(from + width) + 1 + lead)));
       this.main.setData(this.allPoints());
       this.syncMainPriceLineColor();
       if (isBaseline(this.type) && bars.time.length) this.main.applyOptions({ baseValue: { type: "price", price: baselineValue(bars) } });
       this.whitespaceKey = "";
       this.extendFuture();
+      this.originChanged();
       // The first bars of a window open at the newest bar; later windows keep the user's place in time. Not animated: a
       // window that comes during the animation would take its passing place for the user's.
       if (keep) {
@@ -306,7 +324,7 @@ export class ChartView implements DrawingSurface {
     this.extendFuture();
   }
 
-  fitSnapshot(): void { this.nav.fitSnapshot(); }
+  fitSnapshot(): void { this.nav.fitSnapshot(); this.syncAxisToView(); }
 
   private barColorAt(index: number): string | null {
     let chosen: string | null = null;
@@ -341,12 +359,21 @@ export class ChartView implements DrawingSurface {
   /** The unit the series on this series' price scale share (precision.ts). */
   scaleUnit(series: ISeriesApi<SeriesType, number>): ScaleUnit { return this.priceScale.scaleUnit(series); }
 
-  /** The series window follows the view (see the header): set again from a new first or last row, the indicators with it. */
+  /** The series window follows the view (see the header): set again from a new first or last row, the indicators with it.
+      A range that has left the axis (a fast pan, a zoom-out, a jump) rebuilds the axis around it in the same task. */
   private readonly followWindow = (range: LogicalRange | null) => {
-    if (!range || this.applied === 0) return;
-    if (!windowNeedsRefresh(this.toRow(range.from), this.toRow(range.to), this.applied, this.firstRow, this.lastRow)) return;
-    this.schedule(this.moveWindow);
+    if (this.reanchoring || !range || this.applied === 0) return;
+    const fromRow = this.toRow(range.from), toRow = this.toRow(range.to);
+    if (this.axisNeedsRefresh(fromRow, toRow) || windowNeedsRefresh(fromRow, toRow, this.applied, this.firstRow, this.lastRow)) {
+      this.schedule(this.moveWindow);
+    }
   };
+
+  /** Whether the axis no longer covers the view and the window it has to hold (then it is rebuilt around them). */
+  private axisNeedsRefresh(fromRow: number, toRow: number): boolean {
+    return !this.onAxis(Math.floor(fromRow)) || !this.onAxis(Math.ceil(toRow))
+      || this.firstRow < this.originRow || this.lastRow > this.axisEnd;
+  }
 
   private readonly moveWindow = () => {
     const range = this.chart.timeScale().getVisibleLogicalRange();
@@ -355,94 +382,142 @@ export class ChartView implements DrawingSurface {
 
   /** Put the series window around a visible (logical) range; the placement rule, {@link seriesWindow}, counts rows. */
   private placeWindow(from: number, to: number, following: boolean): void {
-    const { first, last } = seriesWindow(this.toRow(from), this.toRow(to), this.applied, following);
-    this.setSeriesWindow(first, last);
+    this.placeWindowRows(this.toRow(from), this.toRow(to), following);
   }
 
-  /** Give the series the rows `[first, last)`. The bars it gives up join the whitespace before it loses them and the
-      bars it takes leave it before they leave the whitespace, so every time stays on the time scale throughout: the
-      engine keeps its logical range over the times the series carry, and a row missing there would slide the view. */
-  private setSeriesWindow(first: number, last: number): void {
-    if (first === this.firstRow && last === this.lastRow) return;
-    const grow = first < this.firstRow || last > this.lastRow;
-    const shrink = first > this.firstRow || last < this.lastRow;
-    const oldFirst = this.firstRow, oldLast = this.lastRow;
-    // Both edges' rows: a shrinking edge hands its rows to the whitespace, a growing edge takes its rows from it. Only an
-    // overlapping move can be handed over in one step: for a disjoint window (reset view, go to date, a keep-centre
-    // timeframe switch, a jump to the latest bar) the intersection is inverted, and every row the new window takes is
-    // already on the whitespace series, so the handover is skipped and the main series switches straight to it below.
-    if (shrink && Math.max(first, oldFirst) < Math.min(last, oldLast)) {
-      this.setWhitespace(Math.max(first, oldFirst), Math.min(last, oldLast));
+  /** Place the window — and the axis it needs — around a visible **global** range. */
+  private placeWindowRows(fromRow: number, toRow: number, following: boolean): void {
+    const { first, last } = seriesWindow(fromRow, toRow, this.applied, following);
+    this.layoutAxis(fromRow, toRow, first, last);
+  }
+
+  /** Put the window around the range on screen (after a jump or a programmatic placement). */
+  private placeWindowFromView(): void {
+    const range = this.chart.timeScale().getVisibleLogicalRange();
+    if (range) this.placeWindow(range.from, range.to, this.nav.isFollowing());
+  }
+
+  /** The axis the view wants: the window, plus {@link axisLead} rows past it on each side, and at least the rows the view
+      itself shows (a pan that outran the lead is restored in the same task). Snapshot/export mode keeps every row. */
+  private layoutAxis(fromRow: number, toRow: number, first: number, last: number): void {
+    const span = Math.max(1, toRow - fromRow), lead = axisLead(span);
+    const origin = this.options.snapshot ? 0 : Math.max(0, Math.min(first, Math.floor(fromRow) - lead));
+    const end = this.options.snapshot
+      ? this.applied
+      : Math.max(origin, Math.min(this.applied, Math.max(last, Math.ceil(toRow) + 1 + lead)));
+    if (origin === this.originRow && end === this.axisEnd && first === this.firstRow && last === this.lastRow) return;
+    this.originRow = origin;
+    this.axisEnd = end;
+    this.setSeriesWindow(first, last);
+    this.extendFuture();
+    this.reanchor(fromRow, toRow);
+    this.originChanged();
+  }
+
+  /** The drawings are placed in pixels from the axis: an origin change moves every one of them, so they are laid out
+      again on the next paint. */
+  private originChanged(): void {
+    if (this.drawnOrigin === this.originRow) return;
+    this.drawnOrigin = this.originRow;
+    this.overlays.redrawDrawingLayers();
+  }
+
+  /** Move the view back onto the rows it shows after the axis changed: the same bars keep their global rows, and their
+      logical indexes follow from the new origin — recomputed, never measured. */
+  private reanchor(fromRow: number, toRow: number): void {
+    const range = this.chart.timeScale().getVisibleLogicalRange();
+    const from = fromRow - this.originRow, to = toRow - this.originRow;
+    if (range && Math.abs(range.from - from) < 1e-6 && Math.abs(range.to - to) < 1e-6) return;
+    this.reanchoring = true;
+    try {
+      this.chart.timeScale().setVisibleLogicalRange({ from, to });
+    } finally {
+      this.reanchoring = false;
     }
-    this.firstRow = first;
-    this.lastRow = last;
+  }
+
+  /** Give the series the rows `[first, last)`. Both ends stay on the axis: a row outside it would write a time the axis
+      does not carry and pull the axis back out to it (R2). */
+  private setSeriesWindow(first: number, last: number): void {
+    const start = Math.max(this.originRow, Math.min(first, this.axisEnd));
+    const end = Math.max(start, Math.min(last, this.axisEnd));
+    if (start === this.firstRow && end === this.lastRow) return;
+    this.firstRow = start;
+    this.lastRow = end;
     this.main.setData(this.allPoints());
     for (const listener of this.windowListeners) listener();
-    if (grow) this.setWhitespace(first, last);
   }
 
-  /** The whitespace series holds the times of the rows the series window leaves out, against `first`/`last` rows. */
-  private setWhitespace(first: number, last: number): void {
-    const times = this.bars.time;
-    this.whitespace.setData(
-      computeFutureWhitespaceTimes(times, first, last, this.future, !!this.options.snapshot, BRICK_CHART_TYPES.has(this.type)),
-    );
-    this.whitespaceKey = times.length ? `${first}|${last}|${times.length}|${times[0]}|${times[times.length - 1]}` : "";
-  }
-
-  /** Rebuild the whitespace over the current window when the times it must carry changed (a new bar, a moved row
-      boundary, a new future map). */
+  /** Rebuild the whitespace when the rows or times it has to carry changed (a new axis, a moved window, a new bar, a new
+      future map). Identical times are not written again: a prepend and a tail drop keep the same axis times. */
   private extendFuture(): void {
     const times = this.bars.time, count = times.length;
     if (count === 0) {
-      if (this.whitespaceKey !== "") {
+      if (this.whitespaceKey !== "" || this.whitespaceTimes.length) {
         this.whitespaceKey = "";
+        this.whitespaceTimes = [];
         this.whitespace.setData([]);
       }
       return;
     }
-    const key = `${this.firstRow}|${this.lastRow}|${count}|${times[0]}|${times[count - 1]}`;
+    const key = [this.originRow, this.axisEnd, this.firstRow, this.lastRow, count, times[0], times[count - 1]].join("|");
     if (key === this.whitespaceKey) return;
-    this.setWhitespace(this.firstRow, this.lastRow);
+    this.whitespaceKey = key;
+    const points = computeAxisWhitespaceTimes(
+      times, this.originRow, this.axisEnd, this.firstRow, this.lastRow,
+      this.future, !!this.options.snapshot, BRICK_CHART_TYPES.has(this.type),
+    );
+    if (points.length === this.whitespaceTimes.length && points.every((point, index) => point.time === this.whitespaceTimes[index])) return;
+    this.whitespaceTimes = points.map(point => point.time);
+    this.whitespace.setData(points);
+  }
+
+  /** A view placed from times (go to date, a time range, a timeframe centre): rebuild the axis around it, then the window. */
+  private placeFromTimes(): void { this.syncAxisToView(); this.placeWindowFromView(); }
+
+  /** Run the axis check after the navigation controller placed the view from a time (a jump, a range, a centre). */
+  private syncAxisToView(): void {
+    if (!this.bars.time.length) return;
+    const range = this.chart.timeScale().getVisibleLogicalRange();
+    if (!range) return;
+    const fromRow = this.toRow(range.from), toRow = this.toRow(range.to);
+    if (!this.axisNeedsRefresh(fromRow, toRow)) return;
+    this.layoutAxis(fromRow, toRow, this.firstRow, this.lastRow);
   }
 
   /** Rows were inserted at or removed from the ends of the bars object in place: `prepended` older rows went in at index
       0, `droppedBefore` oldest rows came off the front and `droppedAfter` newest rows off the end (a stream `prepend`
-      with the budget's drops, or an `append` with `dropBefore`). Every surviving row keeps its identity, so the view
-      keeps the same bars under it by moving its row indexes and visible range by the same count, and the series data is
-      only set again when the rows the window held left the bars or the window was pinned at row 0: a prepend entirely
-      before the window therefore sets no series data at all. */
+      with the budget's drops, or an `append` with `dropBefore`). The surviving bars keep their identity but their global
+      rows move by `prepended − droppedBefore`, so the view's rows move with them and the origin moves by the same count:
+      the same bars keep the same logical range, and nothing is measured. A prepend entirely before the axis sets no
+      series data at all. */
   barsShifted(prepended: number, droppedBefore: number, droppedAfter: number): void {
     const count = this.bars.time.length;
     const delta = prepended - droppedBefore;
     if (delta === 0 && droppedAfter === 0) return;
     const following = this.nav.isFollowing();
-    const shiftedFirst = this.firstRow + delta, shiftedLast = this.lastRow + delta;
+    const range = this.chart.timeScale().getVisibleLogicalRange();
+    const fromRow = range ? this.toRow(range.from) : this.firstRow;
+    const toRow = range ? this.toRow(range.to) : this.lastRow;
+    // A following view moves with the newest row, whose rows went with `droppedAfter`; any other view keeps the bars it
+    // shows, which moved by `delta`.
+    const shift = following ? delta - droppedAfter : delta;
     const rows = Math.max(0, Math.min(count, this.applied + delta - droppedAfter));
     this.applied = rows;
-    this.firstRow = Math.max(0, Math.min(rows, shiftedFirst));
-    this.lastRow = Math.max(this.firstRow, Math.min(rows, shiftedLast));
-    // The visible range moves with the rows it shows; a view following the newest bar moves with the newest bar, whose
-    // rows past it went with `droppedAfter`.
-    const shift = following ? delta - droppedAfter : delta;
-    // The whitespace takes the new rows before the range moves onto them. Rebuilding it moves the time scale's first time
-    // back by the prepended rows, and the engine keeps the visible *times* over the moved axis, so the logical range it
-    // reports moves by that many rows too: the rows the user sees already moved with it. Take that move out of the shift,
-    // or the view would be shifted twice (a prepend page at the left wall would fling the chart one page toward the newest
-    // bars). The measured move is used rather than `delta` because a rebuild that changes nothing on the axis (a pure
-    // tail drop, a window that already held the earlier rows) must not take anything out.
-    const before = this.chart.timeScale().getVisibleLogicalRange();
+    this.originRow = Math.max(0, Math.min(rows, this.originRow + delta));
+    this.axisEnd = Math.max(this.originRow, Math.min(rows, this.axisEnd + delta));
+    this.firstRow = Math.max(this.originRow, Math.min(rows, this.firstRow + delta));
+    this.lastRow = Math.max(this.firstRow, Math.min(rows, this.lastRow + delta));
+    this.whitespaceKey = "";
     this.extendFuture();
-    const remap = before ? (this.chart.timeScale().getVisibleLogicalRange()?.from ?? before.from) - before.from : 0;
-    const move = shift - remap;
-    if (move) this.nav.shift(move);
+    this.reanchor(fromRow + shift, toRow + shift);
+    this.originChanged();
     this.syncMainPriceLineColor();
-    const range = this.chart.timeScale().getVisibleLogicalRange();
-    if (!range) return;
-    // A row the window held left the bars (dropped under it), or the shift left the window outside them: place it again.
-    const outside = shiftedFirst < 0 || shiftedFirst > rows || shiftedLast < shiftedFirst || shiftedLast > rows;
-    if (outside || windowNeedsRefresh(this.toRow(range.from), this.toRow(range.to), rows, this.firstRow, this.lastRow)) {
-      this.placeWindow(range.from, range.to, this.nav.isFollowing());
+    // The view or the window left the axis (rows entered at the head, rows were dropped under a following view, the
+    // window was pinned at a wall): rebuild the axis around them.
+    const viewFrom = fromRow + shift, viewTo = toRow + shift;
+    if (this.axisNeedsRefresh(viewFrom, viewTo) || windowNeedsRefresh(viewFrom, viewTo, rows, this.firstRow, this.lastRow)) {
+      this.layoutAxis(viewFrom, viewTo, this.firstRow, this.lastRow);
     }
   }
 
@@ -477,6 +552,9 @@ export class ChartView implements DrawingSurface {
     if (following) this.lastRow = count;
     for (let index = Math.max(this.firstRow, this.applied - 1); index < Math.min(count, this.lastRow); index++) this.main.update(this.point(index));
     this.applied = count;
+    // Appending keeps every row's global row: the origin does not move. The axis tail grows with the newest row it must
+    // hold; the whitespace tail past the window is empty when following, so only the future slots are written again.
+    this.axisEnd = Math.max(this.firstRow, Math.min(count, Math.max(this.axisEnd, this.lastRow)));
     this.syncMainPriceLineColor();
     if (count > before) {
       this.extendFuture();
@@ -581,6 +659,8 @@ export class ChartView implements DrawingSurface {
       bar and the newest-bar labels are on the series again. */
   anchorToLatest(spacing?: number, interactive?: boolean): void {
     this.nav.anchorToLatest(spacing, interactive);
+    // A jump may land outside the axis: rebuild it around the target before the window is placed.
+    this.syncAxisToView();
     // The range the engine took is the one to place the window against (a short window may clamp the range).
     const range = this.chart.timeScale().getVisibleLogicalRange();
     if (range) this.placeWindow(range.from, range.to, this.nav.isFollowing());
@@ -612,10 +692,6 @@ export class ChartView implements DrawingSurface {
   }
 
   barCount(): number { return this.applied; }
-
-  /** One past the last global row the time axis carries (exclusive): every time written to a series must be inside
-      `[originRow, axisEnd)`. Stage 1 keeps the axis over every applied row, so this is the row count. */
-  get axisEnd(): number { return this.applied; }
 
   /** The document's panes, the price pane first: kept even while empty so indexes stay put; a collapsed pane keeps a sliver. */
   layoutPanes(panes: readonly { id: string; height: number; collapsed: boolean }[]): void {
@@ -783,7 +859,7 @@ export class ChartView implements DrawingSurface {
   }
 
   autoScale(): boolean { return this.priceScale.autoScale(); }
-  resetView(interactive?: boolean): void { this.nav.resetView(interactive); }
+  resetView(interactive?: boolean): void { this.nav.resetView(interactive); this.placeWindowFromView(); }
   onCrosshair(listener: (at: CrosshairAt | null) => void): () => void { return this.nav.onCrosshair(listener); }
   onReadout(listener: (index: number | null) => void): () => void { return this.nav.onReadout(listener); }
   onVisibleRange(listener: (range: LogicalRange | null, interactive: boolean) => void): () => void { return this.nav.onVisibleRange(listener); }
@@ -792,10 +868,18 @@ export class ChartView implements DrawingSurface {
   /** The visible rows as global rows; `visibleRange()` stays the raw logical range the engine reports (engine-internal). */
   visibleBars(): { from: number; to: number; following: boolean; rightMargin: number } | null { return this.nav.visibleBars(); }
   barTimes(): readonly number[] { return this.bars.time; }
-  showTimes(from: number, to: number): void { this.nav.showTimes(from, to); }
-  syncDateRange(from: number, to: number): void { this.nav.syncDateRange(from, to); }
-  centerOn(time: number, interactive = true): boolean { return this.nav.centerOn(time, interactive); }
-  syncCenterOn(time: number): boolean { return this.nav.syncCenterOn(time); }
+  showTimes(from: number, to: number): void { this.nav.showTimes(from, to); this.placeFromTimes(); }
+  syncDateRange(from: number, to: number): void { this.nav.syncDateRange(from, to); this.syncAxisToView(); }
+  centerOn(time: number, interactive = true): boolean {
+    const placed = this.nav.centerOn(time, interactive);
+    this.placeFromTimes();
+    return placed;
+  }
+  syncCenterOn(time: number): boolean {
+    const placed = this.nav.syncCenterOn(time);
+    this.syncAxisToView();
+    return placed;
+  }
   /** Chart settings › Wheel zoom sensitivity: how fast the wheel zooms (1.0 is the standard speed). */
   setWheelZoom(value: number): void { this.nav.setWheelZoom(value); }
   setAlertLines(lines: AlertLine[]): void { this.overlays.setAlertLines(lines); this.alertDrag.linesChanged(); }

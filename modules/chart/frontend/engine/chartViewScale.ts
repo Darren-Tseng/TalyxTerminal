@@ -116,6 +116,12 @@ export function leftRunwaySlots(visibleWidth: number): number {
   return Math.max(0, Math.ceil(Math.max(1, visibleWidth)) - 1);
 }
 
+/** Rows the axis keeps beyond the series window on each side: enough for one frame of kinetic panning (a pan that
+    outruns it stalls for a frame at the axis edge and the axis refresh restores it), and never fewer than 64. */
+export function axisLead(visibleSpan: number): number {
+  return Math.max(64, Math.ceil(Math.max(1, visibleSpan) / 4));
+}
+
 export interface WheelRangeState {
   from: number;
   to: number;
@@ -250,12 +256,14 @@ export function computeAnchoredRange(
   return { from, to, rightMargin };
 }
 
-/** Build whitespace points covering the bars the series window leaves out — before `firstRow` and after
-    `lastRow` — and future bar slots past the latest bar. The series keep logical indexes equal to bar indexes, so the
-    times of the rows they do not hold must stay on the scale: without the ones after `lastRow` the engine would merge
-    the remaining times and every index would move. */
-export function computeFutureWhitespaceTimes(
+/** Build whitespace points for the rows the axis carries outside the series window, `[originRow, axisEnd)` minus
+    `[firstRow, lastRow)`, plus the future bar slots past the latest bar. The axis is what the engine's time scale holds:
+    the series keep logical indexes relative to it, so every axis row the window leaves out must stay on the scale — and
+    nothing outside it (a time written off the axis would pull the axis back out to it; R2 in the design). */
+export function computeAxisWhitespaceTimes(
   barTimes: readonly number[],
+  originRow: number,
+  axisEnd: number,
   firstRow: number,
   lastRow: number,
   future: FutureBars,
@@ -264,11 +272,14 @@ export function computeFutureWhitespaceTimes(
 ): { time: number }[] {
   const last = barTimes[barTimes.length - 1];
   if (last === undefined) return [];
+  // Snapshot/export keeps the whole history on the scale (origin 0, every row), so the exported image does not change.
+  const start = isSnapshot ? 0 : Math.max(0, Math.floor(originRow));
+  const end = isSnapshot ? barTimes.length : Math.min(barTimes.length, Math.max(start, Math.floor(axisEnd)));
   const times: { time: number }[] = [];
-  // Only rows that exist: a first row past the window (a window that lost the view's bars) must not put an undefined
+  // Only rows that exist: a row bound past the window (a window that lost the view's bars) must not put an undefined
   // time on the scale — Lightweight Charts would read the internal time of it and fail the whole paint.
-  for (let index = 0; index < firstRow && index < barTimes.length; index++) times.push({ time: barTimes[index] });
-  for (let index = Math.max(0, lastRow); index < barTimes.length; index++) times.push({ time: barTimes[index] });
+  for (let index = start; index < firstRow && index < end; index++) times.push({ time: barTimes[index] });
+  for (let index = Math.max(lastRow, start); index < end; index++) times.push({ time: barTimes[index] });
   if (!isSnapshot && !isBrick) {
     if (future.kind === "continuous") {
       for (let step = 1; step <= FUTURE_AHEAD; step++) times.push({ time: last + step * future.step });
