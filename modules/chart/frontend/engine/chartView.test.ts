@@ -488,6 +488,8 @@ const WINDOW_PROTO = ChartView.prototype as unknown as {
   syncMainPriceLineColor(): void;
   extendFuture(): void;
   setSeriesWindow(first: number, last: number): void;
+  notifyWindow(): void;
+  flushWindowListeners(): void;
   layoutAxis(fromRow: number, toRow: number, first: number, last: number): void;
   reanchor(fromRow: number, toRow: number): void;
   placeWindowRows(fromRow: number, toRow: number, following: boolean): void;
@@ -520,6 +522,8 @@ function windowHarness(options: {
   };
   const mainData: { time: number }[][] = [];
   const updates: [{ time: number }, boolean][] = [];
+  // "Next frame" tasks: the follower write is queued here and only runs when the test says the frame came.
+  const frameTasks = new Set<() => void>();
   const whitespaceData: { time: number }[][] = [];
   const appliedOptions: Record<string, unknown>[] = [];
   const model = {
@@ -547,6 +551,8 @@ function windowHarness(options: {
     mainPriceLineColor: "",
     barColorSources: new Map<object, (index: number) => string | null>(),
     windowListeners: new Set<() => void>(),
+    notificationPending: false,
+    schedule: (task: () => void) => { frameTasks.add(task); },
     chart: {
       timeScale: () => ({
         getVisibleLogicalRange: () => state.range,
@@ -574,6 +580,8 @@ function windowHarness(options: {
     syncMainPriceLineColor: WINDOW_PROTO.syncMainPriceLineColor,
     extendFuture: WINDOW_PROTO.extendFuture,
     setSeriesWindow: WINDOW_PROTO.setSeriesWindow,
+    notifyWindow: WINDOW_PROTO.notifyWindow,
+    flushWindowListeners: WINDOW_PROTO.flushWindowListeners,
     layoutAxis: WINDOW_PROTO.layoutAxis,
     reanchor: WINDOW_PROTO.reanchor,
     placeWindowRows: WINDOW_PROTO.placeWindowRows,
@@ -592,34 +600,81 @@ function windowHarness(options: {
   WINDOW_PROTO.extendFuture.call(model);
   mainData.length = 0;
   whitespaceData.length = 0;
-  return { model, state, mainData, updates, whitespaceData, appliedOptions, bars };
+  const runFrame = () => {
+    const tasks = [...frameTasks];
+    frameTasks.clear();
+    for (const task of tasks) task();
+  };
+  return { model, state, mainData, updates, whitespaceData, appliedOptions, bars, runFrame, frameTasks };
 }
+
+describe("deferred follower write (T4)", () => {
+  // The window move writes the main series at once; the series that follow the window (indicators, comparisons) take the
+  // same rows on the next frame, so one move never costs one long frame.
+  const place = (model: ReturnType<typeof windowHarness>["model"]) =>
+    WINDOW_PROTO.placeWindowFromView.call(model as unknown as ChartView);
+
+  it("gives the followers their rows on the next frame, not in the frame that moves the main series", () => {
+    const { model, mainData, frameTasks, runFrame } = windowHarness();
+    const written: number[] = [];
+    model.windowListeners.add(() => { written.push(model.firstRow); });
+    place(model);
+    expect(mainData).toHaveLength(1);
+    expect(written).toEqual([]);
+    expect(frameTasks.size).toBe(1);
+    runFrame();
+    expect(written).toEqual([model.firstRow]);
+    expect(frameTasks.size).toBe(0);
+  });
+
+  it("coalesces window moves within one frame into a single follower write", () => {
+    const { model, state, frameTasks, runFrame } = windowHarness();
+    let calls = 0;
+    model.windowListeners.add(() => { calls += 1; });
+    place(model);
+    state.range = { from: 700, to: 800 };
+    place(model);
+    expect(calls).toBe(0);
+    expect(frameTasks.size).toBe(1);
+    runFrame();
+    expect(calls).toBe(1);
+  });
+
+  it("writes the followers at once in snapshot mode, whose canvas is read before another frame", () => {
+    const { model, frameTasks } = windowHarness({ snapshot: true });
+    let calls = 0;
+    model.windowListeners.add(() => { calls += 1; });
+    place(model);
+    expect(calls).toBe(1);
+    expect(frameTasks.size).toBe(0);
+  });
+});
 describe("two-sided series window (T2)", () => {
-  it("holds at most five visible spans of rows, whatever the resident window", () => {
+  it("holds at most three visible spans of rows, whatever the resident window", () => {
     for (const span of [1, 4.5, 200, 1_000, 10_000]) {
       for (const resident of [500, 3_000, 100_000]) {
         const from = resident / 2, to = from + span;
         const { first, last } = seriesWindow(from, to, resident, false);
         const rows = last - first;
         expect(rows).toBeGreaterThan(0);
-        expect(rows).toBeLessThanOrEqual(Math.min(resident, 5 * span));
+        expect(rows).toBeLessThanOrEqual(Math.min(resident, 3 * span));
         expect(first).toBeGreaterThanOrEqual(0);
         expect(last).toBeLessThanOrEqual(resident);
       }
     }
-    // The acceptance numbers: a normal view holds ~1,000 rows, today's maximum zoom-out 50,000, independent of history.
-    expect(seriesWindow(40_000, 40_200, 100_000, false)).toEqual({ first: 39_601, last: 40_601 });
-    expect(seriesWindow(40_000, 50_000, 100_000, false)).toEqual({ first: 20_001, last: 70_001 });
+    // The acceptance numbers: a normal view holds ~600 rows, today's maximum zoom-out 30,000, independent of history.
+    expect(seriesWindow(40_000, 40_200, 100_000, false)).toEqual({ first: 39_801, last: 40_401 });
+    expect(seriesWindow(40_000, 50_000, 100_000, false)).toEqual({ first: 30_001, last: 60_001 });
     const small = seriesWindow(40_000, 40_200, 900, false);
     expect(small.last - small.first).toBeLessThanOrEqual(900);
   });
 
-  it("follows the newest bar with no right margin, and pans away with two visible spans of rows right of the view", () => {
+  it("follows the newest bar with no right margin, and pans away with one visible span of rows right of the view", () => {
     const following = seriesWindow(9_800, 9_999, 10_000, true);
-    expect(following).toEqual({ first: 9_402, last: 10_000 });
-    // Two visible spans of rows on the right until the newest row is closer than that.
-    expect(seriesWindow(9_800, 9_999, 10_000, false)).toEqual({ first: 9_402, last: 10_000 });
-    expect(seriesWindow(6_000, 6_200, 10_000, false)).toEqual({ first: 5_601, last: 6_601 });
+    expect(following).toEqual({ first: 9_601, last: 10_000 });
+    // One visible span of rows on the right until the newest row is closer than that.
+    expect(seriesWindow(9_800, 9_999, 10_000, false)).toEqual({ first: 9_601, last: 10_000 });
+    expect(seriesWindow(6_000, 6_200, 10_000, false)).toEqual({ first: 5_801, last: 6_401 });
     // A view wider than the window (round 10) keeps all of it and no phantom margin: the window cannot grow that way.
     const wide = seriesWindow(-40, 210, 180, true);
     expect(wide).toEqual({ first: 0, last: 180 });
@@ -632,11 +687,11 @@ describe("two-sided series window (T2)", () => {
     const window = seriesWindow(6_000, 6_200, 10_000, false);
     expect(inside(6_000, 6_200, window.first, window.last, 10_000)).toBe(false);
     // Panned a whole slack left: another pan would leave the series behind, so it moves.
-    expect(inside(5_000, 5_200, 5_601, 6_601, 10_000)).toBe(true);
+    expect(inside(5_000, 5_200, window.first, window.last, 10_000)).toBe(true);
     // Panned far right of the window (two slacks past its end).
-    expect(inside(8_000, 8_200, 5_601, 6_601, 10_000)).toBe(true);
+    expect(inside(8_000, 8_200, window.first, window.last, 10_000)).toBe(true);
     // A window pinned at the bars' start cannot move further left, and a following window with the newest row in it stays.
-    expect(inside(0, 200, 0, 1_001, 10_000)).toBe(false);
+    expect(inside(0, 200, 0, 601, 10_000)).toBe(false);
     const pinned = seriesWindow(9_800, 9_999, 10_000, true);
     expect(inside(9_800, 9_999, pinned.first, pinned.last, 10_000)).toBe(false);
     // While following the newest row must be in the window.
@@ -670,8 +725,9 @@ describe("two-sided series window (T2)", () => {
     const window = seriesWindow(15_300, 15_500, 20_000, false);
     const { model, state, mainData, whitespaceData, bars: live } = windowHarness({
       bars, firstRow: window.first, lastRow: window.last, applied: 20_000,
-      // A bounded axis around the window: 64 rows of lead before it, the window's last row at the end.
-      originRow: window.first - 64, axisEnd: window.last,
+      // A bounded axis around the window: the window's first row at the origin, and the end one lead past the
+      // view's last row (from 463 to 663 plus the 64-row lead), exactly as layoutAxis() builds it.
+      originRow: window.first, axisEnd: window.last + 128,
       range: { from: 463, to: 663 }, following: false,
     });
     const origin = model.originRow, axisEnd = model.axisEnd;
@@ -932,4 +988,3 @@ describe("bounded axis life cycle (design §2.3)", () => {
     expect(state.shifts).toEqual([1]);
   });
 });
-
