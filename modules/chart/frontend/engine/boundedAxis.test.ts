@@ -46,6 +46,7 @@ describe("ChartView row accessors away from the history head", () => {
   // The accessors call each other and the `axisEnd` getter, so the stand-in must inherit the prototype, not copy methods.
   const ctx = Object.assign(Object.create(ChartView.prototype) as Accessors, {
     originRow: 1000,
+    axisEnd: 5000,
     applied: 5000,
     chart: { timeScale: () => ({ logicalToCoordinate: (logical: number) => logical * 10, coordinateToLogical: (x: number) => x / 10 }) },
   });
