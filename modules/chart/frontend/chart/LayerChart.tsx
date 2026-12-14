@@ -15,14 +15,15 @@ export type LayerProps = ContractTypes["view:layer_chart"];
 
 function focus(view: ChartView, times: number[], time: string | undefined) {
   if (!time) return;
-  const index = upperBound(times, Date.parse(time)) - 1;
-  if (index >= 0) {
+  // The row of the bar at or before the requested time: a global row, placed through the view's origin.
+  const row = upperBound(times, Date.parse(time)) - 1;
+  if (row >= 0) {
     // When the whole run fits, zoom just enough to keep candles on either side of the fill.
     const range = view.visibleRange();
     const half = Math.min(range ? (range.to - range.from) / 2 : times.length / 2,
-      Math.max(1, index + 0.5), Math.max(1, times.length - index - 0.5));
-    view.chart.timeScale().setVisibleLogicalRange({ from: index - half, to: index + half });
-    view.schedule(() => view.showCrosshairAt(times[index]));
+      Math.max(1, row + 0.5), Math.max(1, times.length - row - 0.5));
+    view.chart.timeScale().setVisibleLogicalRange({ from: view.toLogical(row - half), to: view.toLogical(row + half) });
+    view.schedule(() => view.showCrosshairAt(times[row]));
   }
 }
 

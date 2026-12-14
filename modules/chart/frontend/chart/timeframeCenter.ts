@@ -5,6 +5,8 @@ import type { ChartDocument } from "../wire";
 /** What the decision and the anchor need of a chart: the visible logical range and its time map (ChartView has both). */
 export interface CenterableChart {
   visibleRange(): { from: number; to: number } | null;
+  /** A logical index as a global bar row (the origin between the two; ChartView owns it). */
+  toRow(logical: number): number;
   timeMap: { toTime(logical: number): number | null };
 }
 
@@ -15,7 +17,7 @@ export interface BarsIdentity { instrumentId: string; timeframe: string }
 export function visibleCenterTime(view: CenterableChart | null | undefined): number | null {
   const range = view?.visibleRange();
   if (!view || !range) return null;
-  const value = view.timeMap.toTime((range.from + range.to) / 2);
+  const value = view.timeMap.toTime(view.toRow((range.from + range.to) / 2));
   return value === null ? null : Math.round(value);
 }
 

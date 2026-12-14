@@ -212,8 +212,9 @@ export async function executeChartNavigation(
   }
   const range = view.visibleRange();
   const updatedTimes = chartEntry(chartId)?.feed.bars.time ?? [];
-  const first = range ? Math.max(0, Math.ceil(range.from)) : 0;
-  const last = range ? Math.min(updatedTimes.length - 1, Math.floor(range.to)) : -1;
+  // Global bar rows: the engine's logical range says nothing about rows once the axis has an origin (round 17).
+  const first = range ? Math.max(0, Math.ceil(view.toRow(range.from))) : 0;
+  const last = range ? Math.min(updatedTimes.length - 1, Math.floor(view.toRow(range.to))) : -1;
   const from = first <= last ? updatedTimes[first] : null;
   const to = first <= last ? updatedTimes[last] : null;
   const result: NavigateCommandResult = {

@@ -609,14 +609,17 @@ export class ChartBinding {
         if (this.clickGesture) this.clickGesture.moved = true;
         if (!this.pointerPressed && this.dragCoasting) this.lastCoastRangeAt = Date.now();
       }
-      if (range && range.from < 30) this.backfill();
-      else if (range && this.view) {
+      // The engine's range is logical; the backfill and start triggers count global rows (the axis head is only the first
+      // bar while the origin is 0).
+      const fromRow = range ? view.toRow(range.from) : null, toRow = range ? view.toRow(range.to) : null;
+      if (fromRow !== null && fromRow < 30) this.backfill();
+      else if (toRow !== null && this.view) {
         const shown = this.view.visibleBars(), feedNow = chartEntry(this.chartId)?.feed;
-        if (shown && !shown.following && feedNow?.hasMoreAfter && range.to >= feedNow.bars.time.length - 30) {
+        if (shown && !shown.following && feedNow?.hasMoreAfter && toRow >= feedNow.bars.time.length - 30) {
           forwardChartHistory(this.historyHost());
         }
       }
-      setAtStart(this.chartId, range !== null && range.from < 1);
+      setAtStart(this.chartId, fromRow !== null && fromRow < 1);
       this.updateHistoryStart();
       this.updateAwayFromLatest();
       this.viewSync.send(this.view);
@@ -624,10 +627,10 @@ export class ChartBinding {
       if (interactive && range && range.to >= 0 && this.events.visibleRange) {
         // Sync by real bars only: a runway view left of the first bar would otherwise broadcast extrapolated
         // times that land siblings at fake dates (the engine keeps to >= 1, so toTime(range.to) stays real).
-        const fromIndex = Math.max(0, range.from);
-        const fromTime = view.timeMap.toTime(fromIndex);
-        const toTime = view.timeMap.toTime(range.to);
-        const centerTime = view.timeMap.toTime(Math.max(fromIndex, (range.from + range.to) / 2));
+        const startRow = Math.max(0, fromRow ?? 0);
+        const fromTime = view.timeMap.toTime(startRow);
+        const toTime = view.timeMap.toTime(toRow!);
+        const centerTime = view.timeMap.toTime(Math.max(startRow, view.toRow((range.from + range.to) / 2)));
         if (fromTime !== null && toTime !== null && centerTime !== null) {
           this.events.visibleRange({ fromTime, toTime, centerTime });
         }

@@ -1,4 +1,4 @@
-﻿import { t } from "../i18n";
+import { t } from "../i18n";
 /* A Chart panel is one TradingView layout: one top bar, the drawing toolbar on the left, the charts edge to edge, the
    right rail, the bottom bar; separators are 1px lines. The one overlay a panel has open is rendered here. */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
@@ -86,8 +86,9 @@ export function ChartPanel({ ctx, panelId }: { ctx: ModuleContext; panelId: stri
       const binding = bindings.get(liveLayout.active), range = binding?.view?.visibleRange();
       const entry = chartEntry(liveLayout.active);
       const times = entry?.feed.bars.time ?? [];
-      const first = range ? Math.max(0, Math.ceil(range.from)) : 0;
-      const last = range ? Math.min(times.length - 1, Math.floor(range.to)) : -1;
+      // Global bar rows: the engine's logical range is not a row once the axis has an origin (round 17).
+      const first = range && binding?.view ? Math.max(0, Math.ceil(binding.view.toRow(range.from))) : 0;
+      const last = range && binding?.view ? Math.min(times.length - 1, Math.floor(binding.view.toRow(range.to))) : -1;
       const from = first <= last ? times[first] : null;
       const to = first <= last ? times[last] : null;
       const visible = from !== null && to !== null ? [`Visible ${new Date(from).toISOString()} to ${new Date(to).toISOString()}`] : [];
