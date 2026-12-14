@@ -108,6 +108,8 @@ export class ChartView implements DrawingSurface {
       newest row while the view follows it, so the series carry no right margin there. */
   lastRow = 0;
   private readonly windowListeners = new Set<() => void>();
+  /** A follower write is queued for the next frame (see {@link notifyWindow}); later window moves join it. */
+  private notificationPending = false;
   private frame = 0;
   /** The rows and newest time the whitespace series was last built for; a change rebuilds it. */
   private whitespaceKey = "";
@@ -231,6 +233,8 @@ export class ChartView implements DrawingSurface {
     this.nav.dispose();
     this.paneLayout.dispose();
     cancelAnimationFrame(this.frame);
+    this.frameTasks.clear();
+    this.notificationPending = false;
     this.priceScale.dispose();
     unobserveSize(this.element, this);
     this.chart.timeScale().unsubscribeVisibleLogicalRangeChange(this.followWindow);
@@ -445,7 +449,7 @@ export class ChartView implements DrawingSurface {
     this.firstRow = start;
     this.lastRow = end;
     this.main.setData(this.allPoints());
-    for (const listener of this.windowListeners) listener();
+    this.notifyWindow();
   }
 
   /** Rebuild the whitespace when the rows or times it has to carry changed (a new axis, a moved window, a new bar, a new
@@ -521,6 +525,23 @@ export class ChartView implements DrawingSurface {
     }
   }
 
+  /** Series that follow the window take their rows from `firstRow` to `lastRow` again on the next frame: a window move
+      then costs one frame of main-series work and one of follower work instead of one long frame (T4). Requests within a
+      frame coalesce into one write. A snapshot writes at once, because its canvas is read before another frame runs. */
+  private notifyWindow(): void {
+    if (this.options.snapshot) { this.flushWindowListeners(); return; }
+    if (this.notificationPending) return;
+    this.notificationPending = true;
+    this.schedule(() => {
+      this.notificationPending = false;
+      this.flushWindowListeners();
+    });
+  }
+
+  private flushWindowListeners(): void {
+    for (const listener of this.windowListeners) listener();
+  }
+
   /** The series window moved: series that follow the bars set their data again from `firstRow` to `lastRow`. */
   onWindow(listener: () => void): () => void {
     this.windowListeners.add(listener);
@@ -536,7 +557,7 @@ export class ChartView implements DrawingSurface {
     // appends), or bars missed while the source was away. Set as one window, which keeps the place the replace asked for.
     if (count - this.applied > 1) {
       this.setBars(bars, this.options.box);
-      for (const listener of this.windowListeners) listener();
+      this.notifyWindow();
       return;
     }
     const following = this.nav.isFollowing();

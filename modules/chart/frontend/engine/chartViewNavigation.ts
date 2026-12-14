@@ -47,16 +47,18 @@ export function centeredRange(
   return { from, to };
 }
 
-/** Rows the series hold beyond each edge of the view, in visible spans: the series window is the visible range plus two
-    spans on each side, so the main series never holds more than five visible spans of rows (T2) whatever the resident
-    window. A prepend pays only for the rows it brings into the main series (the whitespace series is rebuilt with the window,
-  as before 2A), and a pan pays for one span of rows. */
-export const WINDOW_SLACK_SPANS = 2;
+/** Rows the series hold beyond each edge of the view, in visible spans: the series window is the visible range plus one
+    span on each side, so the main series never holds more than three visible spans of rows (T2 allows up to five)
+    whatever the resident window. A prepend pays only for the rows it brings into the main series (the whitespace series
+    is rebuilt with the window, as before 2A), and a pan pays for one span of rows. Round 17 pushed this from two spans
+    to one (the second T4 lever): with the axis bounded, every data-window application costs O(rows on the axis), so a
+    narrower window is the cheapest way to keep a single application's frame inside the 150 ms budget. */
+export const WINDOW_SLACK_SPANS = 1;
 
 /** The rows the main series hold around a visible range, as indexes into the bars: `[first, last)`. The window ends at
     the newest row while the view follows it (no right margin), and reaches {@link WINDOW_SLACK_SPANS} visible spans past
-    the view on each side otherwise. Both ends clamp to the rows that exist; the width is capped at five visible spans
-    because the fractional edges of a view can otherwise add a row to the target. */
+    the view on each side otherwise. Both ends clamp to the rows that exist; the width is capped at (1 + 2 × slack) visible
+    spans because the fractional edges of a view can otherwise add a row to the target. */
 export function seriesWindow(from: number, to: number, rows: number, following: boolean): { first: number; last: number } {
   const span = Math.max(1, to - from);
   const slack = WINDOW_SLACK_SPANS * span;
