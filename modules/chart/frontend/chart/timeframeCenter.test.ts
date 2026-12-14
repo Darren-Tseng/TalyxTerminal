@@ -41,9 +41,21 @@ describe("timeframeCenter and flushFeedBatch ordering", () => {
   it("reads the midpoint time of the visible logical range rounded to integer ms", () => {
     const view = {
       visibleRange: () => ({ from: 10, to: 30 }),
+      // Logical indexes are global rows on an axis whose origin is 0.
+      toRow: (logical: number) => logical,
       timeMap: { toTime: (logical: number) => logical * 1_000 + 0.4 },
     };
     expect(visibleCenterTime(view)).toBe(20_000);
+  });
+
+  it("reads the midpoint as a global row through the axis origin", () => {
+    const view = {
+      visibleRange: () => ({ from: 100, to: 300 }),
+      // Logical 200 is row 700 on an axis whose logical 0 is row 500.
+      toRow: (logical: number) => logical + 500,
+      timeMap: { toTime: (row: number) => row * 1_000 },
+    };
+    expect(visibleCenterTime(view)).toBe(700_000);
   });
 
   it("keeps the place inside the loaded bars (a runway view reads a time earlier than any bar)", () => {

@@ -135,8 +135,9 @@ export class HeatmapController {
   ) {
     // Prefer logicalToX interpolation so 1m snapshots map smoothly across higher-timeframe bars (5m/15m/1h/4h).
     this.primitive = new HeatmapPrimitive(colors, t => {
-      const logical = this.view.timeMap.toLogical(t);
-      if (logical !== null) return logicalToX(this.view.chart.timeScale(), logical);
+      // The time map answers with a global row; the engine projects logical indexes (row - origin).
+      const row = this.view.timeMap.toLogical(t);
+      if (row !== null) return logicalToX(this.view.chart.timeScale(), row - this.view.originRow);
       return this.view.chart.timeScale().timeToCoordinate(t);
     });
     this.view.attachMainPrimitive(this.primitive);

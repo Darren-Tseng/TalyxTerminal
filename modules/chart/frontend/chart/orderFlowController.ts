@@ -114,8 +114,9 @@ export class OrderFlowController {
     const logical = this.view.chart.timeScale().getVisibleLogicalRange?.();
     if (logical && barTimes.length) {
       const lastIdx = barTimes.length - 1;
-      const fromIdx = Math.max(0, Math.min(lastIdx, Math.floor(logical.from)));
-      const toIdx = Math.max(0, Math.min(lastIdx, Math.ceil(logical.to)));
+      // Counted in global bar rows: the engine's logical indexes move with the axis origin (round 17).
+      const fromIdx = Math.max(0, Math.min(lastIdx, Math.floor(this.view.toRow(logical.from))));
+      const toIdx = Math.max(0, Math.min(lastIdx, Math.ceil(this.view.toRow(logical.to))));
       const fromMs = barTimes[fromIdx];
       const toMs = barCloseTimes[toIdx] ?? (barTimes[toIdx] + tfMs);
       if (Number.isFinite(fromMs) && Number.isFinite(toMs) && toMs > fromMs) {
