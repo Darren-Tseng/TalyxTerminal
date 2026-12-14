@@ -1,6 +1,6 @@
 # Bounded time axis with an origin offset (chart data window 2A — B2 / T4)
 
-**Status:** design draft, 2026-12-14, **awaiting user confirmation before any code**. Branch `feat/chart-data-window-2`, HEAD `329f916` (2A + B1 fix, pushed, no PR).
+**Status:** design confirmed and built through round 17 (WS-31a/b/c + C core `3b090b7`; lever ② `d647f24`; lever ③ built, measured and reverted `7cde092`). Branch `feat/chart-data-window-2`, pushed, no PR. **Round 18 — lever ③′ (union axis for the deferred frame) is planned in §4 and not yet implemented** (user decision A, 2026-12-14).
 **Decision:** on 2026-12-14 the user chose **A — change the architecture, do not change the acceptance rules**. T4 stays at 150 ms (Ryzen 3 3100 + production Lightweight Charts 5.3; fast-machine numbers do not count), and no proposal may relax it or re-word the scenario.
 **Scope:** frontend rendering layer only. Backend, the chart stream protocol, the public contract, the feed's global row indexes and indicator values (T5) do not change.
 
@@ -150,6 +150,73 @@ p100**, i.e. over budget: the levers in this section are exhausted and the next 
 (smaller window than T2's three spans, an axis that carries the union of the old and new window for the
 deferred frame, incremental indicator writes, or a wider budget).
 
+**Decision (2026-12-14): the user chose A — the union axis for the deferred frame** (Round 18 plan below).
+
+### Round 18 plan — lever ③′: the union axis for the deferred frame (user decision A, 2026-12-14)
+
+**Status: planned, not implemented.** Lever ② stays (three-span window); the deferred follower flush of
+lever ③ comes back **only together with a union axis**, so that the deferred frame is correct.
+
+**Model.** A move that can be deferred keeps the previous window's rows in the follower series for one
+frame, and that is correct as long as the axis carries them:
+
+- **Frame N (the move).** `main` is written for the new window `[first, last)` as today. The axis is the
+  **union** of the axis before the move and the axis the move wants (`origin = min(oldOrigin, newOrigin)`,
+  `axisEnd = max(oldAxisEnd, newAxisEnd)`); `whitespace` is rebuilt over the union outside the new window
+  (`computeAxisWhitespaceTimes(times, unionOrigin, unionEnd, first, last, …)`), so every row of the union
+  has a time point and the merged time scale has no gap. `reanchor()` writes the visible range as
+  `G − unionOrigin`. The follower rows already written are rows of the previous axis, which is inside the
+  union: R2 holds, the engine unions nothing new, and the frame keeps the same absolute rows on screen.
+- **Frame N+1 (the flush).** The deferred follower flush runs **first**: every follower sets its data for
+  the current window. Then the axis shrinks to the axis the window wants (recomputed as `layoutAxis`
+  does), `whitespace` is rebuilt for the shrunken axis, and `reanchor()` writes `G − newOrigin` — the same
+  absolute rows. Drawings re-place on the next paint as on any origin change.
+
+**When deferral applies.** Only when the union axis stays within a cap of the visible span (proposed
+`UNION_AXIS_SPANS = 5`, T2's cap; a normal half-span pan grows the axis from ≈3 to ≈3.5 spans). Every other
+case keeps the synchronous follower write of today: a move whose union exceeds the cap (a jump, go to,
+timeframe switch, a zoom that leaves the old window far away), a whole-window replace (`setBars`), any
+`barsShifted` that drops rows (the dropped rows may be rows the followers still hold — flush them
+synchronously before the state moves), and snapshot/export (axis = every row). Those keep today's
+behaviour and worst-case frame.
+
+**Ordering and edge cases.**
+
+- Coalescing: at most one deferred flush per frame; a second window move before the flush expands the
+  union (old axis ∪ current axis) and the next frame shrinks once.
+- Shrink order is followers first, then `whitespace` + `reanchor`: shrinking first would leave the
+  still-old follower rows outside the new axis for one task.
+- A pending deferral is cancelled by `dispose()`.
+- `barsShifted` without drops shifts the whole state (origin, `axisEnd`, window, union) by the same delta;
+  the old follower rows lie in the shifted union.
+- `axisNeedsRefresh`, `windowNeedsRefresh` and `seriesWindow` are unchanged; between the move and its
+  flush the union is the only extra state, and at rest the axis is what `layoutAxis` asks for (axis = window
+  at slack 1 today).
+- Both frames keep R2: every time written to any series is a row of the axis that frame carries; the unit
+  tests assert it for the union frame and the shrink frame.
+
+**Expected cost.** Frame N: main `setData` (30k rows, ≈45–50 ms) + `whitespace` over the union outside
+`main` (≈5–10k rows) + `reanchor`. Frame N+1: followers `setData` (30k rows, ≈40–55 ms) + `whitespace`
+for the shrunk axis (future only, ≈500 points) + `reanchor`. Landing estimate ≈110 ms / ≈60–70 ms, both
+≤150 ms; **measurement decides** (same scenario, same machine, production LWC 5.3, three runs). No change
+to T4, T2 or the scenario.
+
+**Tests and acceptance.**
+
+- Unit (`chartView.test.ts`, fake chart): a contiguous move → frame 1 writes main + union whitespace,
+  followers not yet written, visible rows unchanged; next frame → followers written for the new window,
+  axis shrunk, visible rows unchanged; every time written in both frames is a row of that frame's axis;
+  disjoint/large move, `setBars` replace, drop-with-shift and snapshot stay synchronous (no union); two
+  moves in one frame → one flush; `dispose` cancels the flush.
+- In-app: the `r33.mjs` T4 scenario → every frame attributable to a window application ≤150 ms (p100,
+  three runs), and the A/B content probe of `r34`–`r37` (engine `timeScale().getVisibleRange()` per frame)
+  → max content advance per frame = the pan step, 0 frames >1,000 rows (the check that rejected lever ③);
+  B1 12 wall cycles 0 displacement; T1/T2/T5 regressions; drawings, `bar_index`, goto, timeframe switch;
+  independent review before commit.
+- Write scope: `engine/ChartView.ts`, `chartViewNavigation.ts` or `chartViewScale.ts` (pure union helper),
+  `engine/chartView.test.ts`, this document. `indicatorView`/`comparisonView` are unchanged (they only hear
+  the listener one frame later). Evidence stays in `output/ego/chart-window-2/`.
+
 ## 5. Failure fallback and rollback
 
 - **Staged landing** (each stage keeps the gate green):
@@ -185,3 +252,5 @@ deferred frame, incremental indicator writes, or a wider budget).
 2. Accept the in-order levers in §4 (axis lead, `WINDOW_SLACK_SPANS` 2→1, deferred listener flush) — all inside T4/T2 — and that measurement decides which are needed.
 3. Accept that a pan that outruns the axis lead may stall for one frame at the axis edge before the refresh lands (same visual class as today's whitespace pan; no jump, no data change).
 4. Keep snapshot/export on the old full-axis behaviour.
+5. **(2026-12-14, round 17 follow-up) T4: the user chose A — keep T4 at 150 ms with lever ② in the tree and
+   add the union-axis deferral (lever ③′) described in §4.** Planned, not yet implemented.
