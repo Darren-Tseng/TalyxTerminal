@@ -47,10 +47,11 @@ function drawAt(x: number | null, options: { visible?: boolean; bars?: Bars; lab
   const { ctx, ops } = fakeContext();
   const primitive = new HistoryStartPrimitive({
     bars: () => options.bars ?? BARS,
+    xAtRow: () => x,
     colors: () => COLORS,
     label: () => options.label ?? "No earlier K-lines",
   });
-  primitive.attached({ chart: { timeScale: () => ({ timeToCoordinate: () => x }) }, requestUpdate: () => undefined } as never);
+  primitive.attached({ requestUpdate: () => undefined } as never);
   if (options.visible !== false) primitive.setVisible(true);
   const renderer = primitive.paneViews()[0].renderer();
   renderer.draw(target(ctx, options.width, options.height) as never);
@@ -99,8 +100,8 @@ describe("start-of-history edge", () => {
   it("asks for a repaint only when visibility changes, and stops drawing once detached", () => {
     const requestUpdate = vi.fn();
     const { ctx, ops } = fakeContext();
-    const primitive = new HistoryStartPrimitive({ bars: () => BARS, colors: () => COLORS, label: () => "No earlier K-lines" });
-    primitive.attached({ chart: { timeScale: () => ({ timeToCoordinate: () => 50 }) }, requestUpdate } as never);
+    const primitive = new HistoryStartPrimitive({ bars: () => BARS, xAtRow: () => 50, colors: () => COLORS, label: () => "No earlier K-lines" });
+    primitive.attached({ requestUpdate } as never);
     primitive.setVisible(true);
     primitive.setVisible(true);
     expect(requestUpdate).toHaveBeenCalledTimes(1);

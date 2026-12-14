@@ -296,7 +296,11 @@ export class IndicatorView {
       const overlayBg = pane !== this.view.pricePane ? bg.filter(m => m.force_overlay) : [];
       const localBg = pane !== this.view.pricePane ? bg.filter(m => !m.force_overlay) : bg;
       const attachBg = (items: PineMeta[], target: ISeriesApi<SeriesType, number>) => {
-        const primitive = new BarBackground(index => this.colorOf(items, index), () => this.view.lastRow);
+        // The primitive walks the engine's logical indexes; the indicator's colour rows are global bar rows.
+        const primitive = new BarBackground(
+          logical => this.colorOf(items, this.view.toRow(logical)),
+          () => Math.max(0, this.view.lastRow - this.view.originRow),
+        );
         target.attachPrimitive(primitive);
         this.backgroundPrimitives.push({ target, primitive });
         this.outputs.push({ from: () => primitive.requestUpdate(), all: () => undefined, dispose: () => undefined });
@@ -311,12 +315,14 @@ export class IndicatorView {
       const { local, overlay } = splitDrawingsByOverlay(this.data.drawings, pane !== this.view.pricePane);
       if (local) {
         const target = this.attachTarget();
-        this.localDrawings = new PineDrawings(local, () => this.view.timeMap, this.view.font, this.behind(pane), () => this.view.colors.text, () => this.data.barIndexOffset ?? 0);
+        this.localDrawings = new PineDrawings(local, () => this.view.timeMap, this.view.font, this.behind(pane), () => this.view.colors.text,
+          () => this.data.barIndexOffset ?? 0, () => this.view.originRow, () => this.view.firstRow);
         target.attachPrimitive(this.localDrawings);
         this.drawingPrimitives.push({ target, primitive: this.localDrawings });
       }
       if (overlay) {
-        this.overlayDrawings = new PineDrawings(overlay, () => this.view.timeMap, this.view.font, this.behind(this.view.pricePane), () => this.view.colors.text, () => this.data.barIndexOffset ?? 0);
+        this.overlayDrawings = new PineDrawings(overlay, () => this.view.timeMap, this.view.font, this.behind(this.view.pricePane), () => this.view.colors.text,
+          () => this.data.barIndexOffset ?? 0, () => this.view.originRow, () => this.view.firstRow);
         this.view.main.attachPrimitive(this.overlayDrawings);
         this.drawingPrimitives.push({ target: this.view.main, primitive: this.overlayDrawings });
       }
@@ -405,14 +411,16 @@ export class IndicatorView {
     // is bridged by continuous lines and broken cleanly by BrokenLineSeries. Negative offsets < 0 are clipped so LWC's
     // time scale never shifts bar 0.
     const point = (index: number) => {
-      const logical = index + offset;
-      if (logical < 0) return null;
-      const time = this.view.timeAtLogical(logical);
+      // Rows are global bar rows; `offset` moves a plot that many bars into the future, where only the axis' future
+      // slots hold a time (a longer projection would grow the engine's axis).
+      const row = index + offset;
+      if (!this.view.onAxis(row)) return null;
+      const time = this.view.timeAtRow(row);
       if (time === null) return null;
       const value = values?.[index];
       if (value === null || value === undefined) return { time };
       const drawn = drawnColor(look.color, scriptColor(colors?.[index], item.color));
-      const base = isBroken ? { time, value, logical } : { time, value };
+      const base = isBroken ? { time, value, logical: row } : { time, value };
       if (drawn === null) return { ...base, ...paint(clear) };
       return colors && drawn ? { ...base, ...paint(drawn) } : base;
     };
@@ -457,9 +465,9 @@ export class IndicatorView {
       return drawn === null ? clear : drawn ?? otherwise;
     };
     const point = (index: number) => {
-      const logical = index + offset;
-      if (logical < 0) return null;
-      const time = this.view.timeAtLogical(logical);
+      const row = index + offset;
+      if (!this.view.onAxis(row)) return null;
+      const time = this.view.timeAtRow(row);
       if (time === null) return null;
       const [open, high, low, close] = ["open", "high", "low", "close"].map(p => column(p)?.[index]);
       if (open == null || high == null || low == null || close == null) return { time };
@@ -468,14 +476,14 @@ export class IndicatorView {
         if (item.kind === "candle" && bodyStatic === clear && wick === clear && border === clear) return { time };
         return { time, open, high, low, close };
       }
-      const row = colors[index], body = drawnColor(user, scriptColor(row, item.color));
+      const channel = colors[index], body = drawnColor(user, scriptColor(channel, item.color));
       if (item.kind === "bar") {
         if (body === null) return { time };
         return { time, open, high, low, close, color: body ?? color };
       }
       const bodyFallback = body === null ? clear : (body ?? color);
-      const wickCol = partColor(row, item.wickcolor, 1, bodyFallback);
-      const borderCol = partColor(row, item.bordercolor, 2, bodyFallback);
+      const wickCol = partColor(channel, item.wickcolor, 1, bodyFallback);
+      const borderCol = partColor(channel, item.bordercolor, 2, bodyFallback);
       if (body === null && wickCol === clear && borderCol === clear) return { time };
       return { time, open, high, low, close, color: body ?? clear, wickColor: wickCol, borderColor: borderCol };
     };
@@ -484,7 +492,7 @@ export class IndicatorView {
 
   private hidden(series: ISeriesApi<"Line", number>, anchor: () => number | null): Output {
     return this.seriesOutput(series, index => {
-      const time = this.view.timeAtLogical(index);
+      const time = this.view.timeAtRow(index);
       if (time === null) return null;
       const value = anchor();
       return value === null ? { time } : { time, value };
@@ -501,7 +509,9 @@ export class IndicatorView {
     extraBars = 0,
     minOffset = 0,
   ): Output {
-    const endRow = () => this.view.lastRow + extraBars;
+    // A projection past the window's last row may only reach the axis' future slots: further, the written time would grow
+    // the engine's scale and the axis would stop being bounded (R2).
+    const endRow = () => this.view.projectionEnd(extraBars);
     // `show_last` counts the script's last bars, not the window's: scrolled back past them the plot draws nothing (as
     // before the window: those rows were in the series but off screen).
     const first = () => Math.max(this.view.firstRow, showLast === undefined ? 0 : this.view.barCount() - showLast);
@@ -567,8 +577,8 @@ export class IndicatorView {
     const level = (plot: string | undefined, hline: string | undefined, offset: number): ((logical: number) => number | null) => {
       if (plot !== undefined) {
         const values = this.data.values[plot];
-        return logical => {
-          const src = logical - offset;
+        return row => {
+          const src = row - offset;
           return src >= 0 ? (values?.[src] ?? null) : null;
         };
       }
@@ -584,18 +594,18 @@ export class IndicatorView {
     // Evaluate once per pass (not per bar) to keep O(N) performance on 10k-bar indicators and redraw full band on warmup completion.
     let fillAllowed = !bothHlines || !hasPlots;
     const checkFillAllowed = () => !bothHlines || !hasPlots || this.hasComputedPlotValues();
-    const point = (logical: number) => {
-      if (logical < 0) return null;
-      const time = this.view.timeAtLogical(logical);
+    const point = (row: number) => {
+      if (!this.view.onAxis(row)) return null;
+      const time = this.view.timeAtRow(row);
       if (time === null) return null;
       if (!fillAllowed) return { time };
-      const valA = a(logical), valB = b(logical);
+      const valA = a(row), valB = b(row);
       if (valA === null || valB === null) return { time };
       // A gradient's row is [top value, bottom value, top colour, bottom colour]: the band takes the top colour.
-      const colorIdx = logical - colorOffset;
+      const colorIdx = row - colorOffset;
       const fill = drawnColor(user, scriptColor(colorIdx >= 0 ? colors?.[colorIdx] : undefined, item.color, 2));
       if (fill === null) return { time };
-      return { time, a: valA, b: valB, fill: fill ?? clear, logical };
+      return { time, a: valA, b: valB, fill: fill ?? clear, logical: row };
     };
     const inner = this.seriesOutput(series as unknown as ISeriesApi<SeriesType, number>, point, item.show_last, undefined, maxFuture, minOffset);
     return {
@@ -627,8 +637,8 @@ export class IndicatorView {
       const value = this.data.values[item.id]?.[index];
       if (value === null || value === undefined || value === 0) return [];
       const logical = index + (item.offset ?? 0);
-      if (logical < 0) return [];
-      const time = this.view.timeAtLogical(logical);
+      if (!this.view.onAxis(logical)) return [];
+      const time = this.view.timeAtRow(logical);
       if (time === null) return [];
       // Rows are [colour, text colour] for shapes and characters, [up, down] for arrows; a marker in na is not drawn.
       const channel = item.dynamic ? this.data.colors[item.id]?.[index] : undefined;

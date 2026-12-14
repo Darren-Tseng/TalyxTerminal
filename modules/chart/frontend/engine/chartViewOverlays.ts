@@ -55,6 +55,12 @@ export interface OverlayManagerHost {
   isFootprintCanvasActive(): boolean;
   getSide(): ScaleSide;
   getPointValue(): number | null;
+  /** ChartView's origin row (the axis' logical 0), the window's first row, and the row <-> logical conversions. */
+  getOriginRow(): number;
+  getFirstRow(): number;
+  toRow(logical: number): number;
+  xAtRow(row: number): number | null;
+  onAxis(row: number): boolean;
 }
 
 export class ChartOverlayManager {
@@ -87,12 +93,18 @@ export class ChartOverlayManager {
   constructor(private readonly host: OverlayManagerHost, colors: ChartColors) {
     this.paintHook = new PaintHookPrimitive(() => this.notifyPaint());
     this.labels = new PriceLabels(colors.fontSize, colors.font, {
-      visibleFrom: () => this.host.chart.timeScale().getVisibleLogicalRange()?.from ?? null,
+      // The base of a percent/indexed label is the first bar on screen, as an index into the window's series.
+      visibleSeriesFrom: () => {
+        const range = this.host.chart.timeScale().getVisibleLogicalRange();
+        return range ? Math.max(0, Math.ceil(this.host.toRow(range.from)) - this.host.getFirstRow()) : null;
+      },
       side: () => this.host.getSide(),
       measure: series => (series.options().priceScaleId === MEASURED_SCALE ? this.host.getMain() : series),
     });
     this.historyStart = new HistoryStartPrimitive({
       bars: () => this.host.getBars(),
+      // The edge marks global row 0: placed through the row->x helper, hidden while the axis does not carry that row.
+      xAtRow: row => (this.host.onAxis(row) ? this.host.xAtRow(row) : null),
       colors: () => this.host.getColors(),
       label: () => t("No earlier K-lines"),
     });
@@ -183,6 +195,7 @@ export class ChartOverlayManager {
     const entry: { layer: DrawingLayer; host: ISeriesApi<SeriesType, number> | null } = { layer: null!, host: null };
     entry.layer = new DrawingLayer({
       timeMap: () => host.getTimeMap(),
+      originRow: () => host.getOriginRow(),
       geometryBars: () => this.geometryBars(),
       get colors() { return host.getColors(); },
       formatTime: time => host.scale.formatHorzItem(host.scale.convertHorzItemToInternal(time)),
