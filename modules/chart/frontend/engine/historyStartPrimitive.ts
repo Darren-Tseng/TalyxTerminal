@@ -3,7 +3,7 @@
    exists. It replaces the old pane watermark note: the chart's own left boundary is drawn where the
    bars stop instead of being written faintly over the middle of the pane. */
 import type {
-  IChartApiBase, IPrimitivePaneRenderer, IPrimitivePaneView, ISeriesPrimitive, SeriesAttachedParameter,
+  IPrimitivePaneRenderer, IPrimitivePaneView, ISeriesPrimitive, SeriesAttachedParameter,
 } from "lightweight-charts";
 import type { CanvasRenderingTarget2D } from "fancy-canvas";
 import { isDarkHex, withAlpha } from "./color";
@@ -25,6 +25,9 @@ const FILL_ALPHA_LIGHT = 0.16;
 export interface HistoryStartSource {
   /** The bars the chart holds; the first one is the boundary. */
   bars(): Bars;
+  /** The x of a global row while the axis carries it (row 0 is the first bar), or null: the engine extrapolates any
+      logical index, so a row left off a bounded axis has no honest place on screen. */
+  xAtRow(row: number): number | null;
   /** Current chart colours (re-read on every paint so a restyle needs no extra call). */
   colors(): ChartColors;
   /** The pill text in the current UI language. */
@@ -37,7 +40,6 @@ export function historyStartPillLeft(lineX: number, pillWidth: number, paneWidth
 }
 
 export class HistoryStartPrimitive implements ISeriesPrimitive<number> {
-  private chart: IChartApiBase<number> | null = null;
   private requestUpdate: () => void = () => undefined;
   private visible = false;
   private readonly view: IPrimitivePaneView;
@@ -50,12 +52,7 @@ export class HistoryStartPrimitive implements ISeriesPrimitive<number> {
   }
 
   attached(param: SeriesAttachedParameter<number>): void {
-    this.chart = param.chart;
     this.requestUpdate = param.requestUpdate;
-  }
-
-  detached(): void {
-    this.chart = null;
   }
 
   updateAllViews(): void {}
@@ -70,10 +67,11 @@ export class HistoryStartPrimitive implements ISeriesPrimitive<number> {
   }
 
   private draw(target: CanvasRenderingTarget2D): void {
-    if (!this.visible || !this.chart) return;
+    if (!this.visible) return;
     const first = this.source.bars().time[0];
     if (first === undefined) return;
-    const x = this.chart.timeScale().timeToCoordinate(first);
+    // Global row 0 is the first bar; the axis places it (and says when it does not carry it).
+    const x = this.source.xAtRow(0);
     // The first bar is the only thing this edge marks; while the view sits on newer bars it is off-screen.
     if (x === null) return;
     const colors = this.source.colors();

@@ -1,5 +1,25 @@
-import { expect, it } from "vitest";
-import { alignedMarkers, alignedPoints, layerPanes, lookupResearchValue, matchesLayer } from "./researchLayer";
+import { expect, it, vi } from "vitest";
+
+/** The legend lines each watermark paint was given (the research readout). */
+const painted = vi.hoisted(() => ({ lines: [] as string[][] }));
+
+vi.mock("lightweight-charts", async importOriginal => {
+  const actual = await importOriginal<typeof import("lightweight-charts")>();
+  return {
+    ...actual,
+    createTextWatermark: () => ({
+      applyOptions: (options: { lines: { text: string }[] }) => { painted.lines.push(options.lines.map(line => line.text)); },
+      detach: () => undefined,
+    }),
+    createSeriesMarkers: () => ({ detach: () => undefined }),
+  };
+});
+
+import type { ChartView } from "./ChartView";
+import type { ChartColors } from "./theme";
+import type { ResearchLayer } from "../../public/ts/types";
+import type { Pane } from "../wire";
+import { alignedMarkers, alignedPoints, drawResearch, layerPanes, lookupResearchValue, matchesLayer } from "./researchLayer";
 
 const day = (d: number, hour = "13:30") => `2025-06-0${d}T${hour}:00Z`;
 const open = (d: number) => Date.parse(day(d, "04:00")); // Market's US daily bar opens at local midnight.
@@ -52,4 +72,48 @@ it("preserves intraday fills inside the final daily bar and falls back to latest
   expect(lookupResearchValue(entries, 3000, true)).toBe(12.25);
   expect(lookupResearchValue(entries, 1500, false)).toBe(10.5);
   expect(lookupResearchValue(entries, undefined, true)).toBe(12.25);
+});
+
+const READOUT_COLORS = {
+  background: "#000", text: "#fff", textStrong: "#fff", textMuted: "#888", grid: "#111", font: "sans-serif", fontSize: 12,
+  vertGrid: "#111", horzGrid: "#111", crosshair: "#888", crosshairLabel: "#222", separator: "#222", accent: "#f90",
+  tooltipFill: "#111", clear: "transparent", handleFill: "#000", up: "#0f0", down: "#f00",
+  borderUp: "#0f0", borderDown: "#f00", wickUp: "#0f0", wickDown: "#f00", series: ["#f90"],
+} as ChartColors;
+
+it("reads the crosshair readout as a global bar row into the bars' times", () => {
+  const step = 86_400_000, first = Date.parse("2025-06-02T00:00:00Z");
+  const times = [0, 1, 2, 3, 4].map(index => first + index * step);
+  const listeners: ((index: number | null) => void)[] = [];
+  const view = {
+    side: "right",
+    pricePane: 0,
+    main: {},
+    chart: { addSeries: () => ({ setData: () => undefined }), panes: () => [{}, {}, {}] },
+    removeSeries: () => undefined,
+    onReadout: (listener: (index: number | null) => void) => { listeners.push(listener); return () => undefined; },
+  } as unknown as ChartView;
+  const panes: Pane[] = [
+    { id: "price", height: 3, collapsed: false },
+    { id: JSON.stringify(["L", "x"]), height: 2, collapsed: false },
+  ];
+  const layer = {
+    id: "L", instrumentId: "SPY", adjustment: "split",
+    window: { from: new Date(times[0]).toISOString(), to: new Date(times[4]).toISOString() },
+    panes: [{ key: "x", title: "Equity", position: "above" }],
+    series: [{ name: "Eq", pane: "x", role: "data", style: "line", points: [
+      { time: new Date(times[1]).toISOString(), value: 42 },
+      { time: new Date(times[3]).toISOString(), value: 7 },
+    ] }],
+    markers: [],
+  } as unknown as ResearchLayer;
+  const stop = drawResearch(view, [layer], panes, times, undefined, READOUT_COLORS);
+  // The readout index is the bar's global row: row 1 is the second bar, row 3 the fourth.
+  painted.lines.length = 0;
+  listeners[0](1);
+  expect(painted.lines.at(-1)![0]).toContain("Eq 42");
+  painted.lines.length = 0;
+  listeners[0](3);
+  expect(painted.lines.at(-1)![0]).toContain("Eq 7");
+  stop();
 });

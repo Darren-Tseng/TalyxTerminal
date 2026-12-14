@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { stack, type Stacked } from "./priceLabels";
+import { describe, expect, it, vi } from "vitest";
+import { PriceScaleMode } from "lightweight-charts";
+import { PriceLabels, stack, type Stacked } from "./priceLabels";
 
 const label = (y: number, height = 20, first = false): Stacked => ({ y, height, first, top: 0 });
 const gapsOk = (kept: Stacked[]) => kept.every((block, index) => index === 0 || kept[index - 1].top + kept[index - 1].height <= block.top + 1e-9);
@@ -36,5 +37,24 @@ describe("price label stacking", () => {
     expect(kept.map(block => block.y)).toEqual([50, 90, 100]);
     expect(gapsOk(kept)).toBe(true);
     expect(kept[2].top + kept[2].height).toBeLessThanOrEqual(90);
+  });
+});
+
+describe("percent-scale base", () => {
+  it("measures from the first visible row of the series' own data, not from a logical index", () => {
+    vi.stubGlobal("document", { createElement: () => ({ getContext: () => ({ fillStyle: "#000000" }) }) });
+    const dataByIndex = vi.fn((index: number) => (index === 2 ? { close: 50 } : { close: 999 }));
+    const series = {
+      priceScale: () => ({ options: () => ({ mode: PriceScaleMode.Percentage }) }),
+      priceFormatter: () => ({ format: (price: number) => String(price) }),
+      dataByIndex,
+    };
+    // The host reports the visible first bar as the series-array index (global row minus the window's first row).
+    const labels = new PriceLabels(12, "sans-serif", {
+      visibleSeriesFrom: () => 2, side: () => "right", measure: candidate => candidate,
+    });
+    expect(labels.formatValue(series as never, 75)).toBe("50.00%");
+    expect(dataByIndex).toHaveBeenCalledWith(2, expect.anything());
+    vi.unstubAllGlobals();
   });
 });

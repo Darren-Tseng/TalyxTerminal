@@ -41,6 +41,9 @@ export interface DrawingFocus {
 
 export interface DrawingLayerContext {
   timeMap(): TimeMap;
+  /** ChartView's origin: the global row of the engine's logical 0. A drawing is placed and projected through it both
+      ways, so a pixel round trip is exact whatever the axis carries. */
+  originRow(): number;
   /** Bars as objects, built only when a drawing reads them (regression, anchored VWAP, volume profile, ranges). */
   geometryBars(): readonly GeometryBar[];
   formatTime(time: number): string;
@@ -167,9 +170,9 @@ export class DrawingLayer implements ISeriesPrimitive<number> {
   barSpacing(): number { return this.chart.timeScale().options().barSpacing; }
 
   toPixel(point: Point): OverlayPixelPoint | null {
-    const logical = this.context.timeMap().toLogical(point.time);
-    if (logical === null) return null;
-    const x = logicalToX(this.chart.timeScale(), logical), y = this.series.priceToCoordinate(point.price);
+    const row = this.context.timeMap().toLogical(point.time);
+    if (row === null) return null;
+    const x = logicalToX(this.chart.timeScale(), row - this.context.originRow()), y = this.series.priceToCoordinate(point.price);
     return x === null || y === null ? null : { x, y };
   }
 
@@ -177,7 +180,7 @@ export class DrawingLayer implements ISeriesPrimitive<number> {
   fromPixel(x: number, y: number): Point | null {
     const logical = this.chart.timeScale().coordinateToLogical(x), price = this.series.coordinateToPrice(y);
     if (logical === null || price === null) return null;
-    const time = this.context.timeMap().snapTime(logical);
+    const time = this.context.timeMap().snapTime(logical + this.context.originRow());
     return time === null ? null : { time, price };
   }
 
@@ -185,7 +188,7 @@ export class DrawingLayer implements ISeriesPrimitive<number> {
   barAt(x: number): GeometryBar | null {
     const logical = this.chart.timeScale().coordinateToLogical(x);
     if (logical === null) return null;
-    const index = Math.round(logical), bars = this.context.geometryBars();
+    const index = Math.round(logical) + this.context.originRow(), bars = this.context.geometryBars();
     return index >= 0 && index < bars.length ? bars[index] : null;
   }
   priceToY(price: number): number | null { return this.series.priceToCoordinate(price); }
@@ -342,7 +345,7 @@ export class DrawingLayer implements ISeriesPrimitive<number> {
       const points = drawing.points.map(point => ({ timestamp: point.time, value: point.price }));
       const curve = createAnchoredVwapAccumulator(points, bars).points.flatMap(point => {
         if (point.value === null) return [];
-        const x = scale.logicalToCoordinate(point.dataIndex as Logical), y = this.series.priceToCoordinate(point.value);
+        const x = scale.logicalToCoordinate((point.dataIndex - this.context.originRow()) as Logical), y = this.series.priceToCoordinate(point.value);
         return x === null || y === null ? [] : [{ x, y }];
       });
       runtime.projectedCurve = curve;
@@ -361,9 +364,12 @@ export class DrawingLayer implements ISeriesPrimitive<number> {
     const result = runtime.regression;
     if (result) {
       const range = scale.getVisibleLogicalRange();
-      const end = result.settings.extendRight && range ? Math.max(result.toIndex, Math.ceil(range.to)) : result.toIndex;
+      // The regression is computed over bar rows; the range on screen is logical, so its extension is converted.
+      const end = result.settings.extendRight && range
+        ? Math.max(result.toIndex, Math.ceil(range.to) + this.context.originRow())
+        : result.toIndex;
       const segment = (offset: number) => [result.fromIndex, end].map(index => ({
-        x: scale.logicalToCoordinate(index as Logical) ?? 0, y: this.series.priceToCoordinate(regressionValueAt(result, index) + offset) ?? 0,
+        x: scale.logicalToCoordinate((index - this.context.originRow()) as Logical) ?? 0, y: this.series.priceToCoordinate(regressionValueAt(result, index) + offset) ?? 0,
       })) as [OverlayPixelPoint, OverlayPixelPoint];
       runtime.projectedRegression = {
         base: segment(0),

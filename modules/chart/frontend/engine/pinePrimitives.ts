@@ -219,6 +219,10 @@ export class PineDrawings implements ISeriesPrimitive<number> {
     private readonly behind: boolean,
     private readonly textColor: () => string = () => tokenValue("--tx-text"),
     private readonly barIndexOffset: () => number = () => 0,
+    /** ChartView's origin: the global row of the engine's logical 0 (the axis head). */
+    private readonly originRow: () => number = () => 0,
+    /** The global row the series this primitive is attached to starts its data at (`dataByIndex` is relative to it). */
+    private readonly firstRow: () => number = () => 0,
   ) {}
   attached(param: SeriesAttachedParameter<number>) { this.chart = param.chart; this.series = param.series as ISeriesApi<SeriesType, number>; this.requestUpdate = param.requestUpdate; }
   replace(set: PineDrawingSet) { this.set = set; this.requestUpdate(); }
@@ -226,18 +230,19 @@ export class PineDrawings implements ISeriesPrimitive<number> {
   private isLineTrimmed(line: PineLine): boolean {
     if (line.xloc === "bar_time" || line.extend === "right" || line.extend === "both") return false;
     const offset = this.barIndexOffset();
-    return line.x1 !== null && line.x2 !== null && (line.x1 - offset) < 0 && (line.x2 - offset) < 0;
+    const start = this.originRow();
+    return line.x1 !== null && line.x2 !== null && (line.x1 - offset) < start && (line.x2 - offset) < start;
   }
 
   private isBoxTrimmed(box: PineBox): boolean {
     if (box.xloc === "bar_time" || box.extend === "right" || box.extend === "both") return false;
     const offset = this.barIndexOffset();
-    return box.left !== null && box.right !== null && Math.max(box.left - offset, box.right - offset) < 0;
+    return box.left !== null && box.right !== null && Math.max(box.left - offset, box.right - offset) < this.originRow();
   }
 
   private isLabelTrimmed(label: PineLabel): boolean {
     if (label.xloc === "bar_time") return false;
-    return label.x !== null && (label.x - this.barIndexOffset()) < 0;
+    return label.x !== null && (label.x - this.barIndexOffset()) < this.originRow();
   }
 
   /** Prices the drawings reach, for the price scale of a pane that has nothing else. */
@@ -259,7 +264,8 @@ export class PineDrawings implements ISeriesPrimitive<number> {
     ];
   }
 
-  /** `bar_index` counts rows from the indicator's start minus `barIndexOffset`; `bar_time` goes through the time map. */
+  /** `bar_index` counts rows from the indicator's start minus `barIndexOffset`; `bar_time` goes through the time map.
+      Both come back as **global rows**: the trim tests above and `toX` are the only places the axis origin matters. */
   private logicalX(x: number | null, xloc: string): number | null {
     if (x === null) return null;
     return xloc === "bar_time" ? this.timeMap().toLogical(x) : x - this.barIndexOffset();
@@ -273,9 +279,11 @@ export class PineDrawings implements ISeriesPrimitive<number> {
   private toX: (logical: number) => number = () => 0;
   private toY: (price: number) => number | null = () => null;
   private measure(height: number): boolean {
-    const scale = this.chart.timeScale(), origin = scale.logicalToCoordinate(0 as Logical), spacing = scale.options().barSpacing;
-    if (origin === null) return false;
-    this.toX = logical => origin + logical * spacing;
+    const scale = this.chart.timeScale(), left = scale.logicalToCoordinate(0 as Logical), spacing = scale.options().barSpacing;
+    if (left === null) return false;
+    // Logical 0 is the axis head, the global row `originRow`: rows are projected from there, not from the first bar.
+    const head = this.originRow();
+    this.toX = row => left + (row - head) * spacing;
     const top = this.series.coordinateToPrice(0), bottom = this.series.coordinateToPrice(height);
     if (top === null || bottom === null) return false;
     if (this.series.priceScale().options().mode === PriceScaleMode.Logarithmic || top === bottom) this.toY = price => this.series.priceToCoordinate(price);
@@ -311,7 +319,8 @@ export class PineDrawings implements ISeriesPrimitive<number> {
     const l1 = this.logicalX(line.x1, line.xloc), l2 = this.logicalX(line.x2, line.xloc);
     const oy1 = this.y(line.y1), oy2 = this.y(line.y2);
     if (l1 === null || l2 === null || oy1 === null || oy2 === null) return null;
-    if (line.xloc !== "bar_time" && l1 < 0 && l2 < 0 && line.extend !== "right" && line.extend !== "both") return null;
+    const head = this.originRow();
+    if (line.xloc !== "bar_time" && l1 < head && l2 < head && line.extend !== "right" && line.extend !== "both") return null;
     const ox1 = this.toX(l1), ox2 = this.toX(l2);
     if (ox2 === ox1) {
       // Vertical line: extend vertically, never turn horizontal.
@@ -366,7 +375,7 @@ export class PineDrawings implements ISeriesPrimitive<number> {
   private box(context: CanvasRenderingContext2D, box: PineBox, width: number, height: number) {
     const l1 = this.logicalX(box.left, box.xloc), l2 = this.logicalX(box.right, box.xloc);
     if (l1 === null || l2 === null) return;
-    if (box.xloc !== "bar_time" && Math.max(l1, l2) < 0 && box.extend !== "right" && box.extend !== "both") return;
+    if (box.xloc !== "bar_time" && Math.max(l1, l2) < this.originRow() && box.extend !== "right" && box.extend !== "both") return;
     let left = this.toX(l1), right = this.toX(l2);
     if (left > right) [left, right] = [right, left];
     if (box.extend === "left" || box.extend === "both") left = 0;
@@ -393,7 +402,7 @@ export class PineDrawings implements ISeriesPrimitive<number> {
   private polyline(context: CanvasRenderingContext2D, polyline: PinePolyline) {
     const logicals = polyline.points.map(point => this.logicalX(polyline.xloc === "bar_time" ? point.time : point.index, polyline.xloc));
     if (logicals.length < 2 || logicals.some(logical => logical === null)) return;
-    if (polyline.xloc !== "bar_time" && logicals.every(logical => logical! < 0)) return;
+    if (polyline.xloc !== "bar_time" && logicals.every(logical => logical! < this.originRow())) return;
     const points = polyline.points.map((point, idx) => [this.toX(logicals[idx]!), this.y(point.price)]);
     if (points.some(([, y]) => y === null)) return;
     context.beginPath();
@@ -407,7 +416,7 @@ export class PineDrawings implements ISeriesPrimitive<number> {
   private label(context: CanvasRenderingContext2D, label: PineLabel) {
     const logical = this.logicalX(label.x, label.xloc);
     if (logical === null) return;
-    if (label.xloc !== "bar_time" && logical < 0) return;
+    if (label.xloc !== "bar_time" && logical < this.originRow()) return;
     const x = this.toX(logical);
     const usesBar = label.yloc === "abovebar" || label.yloc === "belowbar";
     if (!usesBar && label.y === null) return;
@@ -437,7 +446,8 @@ export class PineDrawings implements ISeriesPrimitive<number> {
   }
 
   private barPrice(index: number, field: "high" | "low"): number | null {
-    const data = this.series.dataByIndex(index) as { high?: number; low?: number; value?: number } | null;
+    // `dataByIndex` is relative to the series' own data, which starts at the window's first row.
+    const data = this.series.dataByIndex(index - this.firstRow()) as { high?: number; low?: number; value?: number } | null;
     return data ? (data[field] ?? data.value ?? null) : null;
   }
 

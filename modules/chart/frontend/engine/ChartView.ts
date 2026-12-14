@@ -32,6 +32,7 @@ import {
   buildRestyleOptions,
   clampToAxis,
   computeFutureWhitespaceTimes,
+  FUTURE_AHEAD,
   footprintInitialSpacing,
   logicalOfRow,
   measureTimeLabelHalfWidth,
@@ -172,6 +173,9 @@ export class ChartView implements DrawingSurface {
       getWhitespace: () => this.whitespace, getColors: () => this.options.colors, getBars: () => this.bars,
       getTimeMap: () => this.timeMap, getType: () => this.type, isFootprintCanvasActive: () => this.footprintCanvasActive,
       getSide: () => this.side, getPointValue: () => this.pointValue,
+      getOriginRow: () => this.originRow, getFirstRow: () => this.firstRow,
+      toRow: (logical: number) => this.toRow(logical), xAtRow: (row: number) => this.xAtRow(row),
+      onAxis: (row: number) => this.onAxis(row),
     };
   }
 
@@ -659,9 +663,20 @@ export class ChartView implements DrawingSurface {
   /** A global row clamped to the rows the axis carries (`axisEnd` is exclusive). */
   clampToAxis(row: number): number { return clampToAxis(row, this.originRow, this.axisEnd); }
 
+  /** Whether a global row's time belongs on the axis: a row it carries, or one of the future slots past the newest row.
+      Every series write must be on the axis — the engine unions the times of all series into one scale, so a time
+      outside it silently pulls the axis back out to that time and the bound stops being a bound (R2). */
+  onAxis(row: number): boolean {
+    return (row >= this.originRow && row < this.axisEnd) || (row >= this.applied && row < this.applied + FUTURE_AHEAD);
+  }
+
+  /** The exclusive end row a projection may write: the window's last row plus `extra` future rows, bounded by the future
+      slots the axis carries (past them nothing holds the time). */
+  projectionEnd(extra = 0): number { return Math.min(this.lastRow + extra, this.applied + FUTURE_AHEAD); }
+
   /** A **global row**'s time: the bar's own inside the window, the time map's past it (null past the calendar). The
-      parameter is a row, not an engine logical index (the name predates the axis); `timeAtX` converts before calling. */
-  timeAtLogical(row: number): number | null {
+      parameter is a row, not an engine logical index: every caller converts its logical index with `toRow` first. */
+  timeAtRow(row: number): number | null {
     return row >= 0 && row < this.bars.time.length ? this.bars.time[row] : this.timeMap.toTime(row);
   }
 
@@ -701,7 +716,7 @@ export class ChartView implements DrawingSurface {
   /** The time of the bar under a pane x (replay picks its start this way). */
   timeAtX(x: number): number | null {
     const logical = this.chart.timeScale().coordinateToLogical(x);
-    return logical === null ? null : this.timeAtLogical(this.toRow(Math.round(logical)));
+    return logical === null ? null : this.timeAtRow(this.toRow(Math.round(logical)));
   }
 
   /** Resolve the bar timestamp (ms) at a client point in any chart pane plot area or the bottom time scale.

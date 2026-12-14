@@ -17,6 +17,7 @@ const COLORS: ChartColors = {
 function makeLayer(options: {
   bars?: GeometryBar[];
   priceToCoordinate?: (price: number) => number | null;
+  originRow?: number;
 } = {}) {
   const geomBars: GeometryBar[] = options.bars ?? [
     { time: 1_000, open: 100, high: 110, low: 90, close: 105, volume: 100 },
@@ -36,6 +37,7 @@ function makeLayer(options: {
   const geometryBarsSpy = vi.fn(() => geomBars);
   const layer = new DrawingLayer({
     timeMap: () => timeMap,
+    originRow: () => options.originRow ?? 0,
     geometryBars: geometryBarsSpy,
     colors: COLORS,
     formatTime: t => String(t),
@@ -152,5 +154,24 @@ describe("DrawingLayer framework improvements", () => {
     // Should not throw or invent y=0 bins for prices below 105.
     expect(() => layer.hit(100, 85)).not.toThrow();
     expect(layer.hit(100, 0)).toBeNull();
+  });
+});
+
+/** WS-31b: an axis whose logical 0 is not the first bar (ChartView.originRow). */
+describe("drawings on an axis with an origin", () => {
+  it("round-trips a point through the origin, so placement and projection agree", () => {
+    const { layer } = makeLayer({ originRow: 500 });
+    const point = { time: 2_000, price: 105 };
+    const pixel = layer.toPixel(point)!;
+    // Bar row 1 is logical 1 - 500 on this axis: the layer projects and reads back through the same origin.
+    expect(pixel.x).toBe(50 + (1 - 500) * 100);
+    const back = layer.fromPixel(pixel.x, pixel.y)!;
+    expect(back.time).toBe(2_000);
+    expect(back.price).toBeCloseTo(105);
+  });
+
+  it("answers the bar under the pointer by global row, not by the engine logical index", () => {
+    const { layer, geomBars } = makeLayer({ originRow: 500 });
+    expect(layer.barAt(50 + (1 - 500) * 100)).toEqual(geomBars[1]);
   });
 });
