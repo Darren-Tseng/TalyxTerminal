@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { ModuleDefinition } from "@talyx/sdk";
 import { platformRuntime } from "../kernel/runtime";
-import { aiWorkCount, readShellAlerts, shellAlerts, shellModuleChoices, usesNativeTitleBar } from "./shellChrome";
+import { aiWorkCount, hasSignalPortConflictAlert, readShellAlerts, shellAlerts, shellModuleChoices, usesNativeTitleBar } from "./shellChrome";
 import type { TalyxDesktop } from "../../../host/desktop/preload";
 import type { Activity } from "./workspaceActivityData";
 
@@ -17,6 +17,11 @@ describe("the dots", () => {
     expect(shellAlerts([running, { id: "trade", name: "Trade", failed: true }], [])).toEqual({ faults: [{ id: "trade", title: "Trade" }], settings: false });
     expect(shellAlerts([running], [{ level: "error" }])).toEqual({ faults: [], settings: true });
     expect(shellAlerts([running], [{ level: "warn" }, { level: "error", visible: false }])).toEqual({ faults: [], settings: false });
+    expect(shellAlerts([running], [], true)).toEqual({ faults: [], settings: true });
+    expect(hasSignalPortConflictAlert({ state: "port_conflict", hasEnabledWebhooks: true })).toBe(true);
+    expect(hasSignalPortConflictAlert({ state: "port_conflict", hasEnabledWebhooks: false })).toBe(false);
+    expect(hasSignalPortConflictAlert({ state: "listening", hasEnabledWebhooks: true })).toBe(false);
+    expect(hasSignalPortConflictAlert(null)).toBe(false);
   });
 
   it("reads modules from their definitions: a failed process, or a frontend that didn't load; a disabled one isn't a fault", () => {

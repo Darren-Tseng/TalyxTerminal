@@ -6,6 +6,20 @@ export interface DesktopExitRequest {
   preview: { workspaces: { workspace: OpenRecord; activities: Activity[] }[] };
 }
 
+export interface PathPickFilter {
+  name: string;
+  extensions: string[];
+}
+
+export interface PathPickOptions {
+  mode: "file" | "folder" | "save_file";
+  title?: string;
+  filters?: PathPickFilter[];
+  defaultName?: string;
+  defaultExtension?: string;
+  initialDir?: string;
+}
+
 export interface TalyxDesktop {
   /** The desktop shell's platform: "win32" on Windows, "darwin" on macOS. Absent before adapter.js runs. */
   platform?: "win32" | "darwin";
@@ -31,6 +45,8 @@ export interface TalyxDesktop {
   resizeWindow(edge: "top" | "top-left" | "top-right"): Promise<void>;
   /** Opens an existing folder in File Explorer. */
   openFolder(path: string): Promise<void>;
+  /** Opens a modern native file, folder, or save-file picker without blocking other desktop windows. */
+  pickPath(options: PathPickOptions): Promise<string | null>;
   /** The interface's Exit: the same path as the tray, previewing before any exit. */
   requestExit(): Promise<void>;
   /** Quits as requestExit does (previewing what stops), then installs the downloaded, checked update (platform.updates.download)
