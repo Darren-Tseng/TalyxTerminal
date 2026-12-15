@@ -2,7 +2,7 @@ name: Tests (macOS)
 
 on:
   push:
-    branches: [main]
+    branches: [main, ci/macos-v035]
   pull_request:
   workflow_dispatch:
 
