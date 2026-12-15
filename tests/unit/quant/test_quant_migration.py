@@ -591,7 +591,9 @@ def test_quant_post_import_repairs_dead_interpreters_and_same_machine_library_fa
     )
     assert report.warnings == []
 
-    expected_py = str(Path(sys.executable).resolve())
+    # Keep the venv's own interpreter path: on macOS .venv/bin/python is a symlink to the framework
+    # interpreter, and resolving it would point notebooks at an interpreter without the venv's packages.
+    expected_py = str(Path(sys.executable).absolute())
     assert json.loads((common_vs / "settings.json").read_text(encoding="utf-8"))["python.defaultInterpreterPath"] == expected_py
     assert json.loads((nb_vs / "settings.json").read_text(encoding="utf-8"))["python.defaultInterpreterPath"] == expected_py
 
