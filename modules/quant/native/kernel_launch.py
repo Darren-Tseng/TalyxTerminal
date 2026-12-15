@@ -4,6 +4,7 @@ Windows delivers no interrupt through the kernel's messages, and ipykernel's Par
 `_thread.interrupt_main()` without signaling CPython's `_PyOS_SigintEvent()`, leaving blocking calls like `time.sleep()`
 stuck until they finish naturally. This launcher opens the Host's named event and watches it on a dedicated daemon thread
 that sets both `_thread.interrupt_main()` and `_PyOS_SigintEvent()` so sleeping and CPU-bound cells stop immediately.
+On POSIX the Host sends the kernel a real `SIGINT`, which ipykernel turns into `KeyboardInterrupt`; nothing else is needed.
 """
 from __future__ import annotations
 
@@ -76,13 +77,14 @@ def main():
     here = Path(__file__).resolve().parent
     sys.path[:] = [path for path in sys.path if Path(path or os.getcwd()).resolve() != here]
     sys.path[:0] = arguments.path
-    kernel32 = _bind_win32_event_api()
-    handle = kernel32.OpenEventW(EVENT_MODIFY_STATE | SYNCHRONIZE, False, arguments.interrupt_event)
-    if not handle:
-        raise ctypes.WinError()
-    # Prevent ipykernel's ParentPollerWindows from racing on the same handle without waking `_PyOS_SigintEvent()`.
-    os.environ.pop("JPY_INTERRUPT_EVENT", None)
-    start_interrupt_watcher(handle, kernel32)
+    if os.name == "nt":
+        kernel32 = _bind_win32_event_api()
+        handle = kernel32.OpenEventW(EVENT_MODIFY_STATE | SYNCHRONIZE, False, arguments.interrupt_event)
+        if not handle:
+            raise ctypes.WinError()
+        # Prevent ipykernel's ParentPollerWindows from racing on the same handle without waking `_PyOS_SigintEvent()`.
+        os.environ.pop("JPY_INTERRUPT_EVENT", None)
+        start_interrupt_watcher(handle, kernel32)
     from ipykernel.kernelapp import launch_new_instance
     startup = Path(__file__).resolve().parent / "kernel_startup.py"
     launch_new_instance(argv=["-f", arguments.connection, f"--IPKernelApp.exec_files=[{str(startup)!r}]"])

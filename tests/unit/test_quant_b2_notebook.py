@@ -172,7 +172,10 @@ def test_q_backtest_polls_task_stages_temp_signal_in_private_dir_and_cleans_up(t
             staged_seen.append(sig_path)
             assert sig_path.is_file()
             assert sig_path.resolve().is_relative_to(staging.resolve())
-            assert not sig_path.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())
+            # The private staging directory is a subdirectory configured for the run, never system TEMP itself
+            # (tmp_path itself lives under system TEMP, so comparing the file against TEMP would always fail).
+            assert sig_path.resolve().parent == staging.resolve()
+            assert sig_path.resolve().parent != Path(tempfile.gettempdir()).resolve()
             df = pd.read_parquet(sig_path)
             assert set(["date", "symbol", "value"]).issubset(df.columns)
             return {"taskId": "task-bt-1"}

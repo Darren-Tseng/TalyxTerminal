@@ -141,6 +141,18 @@ def _no_recycle_bin(workspaces):
     workspaces.recycle_directory = shutil.rmtree
 
 
+def _no_pyne_import_hook(_module):
+    """Keep PyneCore's import hook out of the Host/pytest process.
+
+    Importing pynecore installs ``PyneImportHook`` at the front of ``sys.meta_path``; the hook resolves a
+    module from ``<name>.py``/``<name>/__init__.py`` on the search path before a same-named compiled
+    extension inside a package. In tests that also load the notebook stack that turns ``from . import _zmq``
+    into the uncompiled ``_zmq.py`` shim instead of ``_zmq.abi3.so``/``_zmq.pyd``. The hook is for Pine
+    worker subprocesses, which do not load this conftest and keep it.
+    """
+    sys.meta_path[:] = [finder for finder in sys.meta_path if type(finder).__name__ != "PyneImportHook"]
+
+
 def _offline_toasts(toast_mod):
     """Tests never pop real Windows toasts or load WinRT (`windows_toasts`), whose C++/WinRT runtime
     conflicts with native C++ extensions (`qdldl`, `lightgbm`) if loaded in the same worker process."""
@@ -161,6 +173,7 @@ _GUARDS = {
     "host.workspaces": _no_recycle_bin,
     "modules.market.backend.network": _offline_market,
     "modules.agent.backend.providers.service": _offline_model_info,
+    "pynecore.core.import_hook": _no_pyne_import_hook,
 }
 
 

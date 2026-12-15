@@ -78,7 +78,10 @@ def jsonc(text: str) -> dict:
 
 def host_environment_info() -> dict:
     """Descriptor for the host Python 3.13 ``.venv``."""
-    exe = Path(sys.executable).resolve()
+    # Keep the path Python was started with: on macOS ``.venv/bin/python`` is a symlink to the base
+    # framework interpreter, and resolving it would hand child processes an interpreter without the
+    # environment's site-packages. ``absolute`` only makes it absolute, without following symlinks.
+    exe = Path(sys.executable).absolute()
     env_root = exe.parent.parent if exe.parent.name.casefold() in {"scripts", "bin"} else exe.parent
     ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
     return {

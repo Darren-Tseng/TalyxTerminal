@@ -35,10 +35,41 @@ jobs:
           cache: "npm"
           cache-dependency-path: web/package-lock.json
 
+      - name: Install native dependencies
+        # LightGBM and XGBoost wheels on macOS link @rpath/libomp.dylib, which Homebrew's libomp supplies.
+        run: brew install libomp
+
       - name: Install Python dependencies
         run: |
           uv sync --python 3.13 --locked
           .venv/bin/python -c "import sys; print(sys.version)"
+
+      - name: Check native dependencies
+        # Reports where the notebook stack and the native ML wheels are loaded from before the suite runs.
+        run: |
+          .venv/bin/python - <<'PY'
+          import importlib.machinery
+          import os
+          import sys
+          from pathlib import Path
+
+          print("python:", sys.version.replace("\n", " "))
+          print("executable:", sys.executable)
+          print("extension suffixes:", importlib.machinery.EXTENSION_SUFFIXES)
+          print("PYTHONPATH:", os.environ.get("PYTHONPATH"))
+          print("sys.path:", sys.path)
+          site = Path(sys.prefix) / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
+          for relative in ("zmq/backend/cython",):
+              folder = site / relative
+              print(relative + ":", sorted(p.name for p in folder.iterdir()) if folder.is_dir() else "missing")
+          for name in ("zmq", "jupyter_client", "lightgbm", "xgboost", "catboost", "skfolio"):
+              try:
+                  module = __import__(name)
+              except Exception as error:
+                  print("FAILED:", name, type(error).__name__, error)
+              else:
+                  print("ok:", name, getattr(module, "__version__", ""), getattr(module, "__file__", ""))
+          PY
 
       - name: Install frontend dependencies
         run: npm --prefix web ci --no-audit --no-fund

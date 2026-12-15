@@ -16,7 +16,9 @@ import asyncio
 import contextlib
 import ctypes
 import json
+import os
 import shutil
+import signal
 import time
 from pathlib import Path
 from queue import Empty
@@ -40,10 +42,18 @@ PROCESS_FREE = ("MPLBACKEND", "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NU
 
 
 class InterruptEvent:
-    """Named Windows event opened by ``kernel_launch.py`` to interrupt the running cell immediately."""
+    """Interrupts the cell the kernel is running: a named event on Windows, ``SIGINT`` on POSIX.
+
+    ``kernel_launch.py`` watches the named event on Windows so blocking calls wake immediately; on POSIX
+    ipykernel already turns a real ``SIGINT`` into the ``KeyboardInterrupt`` every notebook frontend relies on.
+    """
 
     def __init__(self):
         self.name = "Local\\talyx-kernel-" + uuid4().hex
+        self.handle = None
+        self.pid = None
+        if os.name != "nt":
+            return
         kernel32 = ctypes.windll.kernel32
         kernel32.CreateEventW.restype = ctypes.c_void_p
         kernel32.CreateEventW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_wchar_p]
@@ -52,12 +62,26 @@ class InterruptEvent:
         if not self.handle:
             raise ctypes.WinError()
 
+    def bind(self, pid):
+        """Remember the kernel process; POSIX interrupts it by signal."""
+        self.pid = pid
+
     def set(self):
-        if not ctypes.windll.kernel32.SetEvent(self.handle):
-            raise ctypes.WinError()
+        if os.name == "nt":
+            if not ctypes.windll.kernel32.SetEvent(self.handle):
+                raise ctypes.WinError()
+            return
+        if self.pid is None:
+            return
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(self.pid, signal.SIGINT)
 
     def close(self):
-        ctypes.windll.kernel32.CloseHandle(self.handle)
+        if os.name == "nt":
+            if self.handle:
+                ctypes.windll.kernel32.CloseHandle(self.handle)
+                self.handle = None
+        self.pid = None
 
 
 def stream_output(content):
@@ -283,7 +307,10 @@ class KernelSession:
             self.lease = plain(await launching)
             raise
 
-        run_id = ctx.processes.running[self.lease].run["runId"]
+        running = ctx.processes.running[self.lease]
+        run_id = running.run["runId"]
+        if getattr(running, "process", None) is not None:
+            self.event.bind(running.process.pid)
         self.token_id = run_id
         self.staging_dir = ctx.data_dir / "run-staging" / run_id
         self.client = AsyncKernelClient(connection_file=connection)
