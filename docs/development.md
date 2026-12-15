@@ -236,7 +236,7 @@ versions.
 
 ### CI
 
-`.github/workflows/tests-macos.yml` runs on `macos-15` for pushes to `main`, pull requests and manual runs: locked
+`.github/workflows/tests-macos.yml` runs on `macos-26` (the current arm64 image; `macos-15` arm64 jobs could not acquire a GitHub-hosted runner on 2026-12-16 and were cancelled after 15 minutes) for pushes to `main`, pull requests and manual runs: locked
 `uv sync`, `npm ci`, the Playwright Chromium browser (the frontend tests drive it), the frontend build and tests,
 the unit suite, `ruff`, the contract check and the strict translation check. The timing-sensitive tests run
 only on a manual dispatch: their performance budgets are calibrated for a quiet machine.
