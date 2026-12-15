@@ -7,6 +7,7 @@ imported (by whichever test needs it), so a test that never touches Market or Ag
 from __future__ import annotations
 
 import importlib.abc
+import importlib.machinery
 import importlib.util
 import os
 import sys
@@ -141,16 +142,33 @@ def _no_recycle_bin(workspaces):
     workspaces.recycle_directory = shutil.rmtree
 
 
-def _no_pyne_import_hook(_module):
-    """Keep PyneCore's import hook out of the Host/pytest process.
+def _keep_pyne_import_hook(module):
+    """Keep PyneCore's import hook so its own ``lib`` modules and Pine scripts are transformed, but stop it
+    from shadowing compiled extensions.
 
     Importing pynecore installs ``PyneImportHook`` at the front of ``sys.meta_path``; the hook resolves a
     module from ``<name>.py``/``<name>/__init__.py`` on the search path before a same-named compiled
     extension inside a package. In tests that also load the notebook stack that turns ``from . import _zmq``
-    into the uncompiled ``_zmq.py`` shim instead of ``_zmq.abi3.so``/``_zmq.pyd``. The hook is for Pine
-    worker subprocesses, which do not load this conftest and keep it.
+    into the uncompiled ``_zmq.py`` shim instead of ``_zmq.abi3.so``/``_zmq.pyd``. Removing the hook entirely
+    would also stop pynecore's own ``lib`` modules from being transformed (``_math_stateful`` needs the layout
+    attached to ``random``), so only defer when a compiled extension exists beside the ``.py`` candidate.
     """
-    sys.meta_path[:] = [finder for finder in sys.meta_path if type(finder).__name__ != "PyneImportHook"]
+    hook = getattr(module, "PyneImportHook", None)
+    if hook is None:
+        return
+    original = hook.find_spec
+    extensions = tuple(importlib.machinery.EXTENSION_SUFFIXES)
+
+    def find_spec(self, fullname, path=None, target=None):
+        leaf = fullname.rsplit(".", 1)[-1]
+        entries = sys.path if path is None else path
+        for entry in entries:
+            base = Path(entry or ".")
+            if any((base / f"{leaf}{suffix}").is_file() for suffix in extensions):
+                return None
+        return original(self, fullname, path, target)
+
+    hook.find_spec = find_spec
 
 
 def _offline_toasts(toast_mod):
@@ -173,7 +191,7 @@ _GUARDS = {
     "host.workspaces": _no_recycle_bin,
     "modules.market.backend.network": _offline_market,
     "modules.agent.backend.providers.service": _offline_model_info,
-    "pynecore.core.import_hook": _no_pyne_import_hook,
+    "pynecore.core.import_hook": _keep_pyne_import_hook,
 }
 
 
