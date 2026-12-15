@@ -1,7 +1,7 @@
 """macOS phase 3c: the LaunchAgent that starts TALYX at sign-in, and DesktopEffects applying that setting.
 
 The Windows Run-key equivalent lives in tests/platform/test_desktop.py (win32 only); keep-awake's caffeinate argv is
-asserted in tests/unit/test_desktop_posix.py. Every test that writes a LaunchAgent passes agents_dir=tmp_path, so the
+asserted in tests/unit/test_desktop_posix.py. Every test that writes a LaunchAgent passes plist_dir=tmp_path, so the
 real ~/Library/LaunchAgents is never touched.
 """
 
@@ -36,7 +36,7 @@ def node(monkeypatch, tmp_path):
 
 def startup_for(tmp_path, data_root=None):
     return LoginStartup(data_root if data_root is not None else tmp_path / "data",
-                        agents_dir=tmp_path / "LaunchAgents")
+                        plist_dir=tmp_path / "LaunchAgents")
 
 
 @launchd

@@ -50,9 +50,10 @@ SENSES = {
 }
 # Everyday technical forms of words that are caught everywhere else: an HTTP user agent, JavaScript's well-known symbols.
 TECHNICAL = re.compile(r"\buser[-_]agent|\bSymbol\.(iterator|asyncIterator|for|dispose|asyncDispose)\b", re.IGNORECASE)
-# Names third-party libraries chose, which the platform's code cannot rename: Dockview's dndStrategy, the Instrument Sans
-# typeface. Matched exactly as written, so the word itself is still caught anywhere else.
-LIBRARY = re.compile(r"\bdndStrategy\b|\bInstrument Sans\b")
+# Names third-party libraries and operating systems chose, which the platform's code cannot rename: Dockview's
+# dndStrategy, the Instrument Sans typeface, Apple's LaunchAgents folder and its kSecAttrAccount Keychain attribute.
+# Matched exactly as written, so the word itself is still caught anywhere else.
+LIBRARY = re.compile(r"\bdndStrategy\b|\bInstrument Sans\b|\bLaunchAgents?\b|\bkSecAttrAccount\b")
 FINANCE = {"market", "trade", "chart"}
 TOKEN = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
 

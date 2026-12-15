@@ -2,54 +2,54 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
+from pathlib import Path
 
 import pytest
 
-from scripts import release
+# Load by path: tests under tests/ must not import the release-only scripts.release module (scripts/checks/check_public_tests.py).
+RELEASE_SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "release.py"
 
 
-def test_the_platform_names_the_strategy_identity_platform():
+def load_release():
+    spec = importlib.util.spec_from_file_location("talyx_release_under_test", RELEASE_SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+release = load_release()
+
+
+def test_the_platform_names_match_the_platforms_the_builds_run_on():
     assert release.platform_key("darwin") == "macosx_11_0_arm64"
     assert release.platform_key("win32") == "win_amd64"
     with pytest.raises(SystemExit):
         release.platform_key("linux")
 
 
-def test_the_macos_build_contributes_the_dmg_the_update_zip_and_its_nautilus_wheel(tmp_path):
+def test_the_macos_build_contributes_the_dmg_and_the_update_zip(tmp_path):
     assets = release.local_assets(release.MACOS, tmp_path)
-    data = release.identity()
-    wheel = data["platforms"]["macosx_11_0_arm64"]["wheel"]["filename"]
-    assert [path.name for path in assets] == [release.DMG, release.ZIP, wheel]
-    assert assets[-1] == release.RUNTIME / "wheels" / wheel
+    assert [path.name for path in assets] == [release.DMG, release.ZIP]
+    assert assets == [tmp_path / release.DMG, tmp_path / release.ZIP]
 
 
-def test_the_windows_build_contributes_both_installers_its_wheel_and_the_shared_source(tmp_path):
+def test_the_windows_build_contributes_both_installers_named_by_the_dependencies_fingerprint(tmp_path):
     (tmp_path / "dependencies.json").write_text(json.dumps({"fingerprint": "0123456789abcdef" + "f" * 24}),
                                                 encoding="utf8")
     assets = release.local_assets(release.WINDOWS, tmp_path)
-    data = release.identity()
-    wheel = data["platforms"]["win_amd64"]["wheel"]["filename"]
-    assert [path.name for path in assets] == [
-        release.FULL_WINDOWS,
-        "TALYX-Update-x64-0123456789abcdef.exe",
-        wheel,
-        data["sourceArchive"]["filename"],
-    ]
-    assert assets[-1] == release.RUNTIME / "upstream" / data["sourceArchive"]["filename"]
+    assert [path.name for path in assets] == [release.FULL_WINDOWS, "TALYX-Update-x64-0123456789abcdef.exe"]
+    assert assets == [tmp_path / release.FULL_WINDOWS, tmp_path / "TALYX-Update-x64-0123456789abcdef.exe"]
 
 
-def test_a_release_carries_both_platforms_wheels_and_one_shared_source_archive():
-    data = release.identity()
-    names = release.expected_names()
-    assert names == {
-        release.FULL_WINDOWS,
-        release.DMG,
-        release.ZIP,
-        data["sourceArchive"]["filename"],
-        data["platforms"]["win_amd64"]["wheel"]["filename"],
-        data["platforms"]["macosx_11_0_arm64"]["wheel"]["filename"],
-    }
+def test_an_unknown_platform_has_no_release_assets(tmp_path):
+    with pytest.raises(SystemExit):
+        release.local_assets("linux", tmp_path)
+
+
+def test_a_release_carries_both_platforms_installers():
+    assert release.expected_names() == {release.FULL_WINDOWS, release.DMG, release.ZIP}
 
 
 def test_the_windows_update_package_is_recognised_by_its_fingerprint_name():
@@ -80,13 +80,16 @@ class FakeGitHub:
         raise AssertionError(f"unexpected request {method} {url}")
 
 
+UPDATE = "TALYX-Update-x64-0123456789abcdef.exe"
+
+
 def assets_of(*names: str) -> list[dict]:
     return [{"name": name, "state": "uploaded", "digest": "sha256:" + "0" * 64,
              "browser_download_url": f"https://example.invalid/{name}"} for name in names]
 
 
 def all_assets() -> list[dict]:
-    return assets_of(*sorted(release.expected_names()), "TALYX-Update-x64-0123456789abcdef.exe")
+    return assets_of(*sorted(release.expected_names()), UPDATE)
 
 
 def test_publishing_needs_every_asset_of_both_platforms(monkeypatch):
@@ -103,12 +106,38 @@ def test_publishing_refuses_an_unexpected_asset(monkeypatch):
         release.publish("v9.9.9", publish=False, github=fake)
 
 
+def test_publishing_needs_exactly_one_windows_update_package(monkeypatch):
+    monkeypatch.setattr(release, "_probe", lambda url: None)
+    without = FakeGitHub(assets_of(*sorted(release.expected_names())))
+    with pytest.raises(SystemExit, match="exactly one TALYX-Update-x64"):
+        release.publish("v9.9.9", publish=False, github=without)
+    with_two = FakeGitHub([*all_assets(), *assets_of("TALYX-Update-x64-fedcba9876543210.exe")])
+    with pytest.raises(SystemExit, match="exactly one TALYX-Update-x64"):
+        release.publish("v9.9.9", publish=False, github=with_two)
+
+
+def test_publishing_refuses_a_windows_update_package_that_is_not_a_fingerprint_name(monkeypatch):
+    monkeypatch.setattr(release, "_probe", lambda url: None)
+    fake = FakeGitHub([*assets_of(*sorted(release.expected_names())), *assets_of("TALYX-Update-x64-stale.exe")])
+    with pytest.raises(SystemExit, match="exactly one TALYX-Update-x64"):
+        release.publish("v9.9.9", publish=False, github=fake)
+
+
+def test_publishing_refuses_an_asset_without_an_uploaded_digest(monkeypatch):
+    monkeypatch.setattr(release, "_probe", lambda url: None)
+    assets = all_assets()
+    assets[0] = {**assets[0], "state": "starter", "digest": None}
+    fake = FakeGitHub(assets)
+    with pytest.raises(SystemExit, match="not uploaded with a digest"):
+        release.publish("v9.9.9", publish=False, github=fake)
+
+
 def test_publishing_verifies_every_download_once_the_release_is_public(monkeypatch):
     probed: list[str] = []
     monkeypatch.setattr(release, "_probe", probed.append)
     fake = FakeGitHub(all_assets(), draft=False)
     release.publish("v9.9.9", publish=False, github=fake)
-    assert len(probed) == len(all_assets())
+    assert sorted(probed) == sorted(asset["browser_download_url"] for asset in all_assets())
 
 
 def test_publishing_the_draft_makes_it_the_latest_release(monkeypatch):

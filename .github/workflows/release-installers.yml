@@ -57,14 +57,6 @@ jobs:
             throw "Expected managed Python $env:TALYX_PYTHON_VERSION, got $ver"
           }
 
-      - name: Fetch locked Nautilus runtime attachments
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $py = (uv python find --system --managed-python --no-project 3.13).Trim()
-          & $py -B scripts/release.py fetch-attachments --tag $env:TAG_NAME
-
       - name: Build full and update Windows installers
         shell: pwsh
         run: |
@@ -116,11 +108,6 @@ jobs:
             exit 1
           fi
 
-      - name: Fetch locked Nautilus runtime attachments
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 -B scripts/release.py fetch-attachments --tag "$TAG_NAME"
-
       - name: Import the Developer ID certificate
         env:
           MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
@@ -170,7 +157,9 @@ jobs:
       - name: Upload macOS assets to the draft release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 -B scripts/release.py upload --tag "$TAG_NAME"
+        run: |
+          py=$(UV_PYTHON_INSTALL_DIR="$PWD/.cache/uv-python" uv python find --system --managed-python --no-project 3.13)
+          "$py" -B scripts/release.py upload --tag "$TAG_NAME"
 
   publish:
     needs: [build-windows, build-macos]

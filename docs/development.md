@@ -1,6 +1,6 @@
 # Development
 
-How to run TalyxTerminal from source, where it keeps its files, and how to check a change. For how the platform is put together, read [architecture.md](architecture.md) first.
+How to run TalyxTerminal from source, where it keeps its files, and how to check a change. For how the platform is put together, read [architecture.md](architecture.md) first. To build an external module or `market.data_source`, see the [Module Development Guide](developer-guide.md).
 
 ## Requirements
 
@@ -30,18 +30,18 @@ uv sync --python 3.13 --managed-python --locked --compile-bytecode
 npm.cmd --prefix web ci
 ```
 
-Chart's PyneCore and Quant's Qlib wheels ship in the repository. To run Quant strategies, download the NautilusTrader `.whl` from the same release on the Releases page into `modules/quant/runtime/wheels/`. The expected file name and SHA-256 are in `modules/quant/runtime/strategy.identity.json`; the runtime files are described in [modules/quant/runtime](../modules/quant/runtime/README.md).
+Chart's PyneCore wheel ships in the repository, and Quant's core scientific Python dependencies are locked directly in `pyproject.toml` and `uv.lock` under the unified Python 3.13 `.venv` (no separate wheel download is required). Extra user packages installed inside Quant run in isolated overlay environments managed by the platform.
 
 ## macOS (Apple Silicon)
 
-The backend, the browser UI, the desktop shell and the native engines (Chart's PyneCore, Quant's Qlib research environment plus the Nautilus strategy runtime) run on Apple Silicon, and TALYX ships as a self-contained `TALYX.app` with its own Python (macOS 12 or later; the research and deep-learning environments need macOS 14). Credential Manager is the Keychain, the update flow replaces the app bundle, and system notifications depend on how the app is signed (see phase 6 in [design/macos-port.md](design/macos-port.md)). The MT5 trading source is still Windows-only. Work is tracked in [design/macos-port.md](design/macos-port.md).
+The backend, the browser UI, the desktop shell and Chart's PyneCore engine run on Apple Silicon, and TALYX ships as a self-contained `TALYX.app` with its own Python (macOS 12 or later). Quant runs in the same unified Python 3.13 `.venv` as the rest of the app: its core scientific dependencies are locked directly in `pyproject.toml` and `uv.lock`, and there are no separate research or deep-learning environments and no separate wheel downloads. Credential Manager is the Keychain, the update flow replaces the app bundle, and system notifications depend on how the app is signed (see phase 6 in [design/macos-port.md](design/macos-port.md)). The MT5 trading source is still Windows-only. Work is tracked in [design/macos-port.md](design/macos-port.md).
 
 Requirements: macOS on Apple Silicon, Xcode Command Line Tools, Homebrew, [uv](https://docs.astral.sh/uv/), Node.js LTS. On a slow network, point uv at a mirror first (here 5-90 KB/s against PyPI vs ~300 KB/s through the mirror):
 
 ```bash
 export UV_DEFAULT_INDEX=https://mirrors.aliyun.com/pypi/simple/
 export UV_CACHE_DIR="$PWD/.cache/uv"       # keep caches inside the checkout
-export UV_PYTHON_INSTALL_DIR="$PWD/.cache/uv-python"   # managed 3.13.13 for the native checks
+export UV_PYTHON_INSTALL_DIR="$PWD/.cache/uv-python"   # managed Python 3.13 inside the checkout
 ```
 
 Install and run in a new terminal at the repository root:
@@ -59,7 +59,7 @@ The Host checks the browser's Origin against its UI URL (5173 by default in a so
 Known gaps on macOS:
 
 - Chart is supported on Apple Silicon: `pyproject.toml` selects the Talyx-patched `pynesys-pynecore` wheel per platform (Windows, macOS arm64), so Pine indicators work and `tests/unit/chart` passes. Intel Macs have no wheel yet. Alert sounds play through the system `afplay`; see [design/macos-port.md](design/macos-port.md) phase 5.
-- Quant is supported on Apple Silicon. The research environment installs from `research-macos.lock` (macOS 14 or later, because of the Open Source Risk Engine wheel) and the strategy runtime from `strategy-macos.lock`, a rebuilt `2.0.0rc8+talyx.21` Nautilus wheel for macOS 12 or later; `backend/native_environment.py` picks each platform's lock, and `python modules/quant/runtime/build/nautilus.py` rebuilds the strategy wheel with the pinned toolchain. `tests/native` strategy checks need `TALYX_NATIVE_SMOKE=1` and the repository `uv` on `PATH`/its cache inside the checkout (see below). MT5 remains Windows-only, and the deep-learning environment needs macOS 14.
+- Quant runs in the unified Python 3.13 `.venv` on Apple Silicon: its core scientific dependencies (LightGBM, XGBoost, CatBoost, sklearn, skfolio, CVXPY, statsmodels and the rest) resolve from PyPI through `uv.lock`, with no separate research or deep-learning environment or build tree. Signals, Strategy backtesting, Allocation and notebooks are pure Python. **Phase B verification item:** on the M3 MacBook after this merge, confirm in the repository `.venv` that `import lightgbm, xgboost, catboost, skfolio` succeeds (in particular without Homebrew `libomp`, which the earlier macOS wheels needed); this is not yet verified on that machine, and a failure there is a separate decision. The `tests/native` smoke tests now cover only the notebook kernel and the `q` API, and run against the repository `.venv` (set `TALYX_NATIVE_SMOKE=1`, see below). MT5 remains Windows-only.
 - The desktop shell runs on macOS: `python -m host.desktop` opens a native Cocoa window (WKWebView) with TALYX's menu bar item, keeps its native macOS title bar and traffic lights (the app's top bar no longer draws its own window buttons), applies `layoutScale` as the web view's page zoom, captures panels with WKWebView snapshots, and writes a launchd LaunchAgent when "Start TALYX when you sign in" is turned on (removed when turned off). Closing the window hides it; the menu bar item, a second launch or the Dock icon brings it back. Quit from the menu bar item, Cmd+Q or the Dock stops the backend cleanly. `Ctrl+C` in the terminal does not end a Cocoa app (the AppKit run loop owns the main thread), so use those instead. The packaged `.app` (below) is the installed build: it carries its own Python and the program, keeps its Dock identity, and updates itself by replacing the bundle. Native notifications are requested through UserNotifications; whether macOS allows them for a locally built (ad-hoc signed) app depends on the system (see [design/macos-port.md](design/macos-port.md) phase 6). The Windows lifecycle test is skipped and the Windows-only unit tests are gated with `pytest.mark.skipif`, so `pytest tests/unit` runs on macOS; see [design/macos-port.md](design/macos-port.md) phases 2, 3, 4 and 6.
 - Secrets are kept in the macOS Keychain (an unbundled run falls back to memory only when the Keychain refuses access). System notifications are requested through UserNotifications and fall back to the in-app banner when macOS refuses them; a locally built (ad-hoc signed) app is refused with a missing-entitlement error on current macOS, so verifying delivery needs a Developer ID-signed build. macOS reads the system proxy from `scutil --proxy` (manual HTTP/HTTPS/SOCKS proxies plus the exception list); PAC/WPAD is not supported yet and fails with `network_pac_unsupported` instead of silently going direct. Route changes are polled every 3 s.
 - Deleting a workspace or a project moves its folder to `~/.Trash`. A folder on another volume is left in place and the failure is reported; TALYX never deletes it permanently.
@@ -161,7 +161,7 @@ npm --prefix web run test:contracts
 - Public contracts are generated from code; see [scripts/contracts](../scripts/contracts/README.md).
 - Both `pytest` and `npm --prefix web test --` accept specific paths.
 
-The native engines (Qlib, NautilusTrader, deep models) have separate smoke tests on small fixed inputs. They are not part of the everyday set:
+The Quant notebook kernel smoke tests run separately from the everyday unit suite:
 
 ```powershell
 $env:TALYX_NATIVE_SMOKE = '1'
@@ -186,13 +186,13 @@ Both commands change the data folder, so use a disposable one. `scripts/quant_sc
 
 ## Building the installer
 
-After installing from source, put the matching NautilusTrader source archive (`*-source.tar.gz`) from the release in `modules/quant/runtime/upstream/`, then run:
+After installing from source, run:
 
 ```powershell
 & .\.venv\Scripts\python.exe -B installer/build.py
 ```
 
-The script builds from the current Git commit, verifies the native files, builds the frontend and downloads the packaging tools. The result is in `output/installer/`. A release uploads the installer together with the NautilusTrader wheel and its source archive.
+The script builds from the current Git commit, creates the unified Python 3.13 environment, compiles the frontend, and downloads the packaging tools. The result is in `output/installer/` (`TALYX-Setup-x64.exe`, `TALYX-Update-x64-<fingerprint>.exe`, and `dependencies.json`).
 
 ### macOS
 
@@ -204,9 +204,9 @@ needed on the target Mac):
 PATH="$PWD/.tools/bin:$PATH" .venv/bin/python -B installer/build.py
 ```
 
-It needs Xcode Command Line Tools (`clang`, `iconutil`), `hdiutil`, Node.js/npm and, in `modules/quant/runtime/`,
-the macOS Nautilus wheel and source archive from the release (the build checks their SHA-256). The result is in
-`output/installer/`:
+It needs Xcode Command Line Tools (`clang`, `iconutil`), `hdiutil` and Node.js/npm; the Python dependencies come
+from the locked unified environment (v0.3.5 installs everything from `uv.lock`, so no extra release
+attachments are needed). The result is in `output/installer/`:
 
 - `TALYX.app`: the bundle (embedded Python under `Contents/MacOS/python` and `Contents/lib`, the program under
   `Contents/Resources`, identifier `com.talyx.terminal`, macOS 12 or later).
@@ -240,10 +240,11 @@ the unit suite, `ruff`, the contract check and the strict translation check. The
 only on a manual dispatch: their performance budgets are calibrated for a quiet machine.
 
 `.github/workflows/release-installers.yml` builds both platforms for a release tag: `build-windows` and
-`build-macos` each download the locked Nautilus attachments for their platform (`scripts/release.py
-fetch-attachments`), build, and upload their assets to the draft release (`scripts/release.py upload`); `publish`
-checks that both platforms' assets are attached and verified, publishes the draft and probes every public download
-URL. The macOS job is ad-hoc signed unless these repository secrets are set:
+`build-macos` build their own platform's installers and update packages and upload their assets to the draft release
+(`scripts/release.py upload`); `publish` checks that both platforms' assets are attached and verified, publishes the
+draft and probes every public download URL. There is no separate runtime attachment step: Windows contributes its full
+and update installers, and macOS contributes the DMG and the app-update zip. The macOS job is ad-hoc signed unless
+these repository secrets are set:
 
 | Secret | What |
 | --- | --- |
@@ -257,4 +258,3 @@ logs a warning); with neither it is ad-hoc signed.
 
 The workflow checks out the release tag for the build, so the tag must contain `scripts/release.py`; cut release
 tags after this workflow is on `main`.
-

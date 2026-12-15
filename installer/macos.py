@@ -3,7 +3,7 @@
 The bundle is self-contained: an embedded CPython distribution lives in the bundle itself
 ("Contents/MacOS/python" with its standard library and every installed package under "Contents/lib"), and the
 program is the same committed tree the Windows installer stages ("git archive"), with the compiled frontend, the
-locked dependencies from "uv.lock" and Quant's Nautilus attachments. Nothing outside the bundle is needed at
+locked dependencies from "uv.lock". Nothing outside the bundle is needed at
 runtime, so the app can be moved anywhere and the update archive can replace it as a whole.
 
 Layout::
@@ -50,24 +50,25 @@ import subprocess
 import tarfile
 import tempfile
 import tomllib
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "output/installer"
 APP = "TALYX.app"
 BUNDLE_ID = "com.talyx.terminal"
-MINIMUM_MACOS = "12.0"   # pyarrow's arm64 wheel; the research runtime needs 14 and says so when used
+MINIMUM_MACOS = "12.0"   # pyarrow's arm64 wheel
 UPDATE_ZIP = "TALYX-Update-macOS-arm64.zip"
 INSTALLER = "TALYX-Setup-macOS-arm64.dmg"
-# The same uv build the Windows installer ships, for the arm64 runtime (pinned by URL and SHA-256 like everything else).
+# The same uv build the Windows installer ships (pinned by URL and SHA-256 like everything else).
 UV_WHEEL = (
     "https://files.pythonhosted.org/packages/66/72/389b430ec12bd15547d4d3641622479cbf7a5c94af0ffb14fee2ed58f891/"
     "uv-0.12.21-py3-none-macosx_11_0_arm64.whl"
 )
 UV_SHA256 = "eb4f75e8ed770e1f142e03a134b9507e7f4710c4b2cec385d4bf8c5810a91094"
-# The staged program: everything the Windows installer had, with the macOS attachments instead of the Windows ones.
-ARCHIVE = ("host", "kernel", "modules", "sdk", "vocabulary", "contracts", "scripts/contracts", "web", "examples",
-           "LICENSE", "NOTICE", "README.md", "pyproject.toml", "uv.lock", ".python-version")
+# The staged program: the same tracked paths the Windows installer stages (installer/build.py ARCHIVE_PATHS).
+ARCHIVE = ("host", "kernel", "modules", "sdk", "vocabulary", "contracts", "scripts/contracts",
+           "docs/developer-guide.md", "web", "examples", "LICENSE", "README.md", "pyproject.toml", "uv.lock",
+           ".python-version")
 # Entitlements a notarized build needs: CPython's ctypes/objc use executable memory, and modules installed later carry
 # their own native code that is not signed as part of this bundle.
 ENTITLEMENTS = {
@@ -324,19 +325,6 @@ def stage(work: Path, *, web: bool = True) -> Path:
     run("git", "archive", "-o", archive, commit, "--", *ARCHIVE, cwd=ROOT)
     with tarfile.open(archive) as source:
         source.extractall(payload, filter="data")
-
-    identity = json.loads((payload / "modules/quant/runtime/strategy.identity.json").read_text(encoding="utf8"))
-    platform = identity["platforms"]["macosx_11_0_arm64"]
-    attachments = [("wheels", platform["wheel"]), ("upstream", identity["sourceArchive"])]
-    for folder, asset in attachments:
-        relative = PurePosixPath("modules/quant/runtime") / folder / asset["filename"]
-        source = ROOT / relative
-        if not source.is_file():
-            raise SystemExit(f"Missing {relative}; download it from the release page first")
-        if sha256(source) != asset["sha256"]:
-            raise SystemExit(f"SHA-256 mismatch: {relative}")
-        (payload / relative).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, payload / relative)
 
     base = managed_python()
     shutil.copytree(base, payload / "python", symlinks=True,

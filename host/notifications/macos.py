@@ -15,7 +15,7 @@ notification instead. Delivery is never faked through AppleScript.
 
 Click activation: the process-wide notification-center delegate maps a notification identifier back to the
 activate callback of the show() call that posted it. The system only delivers a click to a process that runs an
-application run loop, so click callbacks are best-effort in the headless Host; a Developer ID-signed build is
+application run loop, so click callbacks are best-effort in the headless Host; an Apple-signed build is
 needed before delivery and clicks can be verified at all.
 
 Every wait is bounded (a blocked notification must never hang the Host) and no title, message or notification content

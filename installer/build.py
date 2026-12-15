@@ -1,4 +1,4 @@
-"""Build the Windows installers from the committed checkout and the locked native release materials.
+"""Build the Windows installers from the committed checkout.
 
 On macOS this module hands over to installer/macos.py, which builds the .app bundle, the update archive and the DMG
 from the same committed checkout.
@@ -10,8 +10,8 @@ Two installers come from one build (output/installer):
   dependencies it was built for, whose fingerprint (``dependencies``) it is named by, and replaces the program there.
 
 The dependencies are what the program runs on and does not change from version to version (``DEPENDENCIES``): the
-Python runtime, the environment uv installs from uv.lock (with what this build adds to it, such as uv itself and
-basedpyright's Node), the frontend's packages from web/package-lock.json, and Quant's Nautilus attachments. Their
+Python runtime and the environment uv installs from uv.lock (with what this build adds to it, such as uv itself and
+basedpyright's Node). Their
 fingerprint is taken from the files as built, so whatever changes in them changes it; the full installer writes it
 beside the program (``dependencies.json``) and the update package checks it before it changes anything
 (installer/setup.iss). host/updates.py chooses between the two by it.
@@ -43,9 +43,27 @@ UV_WHEEL = (
 )
 FULL = "TALYX-Setup-x64.exe"
 UPDATE = "TALYX-Update-x64-{}.exe"   # the first 16 digits of the dependencies' fingerprint (host/updates.py)
+# Tracked paths included in the installed program payload.
+ARCHIVE_PATHS = (
+    "host",
+    "kernel",
+    "modules",
+    "sdk",
+    "vocabulary",
+    "contracts",
+    "scripts/contracts",
+    "docs/developer-guide.md",
+    "web",
+    "examples",
+    "LICENSE",
+    "README.md",
+    "pyproject.toml",
+    "uv.lock",
+    ".python-version",
+)
 # The installed folders the update package leaves as they are. The project itself is installed into the environment
 # too (the talyx wheel, for its entry points): those entries are the program's (`PROJECT`).
-DEPENDENCIES = ("python", ".venv", "modules/quant/runtime/wheels", "modules/quant/runtime/upstream")
+DEPENDENCIES = ("python", ".venv")
 SITE = ".venv/Lib/site-packages"
 PROJECT = ("host", "talyx_sdk", "talyx-*.dist-info")
 # Written by the installers about the files, differing between two builds of the same dependencies and not read when
@@ -104,11 +122,6 @@ def dependencies(app: Path) -> dict:
     return {"fingerprint": hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest(), "python": python, "parts": parts}
 
 
-def runtime_attachments(identity: dict) -> list[tuple[str, dict]]:
-    """The Windows Nautilus wheel and the source archive both platforms share, as release attachments."""
-    return [("wheels", identity["platforms"]["win_amd64"]["wheel"]), ("upstream", identity["sourceArchive"])]
-
-
 def stage(work: Path) -> Path:
     """The installed program and its dependencies, built from the committed checkout."""
     app = work / "app"
@@ -116,20 +129,9 @@ def stage(work: Path) -> Path:
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     print(f"Packaging {commit}", flush=True)
     archive = work / "source.tar"
-    run("git", "archive", "-o", archive, commit, "--", "host", "kernel", "modules", "sdk", "vocabulary",
-        "contracts", "scripts/contracts", "web", "examples", "LICENSE", "README.md", "pyproject.toml",
-        "uv.lock", ".python-version", cwd=ROOT)
+    run("git", "archive", "-o", archive, commit, "--", *ARCHIVE_PATHS, cwd=ROOT)
     with tarfile.open(archive) as source:
         source.extractall(app, filter="data")
-
-    # The large patched Nautilus wheel and its corresponding source are release attachments.
-    runtime = Path("modules/quant/runtime")
-    identity = json.loads((app / runtime / "strategy.identity.json").read_text(encoding="utf8"))
-    for folder, asset in runtime_attachments(identity):
-        path = runtime / folder / asset["filename"]
-        check_hash(ROOT / path, asset["sha256"])
-        (app / path).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ROOT / path, app / path)
 
     base = Path(subprocess.check_output(
         ["uv", "python", "find", "--system", "--managed-python", "--no-project", "3.13"], text=True,
@@ -200,7 +202,7 @@ def compile_installer(iscc: Path, work: Path, payload: Path, script: Path, finge
 
 
 def build(work: Path, out: Path) -> dict:
-    """Both installers, the dependencies' fingerprint (``dependencies.json``) and the Nautilus attachments, into `out`."""
+    """Both installers and the dependencies' fingerprint (``dependencies.json``) into `out`."""
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     app = stage(work)
     found = dependencies(app)
@@ -212,9 +214,6 @@ def build(work: Path, out: Path) -> dict:
     installers = [compile_installer(iscc, work, app, script), compile_installer(iscc, work, update, script, found["fingerprint"])]
     for old in out.glob(UPDATE.format("*")):
         old.unlink()
-    identity = json.loads((app / "modules/quant/runtime/strategy.identity.json").read_text(encoding="utf8"))
-    for folder, asset in runtime_attachments(identity):
-        shutil.copy2(app / "modules/quant/runtime" / folder / asset["filename"], out)
     shutil.copy2(app / "dependencies.json", out)
     for installer in installers:
         installer.replace(out / installer.name)

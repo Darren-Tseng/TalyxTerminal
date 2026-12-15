@@ -1,9 +1,7 @@
 """Release helpers for .github/workflows/release-installers.yml.
 
-Three commands, run by the release workflow on the platform that builds the installers:
+Two commands, run by the release workflow on the platform that builds the installers:
 
-- ``fetch-attachments``: the locked Nautilus wheel and source archive for this platform, from the release's own
-  assets (or an earlier release's), verified by size and SHA-256 before they are used.
 - ``upload``: this platform's built assets, into the release's draft, verified by size and SHA-256 after the upload.
 - ``publish``: both platforms' assets must be attached and verified; then the draft is published and every public
   download URL is probed.
@@ -26,7 +24,6 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-RUNTIME = ROOT / "modules/quant/runtime"
 OUT = ROOT / "output/installer"
 API = "https://api.github.com/repos/{}"
 UPLOADS = "https://uploads.github.com/repos/{}"
@@ -44,12 +41,8 @@ def sha256_file(path: Path) -> str:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
-def identity(runtime: Path = RUNTIME) -> dict:
-    return json.loads((runtime / "strategy.identity.json").read_text(encoding="utf8"))
-
-
 def platform_key(platform: str | None = None) -> str:
-    """The strategy identity's name for the platform this build runs on."""
+    """The release platform name for the machine this build runs on."""
     platform = platform or sys.platform
     if platform == "darwin":
         return MACOS
@@ -58,37 +51,20 @@ def platform_key(platform: str | None = None) -> str:
     raise SystemExit(f"Unsupported release platform: {platform}")
 
 
-def attachments(platform: str, runtime: Path = RUNTIME) -> list[tuple[str, dict]]:
-    """The locked Nautilus wheel and source archive this platform's build needs, with their folders."""
-    data = identity(runtime)
-    return [("wheels", data["platforms"][platform]["wheel"]), ("upstream", data["sourceArchive"])]
-
-
-def attachment_path(folder: str, asset: dict, runtime: Path = RUNTIME) -> Path:
-    return runtime / folder / asset["filename"]
-
-
-def local_assets(platform: str, out: Path = OUT, runtime: Path = RUNTIME) -> list[Path]:
+def local_assets(platform: str, out: Path = OUT) -> list[Path]:
     """The files this platform's build contributes to the release, in upload order."""
-    data = identity(runtime)
-    wheel = attachment_path("wheels", data["platforms"][platform]["wheel"], runtime)
     if platform == MACOS:
-        return [out / DMG, out / ZIP, wheel]
+        return [out / DMG, out / ZIP]
     if platform != WINDOWS:
         raise SystemExit(f"Unsupported release platform: {platform}")
     dependencies = json.loads((out / "dependencies.json").read_text(encoding="utf8"))
     update = out / f"TALYX-Update-x64-{dependencies['fingerprint'][:16]}.exe"
-    # The source archive is shared by both platforms and is uploaded with the Windows build.
-    return [out / FULL_WINDOWS, update, wheel, attachment_path("upstream", data["sourceArchive"], runtime)]
+    return [out / FULL_WINDOWS, update]
 
 
-def expected_names(runtime: Path = RUNTIME) -> set[str]:
-    """Every asset the published release must carry; the Windows update package's name is checked separately."""
-    data = identity(runtime)
-    names = {FULL_WINDOWS, DMG, ZIP, data["sourceArchive"]["filename"]}
-    for platform in data["platforms"].values():
-        names.add(platform["wheel"]["filename"])
-    return names
+def expected_names() -> set[str]:
+    """Every asset name the published release must carry, besides the one Windows update package."""
+    return {FULL_WINDOWS, DMG, ZIP}
 
 
 class GitHub:
@@ -141,27 +117,10 @@ class GitHub:
                 time.sleep(5 * (attempt + 1))
 
 
-def _matches_local(path: Path, asset: dict) -> bool:
-    return (path.is_file() and path.stat().st_size == int(asset["byteSize"])
-            and sha256_file(path) == asset["sha256"].lower())
-
-
 def _matches_remote(remote: dict, item: dict) -> bool:
     return (int(remote.get("size") or -1) == item["size"]
             and remote.get("digest") == "sha256:" + item["sha256"]
             and remote.get("state") == "uploaded")
-
-
-def _find_asset(releases: list[dict], asset: dict) -> str | None:
-    for release in releases:
-        for found in release.get("assets") or []:
-            if found.get("name") != asset["filename"] or int(found.get("size") or -1) != int(asset["byteSize"]):
-                continue
-            digest = str(found.get("digest") or "")
-            if digest and digest != "sha256:" + asset["sha256"].lower():
-                continue
-            return found["url"]
-    return None
 
 
 def ensure_release(github: GitHub, tag: str) -> dict:
@@ -183,37 +142,7 @@ def ensure_release(github: GitHub, tag: str) -> dict:
         raise
 
 
-def fetch_attachments(tag: str, runtime: Path = RUNTIME, github: GitHub | None = None) -> None:
-    platform = platform_key()
-    missing = [(folder, asset) for folder, asset in attachments(platform, runtime)
-               if not _matches_local(attachment_path(folder, asset, runtime), asset)]
-    if not missing:
-        print("Every locked attachment is already present and verified", flush=True)
-        return
-    github = github or GitHub()
-    releases = github.json("GET", f"{github.api}/releases?per_page=30")
-    ordered = sorted(releases, key=lambda release: (0 if release.get("tag_name") == tag else 1,
-                                                    release.get("id", 0) * -1))
-    for folder, asset in missing:
-        target = attachment_path(folder, asset, runtime)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        url = _find_asset(ordered, asset)
-        if not url:
-            raise SystemExit(f"Could not find locked attachment {asset['filename']} ({asset['sha256']}) in releases")
-        print(f"Downloading {asset['filename']}", flush=True)
-        request = urllib.request.Request(url, headers={**github.headers, "Accept": "application/octet-stream"})
-        part = target.with_name(target.name + ".part")
-        with urllib.request.urlopen(request, timeout=300) as response, part.open("wb") as handle:
-            while chunk := response.read(1 << 20):
-                handle.write(chunk)
-        if not _matches_local(part, asset):
-            part.unlink(missing_ok=True)
-            raise SystemExit(f"Downloaded {asset['filename']} failed size/SHA-256 verification")
-        part.replace(target)
-        print(f"Verified {asset['filename']} ({int(asset['byteSize']):,} bytes)", flush=True)
-
-
-def upload(tag: str, out: Path = OUT, runtime: Path = RUNTIME, github: GitHub | None = None) -> None:
+def upload(tag: str, out: Path = OUT, github: GitHub | None = None) -> None:
     platform = platform_key()
     github = github or GitHub()
     release = ensure_release(github, tag)
@@ -221,7 +150,7 @@ def upload(tag: str, out: Path = OUT, runtime: Path = RUNTIME, github: GitHub | 
         raise SystemExit(f"Release {tag} is already published; assets cannot be replaced")
     assets = github.json("GET", f"{github.api}/releases/{release['id']}/assets")
     by_name = {asset["name"]: asset for asset in assets}
-    for path in local_assets(platform, out, runtime):
+    for path in local_assets(platform, out):
         if not path.is_file():
             raise SystemExit(f"Missing built release asset: {path}")
         item = {"name": path.name, "size": path.stat().st_size, "sha256": sha256_file(path)}
@@ -246,7 +175,7 @@ def _probe(url: str) -> None:
             raise SystemExit(f"Public download probe returned an empty body for {url}")
 
 
-def publish(tag: str, publish: bool = True, runtime: Path = RUNTIME, github: GitHub | None = None) -> None:
+def publish(tag: str, publish: bool = True, github: GitHub | None = None) -> None:
     github = github or GitHub()
     releases = github.json("GET", f"{github.api}/releases?per_page=100")
     release = next((found for found in releases if found.get("tag_name") == tag), None)
@@ -254,7 +183,7 @@ def publish(tag: str, publish: bool = True, runtime: Path = RUNTIME, github: Git
         raise SystemExit(f"No release with tag {tag}")
     assets = github.json("GET", f"{github.api}/releases/{release['id']}/assets")
     names = {asset["name"] for asset in assets}
-    expected = expected_names(runtime)
+    expected = expected_names()
     update_packages = sorted(name for name in names if UPDATE_WINDOWS.fullmatch(name))
     missing = sorted(expected - names)
     extra = sorted(names - expected - set(update_packages))
@@ -281,17 +210,13 @@ def publish(tag: str, publish: bool = True, runtime: Path = RUNTIME, github: Git
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    fetch = commands.add_parser("fetch-attachments", help="download this platform's locked Nautilus attachments")
-    fetch.add_argument("--tag", default="", help="release tag to prefer (earlier releases are fallbacks)")
     uploader = commands.add_parser("upload", help="upload this platform's built assets to the draft release")
     uploader.add_argument("--tag", required=True)
     publisher = commands.add_parser("publish", help="verify both platforms' assets, publish, probe the public URLs")
     publisher.add_argument("--tag", required=True)
     publisher.add_argument("--publish", default="true", help="true to publish the draft, false to only verify")
     args = parser.parse_args(argv)
-    if args.command == "fetch-attachments":
-        fetch_attachments(args.tag)
-    elif args.command == "upload":
+    if args.command == "upload":
         upload(args.tag)
     else:
         publish(args.tag, args.publish.lower() == "true")
