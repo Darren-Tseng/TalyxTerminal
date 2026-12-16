@@ -122,7 +122,7 @@ def _environment(data: Path) -> dict:
 def main(data, *, on_ready=None):
     os.chdir(ROOT)
     os.environ.update(_environment(data))
-    from host.desktop.__main__ import main as desktop
+    from host.desktop.__main__ import run_main as desktop
     from host.desktop.instance import HostInstance
 
     if sys.argv[1:] == ["--uninstall"]:
