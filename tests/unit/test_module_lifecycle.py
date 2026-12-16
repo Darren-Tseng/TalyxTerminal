@@ -15,7 +15,8 @@ from talyx_sdk.errors import ContractError
 
 from host.app import Host, HostConfig
 from host.catalog import Catalog
-from host.desktop.picker import normalize_pick_options
+from host.desktop import cocoa, picker
+from host.desktop.picker import PickOptions, darwin_dialog_spec, normalize_pick_options
 from host.module_packages import (
     ALLOWED_GITHUB_HOSTS,
     MAX_UNZIPPED_BYTES,
@@ -365,6 +366,291 @@ def test_desktop_picker_options_validation():
     assert opts.mode == "save_file" and opts.default_extension == "zip" and opts.filters == (("ZIP", "*.zip"),)
     with pytest.raises(ValueError):
         normalize_pick_options({"mode": "invalid"})
+
+
+def test_darwin_picker_spec_modes(tmp_path):
+    folder = darwin_dialog_spec(normalize_pick_options({
+        "mode": "folder",
+        "title": "Choose module folder",
+        "initialDir": str(tmp_path),
+        "filters": [{"name": "Ignored", "extensions": ["zip"]}],
+    }))
+    assert (folder.kind, folder.can_choose_files, folder.can_choose_directories) == ("open", False, True)
+    assert folder.can_create_directories is True
+    assert folder.allows_multiple_selection is False
+    assert folder.title == "Choose module folder"
+    assert folder.initial_dir == str(tmp_path)
+    assert folder.allowed_extensions is None
+    assert folder.name is None
+
+    file_spec = darwin_dialog_spec(normalize_pick_options({
+        "mode": "file",
+        "title": "Pick archive",
+        "initialDir": str(tmp_path / "missing"),
+    }))
+    assert (file_spec.kind, file_spec.can_choose_files, file_spec.can_choose_directories) == ("open", True, False)
+    assert file_spec.can_create_directories is False
+    assert file_spec.allows_multiple_selection is False
+    assert file_spec.title == "Pick archive"
+    assert file_spec.initial_dir is None  # normalize_pick_options drops a missing initialDir
+    assert file_spec.allowed_extensions is None and file_spec.name is None
+
+    save_spec = darwin_dialog_spec(normalize_pick_options({"mode": "save_file", "title": "Export"}))
+    assert (save_spec.kind, save_spec.can_create_directories) == ("save", True)
+    assert save_spec.allows_multiple_selection is False
+    assert save_spec.title == "Export"
+    assert save_spec.allowed_extensions is None and save_spec.name is None
+
+
+def test_darwin_picker_spec_filters():
+    merged = darwin_dialog_spec(normalize_pick_options({
+        "mode": "file",
+        "filters": [
+            {"name": "Archives", "extensions": ["zip", "tar"]},
+            {"name": "Text", "extensions": ["txt", "ZIP"]},
+        ],
+    }))
+    # normalize_pick_options joins each group into '*.zip;*.tar'; macOS merges the groups, lower-casing and
+    # de-duplicating extensions.
+    assert merged.allowed_extensions == ("zip", "tar", "txt")
+
+    explicit_pattern = darwin_dialog_spec(PickOptions(mode="file", filters=(("Archives", "*.zip;*.tar"),)))
+    assert explicit_pattern.allowed_extensions == ("zip", "tar")
+
+    unrestricted = darwin_dialog_spec(normalize_pick_options({
+        "mode": "file",
+        "filters": [{"name": "All files", "extensions": ["*"]}],
+    }))
+    assert unrestricted.allowed_extensions is None
+
+    mixed = darwin_dialog_spec(normalize_pick_options({
+        "mode": "file",
+        "filters": [{"name": "ZIP", "extensions": ["zip", "*"]}],
+    }))
+    assert mixed.allowed_extensions is None
+
+    no_filters = darwin_dialog_spec(normalize_pick_options({"mode": "file"}))
+    assert no_filters.allowed_extensions is None
+
+
+def test_darwin_picker_spec_save_defaults():
+    derived = darwin_dialog_spec(normalize_pick_options({
+        "mode": "save_file",
+        "defaultName": "my_mod-1.0.0.zip",
+    }))
+    assert derived.name == "my_mod-1.0.0.zip"
+    assert derived.allowed_extensions == ("zip",)  # defaultExtension derived from defaultName
+
+    appended = darwin_dialog_spec(normalize_pick_options({
+        "mode": "save_file",
+        "defaultName": "backup",
+        "defaultExtension": ".ZIP",
+    }))
+    assert appended.name == "backup.ZIP"
+    assert appended.allowed_extensions == ("zip",)
+
+    with_filters = darwin_dialog_spec(normalize_pick_options({
+        "mode": "save_file",
+        "defaultName": "backup",
+        "defaultExtension": "tar",
+        "filters": [{"name": "ZIP", "extensions": ["zip"]}],
+    }))
+    assert with_filters.name == "backup.tar"
+    assert with_filters.allowed_extensions == ("zip", "tar")
+
+    with_unrestricted = darwin_dialog_spec(normalize_pick_options({
+        "mode": "save_file",
+        "defaultName": "backup",
+        "defaultExtension": "zip",
+        "filters": [{"name": "All files", "extensions": ["*"]}],
+    }))
+    assert with_unrestricted.name == "backup.zip"
+    assert with_unrestricted.allowed_extensions is None
+
+    extension_only = darwin_dialog_spec(normalize_pick_options({
+        "mode": "save_file",
+        "defaultExtension": "zip",
+    }))
+    assert extension_only.name is None
+    assert extension_only.allowed_extensions == ("zip",)
+
+
+class _FakeURL:
+    def __init__(self, path):
+        self._path = path
+
+    def path(self):
+        return self._path
+
+
+class _FakePanel:
+    """Records AppKit setter calls; mimics the small NSOpenPanel/NSSavePanel surface _show_darwin_panel uses."""
+
+    def __init__(self, response=1, url=None):
+        self.response = response
+        self._url = url
+        self.calls = []
+
+    def __getattr__(self, name):
+        if name.startswith("set"):
+            def record(*args):
+                self.calls.append((name, args))
+
+            return record
+        raise AttributeError(name)
+
+    def runModal(self):
+        self.calls.append(("runModal", ()))
+        return self.response
+
+    def URL(self):
+        self.calls.append(("URL", ()))
+        return self._url
+
+
+def _fake_appkit(panel):
+    class _OpenPanel:
+        @classmethod
+        def openPanel(cls):
+            return panel
+
+    class _SavePanel:
+        @classmethod
+        def savePanel(cls):
+            return panel
+
+    class _NSURL:
+        @classmethod
+        def fileURLWithPath_(cls, path):
+            return ("file-url", path)
+
+    return 1, _OpenPanel, _SavePanel, _NSURL
+
+
+def test_darwin_picker_panel_folder_ok_returns_path(tmp_path):
+    target = str(tmp_path / "chosen")
+    panel = _FakePanel(response=1, url=_FakeURL(target))
+    spec = darwin_dialog_spec(normalize_pick_options({
+        "mode": "folder",
+        "title": "Choose folder",
+        "initialDir": str(tmp_path),
+        "filters": [{"name": "Ignored", "extensions": ["zip"]}],
+    }))
+    assert picker._show_darwin_panel(spec, appkit=_fake_appkit(panel)) == target
+    calls = dict(panel.calls)
+    assert calls["setCanChooseFiles_"] == (False,)
+    assert calls["setCanChooseDirectories_"] == (True,)
+    assert calls["setAllowsMultipleSelection_"] == (False,)
+    assert calls["setCanCreateDirectories_"] == (True,)
+    assert calls["setTitle_"] == ("Choose folder",)
+    assert calls["setDirectoryURL_"] == (("file-url", str(tmp_path)),)
+    assert "setAllowedFileTypes_" not in calls
+    assert "setNameFieldStringValue_" not in calls
+    assert "runModal" in calls and "URL" in calls
+
+
+def test_darwin_picker_panel_file_filters():
+    panel = _FakePanel(response=1, url=_FakeURL("/tmp/picked.zip"))
+    spec = darwin_dialog_spec(normalize_pick_options({
+        "mode": "file",
+        "filters": [{"name": "Archives", "extensions": ["zip", "tar"]}],
+    }))
+    assert picker._show_darwin_panel(spec, appkit=_fake_appkit(panel)) == "/tmp/picked.zip"
+    calls = dict(panel.calls)
+    assert calls["setCanChooseFiles_"] == (True,)
+    assert calls["setCanChooseDirectories_"] == (False,)
+    assert calls["setCanCreateDirectories_"] == (False,)
+    assert calls["setAllowsMultipleSelection_"] == (False,)
+    assert calls["setAllowedFileTypes_"] == (["zip", "tar"],)
+    assert "setTitle_" not in calls and "setDirectoryURL_" not in calls and "setNameFieldStringValue_" not in calls
+
+
+def test_darwin_picker_panel_save_defaults():
+    panel = _FakePanel(response=1, url=_FakeURL("/tmp/backup.tar"))
+    spec = darwin_dialog_spec(normalize_pick_options({
+        "mode": "save_file",
+        "title": "Export",
+        "defaultName": "backup",
+        "defaultExtension": "tar",
+        "filters": [{"name": "Archives", "extensions": ["zip"]}],
+    }))
+    assert picker._show_darwin_panel(spec, appkit=_fake_appkit(panel)) == "/tmp/backup.tar"
+    calls = dict(panel.calls)
+    assert calls["setCanCreateDirectories_"] == (True,)
+    assert calls["setTitle_"] == ("Export",)
+    assert calls["setAllowedFileTypes_"] == (["zip", "tar"],)
+    assert calls["setNameFieldStringValue_"] == ("backup.tar",)
+    assert "setCanChooseFiles_" not in calls and "setCanChooseDirectories_" not in calls
+
+
+def test_darwin_picker_panel_cancel_and_missing_url_return_none():
+    spec = darwin_dialog_spec(normalize_pick_options({"mode": "file"}))
+    cancelled = _FakePanel(response=0, url=_FakeURL("/tmp/never"))
+    assert picker._show_darwin_panel(spec, appkit=_fake_appkit(cancelled)) is None
+
+    no_url = _FakePanel(response=1, url=None)
+    assert picker._show_darwin_panel(spec, appkit=_fake_appkit(no_url)) is None
+
+    no_path = _FakePanel(response=1, url=_FakeURL(None))
+    assert picker._show_darwin_panel(spec, appkit=_fake_appkit(no_path)) is None
+
+
+def test_darwin_picker_dialog_uses_call_on_main_with_long_timeout(monkeypatch):
+    seen = []
+    expected_spec = darwin_dialog_spec(normalize_pick_options({"mode": "folder"}))
+    monkeypatch.setattr(
+        picker, "_show_darwin_panel", lambda got: seen.append(("panel", got)) or "/tmp/from-main"
+    )
+
+    def fake_call_on_main(callback, timeout=None):
+        seen.append(("call_on_main", timeout))
+        return callback()
+
+    monkeypatch.setattr(cocoa, "call_on_main", fake_call_on_main)
+    assert picker._run_darwin_dialog(normalize_pick_options({"mode": "folder"})) == "/tmp/from-main"
+    assert seen == [("call_on_main", picker.PICKER_TIMEOUT), ("panel", expected_spec)]
+    assert picker.PICKER_TIMEOUT > cocoa.MAIN_THREAD_TIMEOUT
+
+
+def test_picker_routes_darwin_to_macos(monkeypatch):
+    calls = []
+
+    def darwin(options):
+        calls.append(("darwin", options))
+        return "/tmp/from-cocoa"
+
+    monkeypatch.setattr(picker.sys, "platform", "darwin")
+    monkeypatch.setattr(picker, "_run_darwin_dialog", darwin)
+    monkeypatch.setattr(picker, "_run_sta_dialog", lambda *_args: pytest.fail("Windows dialog used on darwin"))
+    assert picker.pick_path({"mode": "file", "title": "Pick"}) == "/tmp/from-cocoa"
+    assert calls == [("darwin", PickOptions(mode="file", title="Pick"))]
+
+
+def test_picker_routes_win32_to_windows(monkeypatch):
+    calls = []
+
+    def win32(options):
+        calls.append(("win32", options))
+        return "C:/picked/archive.zip"
+
+    monkeypatch.setattr(picker.sys, "platform", "win32")
+    monkeypatch.setattr(picker, "_run_sta_dialog", win32)
+    monkeypatch.setattr(picker, "_run_darwin_dialog", lambda *_args: pytest.fail("macOS dialog used on win32"))
+    assert picker.pick_path({"mode": "save_file", "defaultName": "archive.zip"}) == "C:/picked/archive.zip"
+    assert calls == [
+        ("win32", PickOptions(mode="save_file", default_name="archive.zip", default_extension="zip"))
+    ]
+
+
+def test_picker_rejects_other_platforms(monkeypatch):
+    monkeypatch.setattr(picker.sys, "platform", "linux")
+    monkeypatch.setattr(picker, "_run_sta_dialog", lambda *_args: pytest.fail("Windows dialog used on linux"))
+    monkeypatch.setattr(picker, "_run_darwin_dialog", lambda *_args: pytest.fail("macOS dialog used on linux"))
+    with pytest.raises(NotImplementedError):
+        picker.pick_path({"mode": "file"})
+    # Options are validated on every platform before dispatch.
+    with pytest.raises(ValueError):
+        picker.pick_path({"mode": "invalid"})
 
 
 # ── End-to-end Host lifecycle tests (real contract generation, upgrade, rollback, logs, trust) ──

@@ -1,7 +1,9 @@
-"""Modern native Windows file and folder picker via COM IFileOpenDialog / IFileSaveDialog.
+"""Native file and folder pickers: Windows COM IFileOpenDialog / IFileSaveDialog, macOS NSOpenPanel / NSSavePanel.
 
-Runs on a dedicated STA thread so modal OS dialogs never block pywebview's WinForms UI thread,
-multi-window callbacks, or system tray teardown.
+Windows runs on a dedicated STA thread so modal OS dialogs never block pywebview's WinForms UI thread,
+multi-window callbacks, or system tray teardown. macOS shows the AppKit panel on the main thread through
+:func:`host.desktop.cocoa.call_on_main` (AppKit only accepts UI on the main thread while pywebview's JS API calls
+arrive on worker threads); AppKit and Foundation are imported lazily so this module imports on every platform.
 """
 
 from __future__ import annotations
@@ -15,6 +17,10 @@ from pathlib import Path
 from typing import Any
 
 VALID_MODES = frozenset({"file", "folder", "save_file"})
+
+# How long the AppKit main thread waits for a modal picker panel to be answered. The user may browse for minutes,
+# so this is far longer than MAIN_THREAD_TIMEOUT (which only covers short window updates).
+PICKER_TIMEOUT = 600.0
 
 COINIT_APARTMENTTHREADED = 0x2
 CLSCTX_INPROC_SERVER = 0x1
@@ -106,6 +112,112 @@ def normalize_pick_options(raw: Any) -> PickOptions:
         default_extension=default_ext,
         initial_dir=initial_dir,
     )
+
+
+@dataclass(frozen=True)
+class DarwinDialogSpec:
+    """AppKit panel settings derived from :class:`PickOptions` by :func:`darwin_dialog_spec`."""
+
+    kind: str  # "open" (NSOpenPanel) or "save" (NSSavePanel)
+    can_choose_files: bool
+    can_choose_directories: bool
+    can_create_directories: bool
+    allows_multiple_selection: bool
+    title: str | None
+    allowed_extensions: tuple[str, ...] | None  # None = do not set allowedFileTypes (no restriction)
+    name: str | None  # suggested save file name (nameFieldStringValue_)
+    initial_dir: str | None
+
+
+def _darwin_allowed_extensions(filters: tuple[tuple[str, str], ...]) -> tuple[str, ...] | None:
+    """Merge normalized ``(name, pattern)`` filters into AppKit's single allowedFileTypes list.
+
+    Each normalized pattern is ``*.ext`` or ``*.ext;*.ext2``; ``*.*`` (any extension) un-restricts the panel, so
+    the whole list becomes None. Extensions are lower-cased, de-duplicated and kept in first-seen order.
+    """
+    extensions: list[str] = []
+    for _label, pattern in filters:
+        for piece in pattern.split(";"):
+            piece = piece.strip()
+            if not piece or piece in ("*", "*.*"):
+                return None
+            if not piece.startswith("*."):
+                return None
+            extension = piece[2:].strip().lower()
+            if not extension:
+                return None
+            if extension not in extensions:
+                extensions.append(extension)
+    return tuple(extensions) or None
+
+
+def darwin_dialog_spec(options: PickOptions) -> DarwinDialogSpec:
+    """Translate normalized pick options into NSOpenPanel/NSSavePanel settings.
+
+    This mapping is pure data so it is unit-testable on every platform; :func:`_show_darwin_panel` is the only
+    place that touches AppKit.
+
+    * ``folder`` -> NSOpenPanel choosing directories only (new folders allowed, single selection).
+    * ``file`` -> NSOpenPanel choosing files only (single selection).
+    * ``save_file`` -> NSSavePanel (new folders allowed, single selection).
+    * ``title`` and ``initial_dir`` pass through; ``normalize_pick_options`` already dropped a missing
+      ``initial_dir`` to None.
+    * ``filters`` are pure extension lists because NSOpenPanel/NSSavePanel have no named filter menu: all filter
+      groups merge into one ``allowed_extensions`` list; ``*.*`` means no restriction (None), and folder mode
+      never restricts file types.
+    * For ``save_file``, ``default_name`` becomes ``nameFieldStringValue_`` and ``default_extension`` is appended
+      to it when the name has no dot (matching the existing derivation in ``normalize_pick_options``). The
+      ``default_extension`` is also always accepted by the panel: with no filters it becomes the sole allowed
+      extension; with a specific filter list it is appended to the allowed extensions when absent. An
+      unrestricted filter (``*.*``) still leaves ``allowed_extensions`` as None.
+    """
+    if options.mode == "folder":
+        return DarwinDialogSpec(
+            kind="open",
+            can_choose_files=False,
+            can_choose_directories=True,
+            can_create_directories=True,
+            allows_multiple_selection=False,
+            title=options.title,
+            allowed_extensions=None,
+            name=None,
+            initial_dir=options.initial_dir,
+        )
+    if options.mode == "file":
+        return DarwinDialogSpec(
+            kind="open",
+            can_choose_files=True,
+            can_choose_directories=False,
+            can_create_directories=False,
+            allows_multiple_selection=False,
+            title=options.title,
+            allowed_extensions=_darwin_allowed_extensions(options.filters),
+            name=None,
+            initial_dir=options.initial_dir,
+        )
+    if options.mode == "save_file":
+        allowed = _darwin_allowed_extensions(options.filters)
+        name = options.default_name
+        if name and options.default_extension and "." not in name:
+            name = f"{name}.{options.default_extension}"
+        if options.default_extension:
+            extension = options.default_extension.lower()
+            if not options.filters:
+                allowed = (extension,)
+            elif allowed is not None and extension not in allowed:
+                allowed = (*allowed, extension)
+        return DarwinDialogSpec(
+            kind="save",
+            can_choose_files=True,
+            can_choose_directories=False,
+            can_create_directories=True,
+            allows_multiple_selection=False,
+            title=options.title,
+            allowed_extensions=allowed,
+            name=name,
+            initial_dir=options.initial_dir,
+        )
+    raise ValueError(f"Unsupported pick mode: {options.mode}")
 
 
 class _GUID(ctypes.Structure):
@@ -264,10 +376,16 @@ def _run_sta_dialog(options: PickOptions) -> str | None:
 
 
 def pick_path(raw_options: dict[str, Any]) -> str | None:
-    """Open a native modern Windows file/folder/save dialog on an isolated STA thread and return the selected path."""
-    if sys.platform != "win32":
-        raise NotImplementedError("Native path picker is only supported on Windows")
+    """Open a native file/folder/save dialog and return the selected path.
+
+    Windows runs COM IFileOpenDialog/IFileSaveDialog on an isolated STA thread; macOS shows NSOpenPanel/NSSavePanel
+    on the AppKit main thread; other platforms raise NotImplementedError. Options are validated on every platform.
+    """
     options = normalize_pick_options(raw_options)
+    if sys.platform == "darwin":
+        return _run_darwin_dialog(options)
+    if sys.platform != "win32":
+        raise NotImplementedError("Native path picker is only supported on Windows and macOS")
     outcome: dict[str, Any] = {"path": None, "error": None}
 
     def worker() -> None:
@@ -282,3 +400,54 @@ def pick_path(raw_options: dict[str, Any]) -> str | None:
     if outcome["error"] is not None:
         raise outcome["error"]
     return outcome["path"]
+
+
+def _darwin_appkit():
+    """Lazy AppKit/Foundation lookup for macOS dialogs: ``(NSModalResponseOK, NSOpenPanel, NSSavePanel, NSURL)``."""
+    from AppKit import NSModalResponseOK, NSOpenPanel, NSSavePanel
+    from Foundation import NSURL
+
+    return NSModalResponseOK, NSOpenPanel, NSSavePanel, NSURL
+
+
+def _show_darwin_panel(spec: DarwinDialogSpec, appkit=None) -> str | None:
+    """Present the NSOpenPanel/NSSavePanel described by ``spec`` and return the selected path, or None.
+
+    ``appkit`` is an injectable ``(NSModalResponseOK, NSOpenPanel, NSSavePanel, NSURL)`` tuple for tests; when
+    omitted the real AppKit/Foundation classes are imported lazily, so importing this module never needs PyObjC.
+    Must run on the AppKit main thread (see :func:`_run_darwin_dialog`).
+    """
+    if appkit is None:
+        appkit = _darwin_appkit()
+    ok_response, open_panel_class, save_panel_class, nsurl_class = appkit
+    if spec.kind == "save":
+        panel = save_panel_class.savePanel()
+    else:
+        panel = open_panel_class.openPanel()
+        panel.setCanChooseFiles_(spec.can_choose_files)
+        panel.setCanChooseDirectories_(spec.can_choose_directories)
+        panel.setAllowsMultipleSelection_(spec.allows_multiple_selection)
+    panel.setCanCreateDirectories_(spec.can_create_directories)
+    if spec.title is not None:
+        panel.setTitle_(spec.title)
+    if spec.initial_dir is not None:
+        panel.setDirectoryURL_(nsurl_class.fileURLWithPath_(spec.initial_dir))
+    if spec.allowed_extensions is not None:
+        panel.setAllowedFileTypes_(list(spec.allowed_extensions))
+    if spec.kind == "save" and spec.name is not None:
+        panel.setNameFieldStringValue_(spec.name)
+    if panel.runModal() != ok_response:
+        return None
+    url = panel.URL()
+    if url is None:
+        return None
+    path = url.path()
+    return str(path) if path is not None else None
+
+
+def _run_darwin_dialog(options: PickOptions) -> str | None:
+    """Show the macOS panel on the AppKit main thread and return the selected path."""
+    from . import cocoa
+
+    spec = darwin_dialog_spec(options)
+    return cocoa.call_on_main(lambda: _show_darwin_panel(spec), timeout=PICKER_TIMEOUT)
