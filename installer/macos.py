@@ -50,7 +50,7 @@ import subprocess
 import tarfile
 import tempfile
 import tomllib
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "output/installer"
@@ -374,7 +374,8 @@ def directory_bytes(path: Path) -> int:
 def uv_wheel(work: Path) -> Path:
     """The pinned uv wheel, downloaded once; TALYX_UV_WHEEL may name an already downloaded copy (slow or offline hosts)."""
     local = os.environ.get("TALYX_UV_WHEEL")
-    path = Path(local) if local else work / "uv.whl"
+    # Keep the pinned wheel's real filename: uv pip install rejects a wheel whose name has no version.
+    path = Path(local) if local else work / PurePosixPath(UV_WHEEL).name
     if not path.is_file():
         urllib_download(UV_WHEEL, path)
     if sha256(path) != UV_SHA256:

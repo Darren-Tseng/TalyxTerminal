@@ -107,6 +107,25 @@ def test_a_pre_downloaded_uv_wheel_is_checked_against_its_pin(tmp_path, monkeypa
         macos.uv_wheel(tmp_path)
 
 
+def test_the_default_uv_wheel_is_downloaded_under_its_pinned_basename(tmp_path, monkeypatch):
+    monkeypatch.delenv("TALYX_UV_WHEEL", raising=False)
+    downloaded: list[tuple[str, Path]] = []
+
+    def fake_download(url: str, destination: Path) -> None:
+        downloaded.append((url, Path(destination)))
+        Path(destination).write_bytes(b"wheel")
+
+    monkeypatch.setattr(macos, "urllib_download", fake_download)
+    monkeypatch.setattr(macos, "sha256", lambda path: macos.UV_SHA256)
+
+    path = macos.uv_wheel(tmp_path)
+
+    expected = tmp_path / "uv-0.12.21-py3-none-macosx_11_0_arm64.whl"
+    assert path == expected
+    assert path.name != "uv.whl"
+    assert downloaded == [(macos.UV_WHEEL, expected)]
+
+
 def test_notarizing_without_a_developer_identity_is_refused(tmp_path):
     with pytest.raises(SystemExit):
         macos.main(["--out", str(tmp_path), "--notarize"])
