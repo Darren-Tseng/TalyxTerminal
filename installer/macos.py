@@ -15,6 +15,7 @@ Layout::
       MacOS/python                  the embedded interpreter
       MacOS/uv, MacOS/basedpyright-langserver, ...   the environment's console scripts (portable shims)
       lib/python3.13/               standard library and site-packages
+      Frameworks/libomp.dylib       Homebrew OpenMP runtime LightGBM/XGBoost link, embedded and relinked
       Resources/AppIcon.icns
       Resources/launch.py
       Resources/host, Resources/modules, Resources/web/dist, Resources/sdk, Resources/pyproject.toml, ...
@@ -50,6 +51,7 @@ import subprocess
 import tarfile
 import tempfile
 import tomllib
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -75,6 +77,23 @@ ENTITLEMENTS = {
     "com.apple.security.cs.allow-unsigned-executable-memory": True,
     "com.apple.security.cs.disable-library-validation": True,
 }
+# The OpenMP runtime LightGBM and XGBoost link as `@rpath/libomp.dylib`. A clean Mac has no Homebrew, so the app
+# embeds Homebrew's libomp.dylib and points the wheels at the copy inside the bundle.
+LIBOMP = "libomp.dylib"
+LIBOMP_SOURCE_CANDIDATES = (
+    Path("/opt/homebrew/opt/libomp/lib/libomp.dylib"),   # Homebrew on Apple Silicon
+    Path("/usr/local/opt/libomp/lib/libomp.dylib"),      # Homebrew on Intel
+)
+LIBOMP_BUNDLE_PATH = "Contents/Frameworks/libomp.dylib"
+# Relative to Contents/MacOS/python (the launcher execs it), so it holds wherever the app is moved.
+LIBOMP_INSTALL_NAME = "@executable_path/../Frameworks/libomp.dylib"
+# install_name_tool -change rewrites each of these in any image that names it. The Homebrew LC_RPATH directories
+# (/opt/homebrew/opt/libomp/lib, /usr/local/opt/libomp/lib) are not dependencies and do not match these full paths.
+LIBOMP_REFERENCES = (
+    "@rpath/libomp.dylib",
+    "/opt/homebrew/opt/libomp/lib/libomp.dylib",
+    "/usr/local/opt/libomp/lib/libomp.dylib",
+)
 
 
 def run(*args, **kwargs):
@@ -250,6 +269,95 @@ def macho(path: Path) -> bool:
                      b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca", b"\xca\xfe\xba\xbf", b"\xbf\xba\xfe\xca"}
 
 
+def libomp_source(*, environ: Mapping[str, str] | None = None,
+                  candidates: Iterable[Path] | None = None) -> Path:
+    """The libomp.dylib to embed: TALYX_LIBOMP when set, else the Homebrew keg (brew install libomp)."""
+    environment = os.environ if environ is None else environ
+    override = environment.get("TALYX_LIBOMP", "")
+    if override:
+        path = Path(override).expanduser()
+        if not path.is_file():
+            raise SystemExit(f"TALYX_LIBOMP={override} is not a libomp.dylib file "
+                             "(install it with `brew install libomp`, or fix the path)")
+        return path
+    standard = candidates is None
+    for candidate in LIBOMP_SOURCE_CANDIDATES if standard else candidates:
+        path = Path(candidate)
+        if path.is_file():
+            return path
+    if standard:
+        # Homebrew under a custom prefix: ask it when it is on PATH (not reached on a clean Mac).
+        brew = shutil.which("brew")
+        if brew:
+            try:
+                prefix = output(brew, "--prefix", "libomp", text=True, stderr=subprocess.DEVNULL).strip()
+            except (OSError, subprocess.CalledProcessError):
+                prefix = ""
+            if prefix and (Path(prefix) / "lib" / LIBOMP).is_file():
+                return Path(prefix) / "lib" / LIBOMP
+    raise SystemExit(
+        "libomp.dylib is needed to embed the OpenMP runtime LightGBM and XGBoost link: "
+        "install it with `brew install libomp`, or set TALYX_LIBOMP to a libomp.dylib"
+    )
+
+
+def libomp_references(path: Path) -> list[str]:
+    """The libomp references in a file's bytes (streamed: wheel dylibs can be large)."""
+    needles = [(reference, reference.encode()) for reference in LIBOMP_REFERENCES]
+    keep = max(len(encoded) for _, encoded in needles) - 1
+    found: set[str] = set()
+    tail = b""
+    with path.open("rb") as stream:
+        while chunk := stream.read(1 << 20):
+            window = tail + chunk
+            found.update(reference for reference, encoded in needles if encoded in window)
+            if len(found) == len(needles):
+                break
+            tail = window[-keep:] if keep else b""
+    return [reference for reference in LIBOMP_REFERENCES if reference in found]
+
+
+def libomp_images(bundle: Path) -> list[tuple[Path, list[str]]]:
+    """The Mach-O images in the bundle that name libomp, with the references to redirect to the embedded copy."""
+    found = []
+    for path in sorted(bundle.rglob("*")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        if path.relative_to(bundle).as_posix() == LIBOMP_BUNDLE_PATH:
+            continue
+        if not macho(path):
+            continue
+        references = libomp_references(path)
+        if references:
+            found.append((path, references))
+    return found
+
+
+def libomp_command(image: Path, references: Sequence[str],
+                   install_name: str = LIBOMP_INSTALL_NAME) -> list[str]:
+    """The install_name_tool call redirecting every libomp reference in image to the embedded dylib."""
+    changes = [argument for old in references for argument in ("-change", old, install_name)]
+    return ["install_name_tool", *changes, str(image)]
+
+
+def bundle_libomp(bundle: Path, source: Path, *, runner: Callable[..., object] | None = None) -> list[Path]:
+    """Embed libomp.dylib in Contents/Frameworks and relink every image that names it (sign() runs afterwards).
+
+    install_name_tool invalidates the wheels' code signatures, so the relink must happen before sign() and each
+    relinked image is re-signed ad hoc right away: a --no-sign build then still loads it on Apple Silicon, while
+    sign() replaces the signature with the chosen identity (ad hoc or Developer ID) in the normal build."""
+    execute = run if runner is None else runner
+    target = bundle / LIBOMP_BUNDLE_PATH
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(Path(source).resolve(), target)  # resolve symlinks to the real dylib
+    relinked = []
+    for image, references in libomp_images(bundle):
+        execute(*libomp_command(image, references))
+        execute("codesign", "--force", "--sign", "-", str(image))
+        relinked.append(image)
+    return relinked
+
+
 def copy_python(payload: Path, bundle: Path) -> None:
     """Embed the managed interpreter: Contents/MacOS/python and Contents/lib/python3.13 (stdlib, extensions, dylibs)."""
     base = payload / "python"
@@ -403,6 +511,9 @@ def assemble(payload: Path, bundle: Path, work: Path) -> None:
         shutil.move(str(item), str(resources / item.name))
     copy_python(payload, bundle)
     move_packages(payload, bundle)
+    # Relink before anything is signed: install_name_tool breaks the wheels' signatures, and signables() then
+    # sees Contents/Frameworks/libomp.dylib as one more Mach-O to sign with the rest of the bundle.
+    bundle_libomp(bundle, libomp_source())
     compile_launcher(contents / "MacOS/TALYX", work)
     write_icns(ROOT / "host/desktop/talyx-macos.png", resources / "AppIcon.icns", work)
     (contents / "Info.plist").write_bytes(info_plist(version()))
