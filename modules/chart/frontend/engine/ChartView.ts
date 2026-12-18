@@ -7,7 +7,10 @@
      tick — the window keeps the main series to five visible spans of rows (T2), and a prepend of older bars pays only
      for the rows that enter the main series (the whitespace series is still rebuilt with the window, as before 2A).
    - Following the newest bar and pointer-anchored wheel zoom are done here (the engine's own wheel handling is off;
-     the view stops following once the right end is whitespace, engine spike pitfalls 5 and 6). */
+     the view stops following once the right end is whitespace, engine spike pitfalls 5 and 6).
+   - A window move of a pan or zoom may split its follower write (indicator and comparison series) over two frames while
+     the axis carries the union of the old and the wanted axis (round 18, T4 lever ③′): the followers' one-frame-old
+     rows stay on the axis for that frame, and the next frame writes them for the new window and shrinks the axis back. */
 import {
   createChartEx, CrosshairMode, LineSeries, PriceScaleMode,
   type IChartApiBase, type ISeriesApi, type ISeriesPrimitive, type Logical, type LogicalRange, type SeriesType,
@@ -30,17 +33,18 @@ import {
   SUBPANE_SCALE_MARGINS,
   buildChartOptions,
   buildRestyleOptions,
-  axisLead,
-  clampToAxis,
-  computeAxisWhitespaceTimes,
-  FUTURE_AHEAD,
-  footprintInitialSpacing,
-  logicalOfRow,
-  measureTimeLabelHalfWidth,
-  rowOfLogical,
-  type ChartViewOptions,
-  type ScaleMode,
-  type ScaleSide,
+ axisLead,
+ clampToAxis,
+ computeAxisWhitespaceTimes,
+ FUTURE_AHEAD,
+ footprintInitialSpacing,
+ logicalOfRow,
+ measureTimeLabelHalfWidth,
+ rowOfLogical,
+  unionAxisWithinCap,
+ type ChartViewOptions,
+ type ScaleMode,
+ type ScaleSide,
 } from "./chartViewScale";
 import { ChartOverlayManager, type AlertLook } from "./chartViewOverlays";
 import { ALERT_GRAB, AlertLineDrag } from "./alertLineDrag";
@@ -62,12 +66,14 @@ export {
   MAX_WHEEL_ZOOM,
   MEASURED_SCALE,
   MIN_WHEEL_ZOOM,
+  UNION_AXIS_SPANS,
   clampNonNegativeScaleMargins,
   clampWheelZoom,
   computeAnchoredRange,
   computeWheelRange,
   footprintInitialSpacing,
   shouldRestoreNormalBarSpacing,
+  unionAxisWithinCap,
   wheelZoomFactor,
   type ChartViewOptions,
   type ScaleMode,
@@ -108,6 +114,17 @@ export class ChartView implements DrawingSurface {
       newest row while the view follows it, so the series carry no right margin there. */
   lastRow = 0;
   private readonly windowListeners = new Set<() => void>();
+  /** Round 18: a window move has written the main series and left the follower series for the next frame, with the axis
+      carrying the union of the old and the wanted axis so the followers' one-frame-old rows stay on it (see
+      {@link layoutAxis} and {@link flushDeferred}). True while that deferred flush is pending. */
+  private deferredFlush = false;
+  /** Round 18: the rows the follower series (indicators, comparisons) were last written for, `[followerFirstRow,
+      followerLastRow)`. A deferred frame leaves them on the previous window, so a move may only defer while the viewport
+      showing after it is inside these rows — otherwise the newly exposed slice would have no indicator/comparison lines
+      for a frame (a visible gap). Every follower write updates this, as do setBars (the binding rebuilds them for the
+      new window) and barsShifted (their rows move with the bars). */
+  private followerFirstRow = 0;
+  private followerLastRow = 0;
   private frame = 0;
   /** The rows and newest time the whitespace series was last built for; a change rebuilds it. */
   private whitespaceKey = "";
@@ -232,6 +249,8 @@ export class ChartView implements DrawingSurface {
     this.nav.dispose();
     this.paneLayout.dispose();
     cancelAnimationFrame(this.frame);
+    this.frameTasks.clear();
+    this.deferredFlush = false;
     this.priceScale.dispose();
     unobserveSize(this.element, this);
     this.chart.timeScale().unsubscribeVisibleLogicalRangeChange(this.followWindow);
@@ -243,6 +262,12 @@ export class ChartView implements DrawingSurface {
   /** A whole new window of bars (open, replace, scrolled back) and their box. The view keeps its place in time. */
   setBars(bars: Bars, box: number | null): void {
     this.nav.resetPendingWheel();
+    // A whole-window replace stays synchronous and resolves a pending deferral: the followers are written for the new
+    // window once the new axis, main series and whitespace are in place (see below), so no old follower row is left off
+    // the new axis and the merged time scale is final before the placement reads the engine's range (round 18).
+    const hadDeferred = this.deferredFlush;
+    this.deferredFlush = false;
+    let flushed = !hadDeferred;
     const currentRange = this.chart.timeScale().getVisibleLogicalRange();
     const previous = this.bars, previousApplied = this.applied;
     // Older bars prepended (a history backfill, or the window sliding past its resident budget): the newest bar stays
@@ -299,6 +324,13 @@ export class ChartView implements DrawingSurface {
       this.whitespaceKey = "";
       this.extendFuture();
       this.originChanged();
+      // A pending deferral is resolved here: the followers are written for the new window on the new axis, so the merged
+      // time scale is final before the placement below reads the engine's range.
+      if (hadDeferred) {
+        this.frameTasks.delete(this.flushDeferred);
+        this.flushWindowListeners();
+        flushed = true;
+      }
       // The first bars of a window open at the newest bar; later windows keep the user's place in time. Not animated: a
       // window that comes during the animation would take its passing place for the user's.
       if (keep) {
@@ -311,7 +343,14 @@ export class ChartView implements DrawingSurface {
       // The range the window asked for is reported even when the engine refused part of it: a frame left "placing"
       // would swallow every later range event, and the next window would restore a stale place.
       this.nav.finishPlacing(placing);
+      // A replace that threw before the followers were written leaves the deferral pending: the queued task (still in
+      // frameTasks) runs on the next frame instead of being lost.
+      if (hadDeferred && !flushed) this.deferredFlush = true;
     }
+    // The binding rebuilds the followers for the new window right after a replace, and a replace that resolved a pending
+    // deferral wrote them above: either way they hold the new window's rows now.
+    this.followerFirstRow = this.firstRow;
+    this.followerLastRow = this.lastRow;
   }
 
   /** The bars object grew or its last bar changed in place; drawn on the next frame. */
@@ -378,18 +417,20 @@ export class ChartView implements DrawingSurface {
 
   private readonly moveWindow = () => {
     const range = this.chart.timeScale().getVisibleLogicalRange();
-    if (range) this.placeWindow(range.from, range.to, this.nav.isFollowing());
+    // The window-follow task of a pan or zoom may defer its follower write by one frame (round 18): every other
+    // placement (jumps, replaces, a fresh window) stays synchronous.
+    if (range) this.placeWindow(range.from, range.to, this.nav.isFollowing(), true);
   };
 
   /** Put the series window around a visible (logical) range; the placement rule, {@link seriesWindow}, counts rows. */
-  private placeWindow(from: number, to: number, following: boolean): void {
-    this.placeWindowRows(this.toRow(from), this.toRow(to), following);
+  private placeWindow(from: number, to: number, following: boolean, defer = false): void {
+    this.placeWindowRows(this.toRow(from), this.toRow(to), following, defer);
   }
 
   /** Place the window — and the axis it needs — around a visible **global** range. */
-  private placeWindowRows(fromRow: number, toRow: number, following: boolean): void {
+  private placeWindowRows(fromRow: number, toRow: number, following: boolean, defer = false): void {
     const { first, last } = seriesWindow(fromRow, toRow, this.applied, following);
-    this.layoutAxis(fromRow, toRow, first, last);
+    this.layoutAxis(fromRow, toRow, first, last, defer);
   }
 
   /** Put the window around the range on screen (after a jump or a programmatic placement). */
@@ -398,21 +439,99 @@ export class ChartView implements DrawingSurface {
     if (range) this.placeWindow(range.from, range.to, this.nav.isFollowing());
   }
 
-  /** The axis the view wants: the window, plus {@link axisLead} rows past it on each side, and at least the rows the view
-      itself shows (a pan that outran the lead is restored in the same task). Snapshot/export mode keeps every row. */
-  private layoutAxis(fromRow: number, toRow: number, first: number, last: number): void {
+  private wantedAxis(fromRow: number, toRow: number, first: number, last: number): { origin: number; end: number } {
     const span = Math.max(1, toRow - fromRow), lead = axisLead(span);
     const origin = this.options.snapshot ? 0 : Math.max(0, Math.min(first, Math.floor(fromRow) - lead));
     const end = this.options.snapshot
       ? this.applied
       : Math.max(origin, Math.min(this.applied, Math.max(last, Math.ceil(toRow) + 1 + lead)));
-    if (origin === this.originRow && end === this.axisEnd && first === this.firstRow && last === this.lastRow) return;
+    return { origin, end };
+  }
+
+  /** Put the window and its axis around a visible global range. Only the window-follow task (`moveWindow`) passes
+      `defer`: a move whose union axis stays within {@link UNION_AXIS_SPANS} visible spans **and** whose viewport stays
+      inside the rows the followers were last written for writes the main series now and leaves the follower series
+      (indicators, comparisons) for the next frame (round 18 — T4 lever ③′). The axis carries the union of the old and the
+      wanted axis until then, so the followers' one-frame-old rows stay on the scale (R2), the viewport is fully covered by
+      them (no visible gap), and the frame keeps the same rows on screen; the next frame writes them for the new window and
+      shrinks the axis back (see {@link flushDeferred}). Every other case — a union past the cap, a viewport reaching past
+      the followers' rows (a jump, go to, timeframe switch, a wide zoom), a whole-window replace, a drop with a shift,
+      snapshot/export — keeps the synchronous follower write. */
+  private layoutAxis(fromRow: number, toRow: number, first: number, last: number, defer = false): void {
+    const { origin, end } = this.wantedAxis(fromRow, toRow, first, last);
+    const pending = this.deferredFlush;
+    const windowChanged = first !== this.firstRow || last !== this.lastRow;
+    if (!pending && !windowChanged && origin === this.originRow && end === this.axisEnd) return;
+    if (defer && !this.options.snapshot && this.followersCover(fromRow, toRow)) {
+      const unionOrigin = Math.min(this.originRow, origin), unionEnd = Math.max(this.axisEnd, end);
+      if (unionAxisWithinCap(unionOrigin, unionEnd, fromRow, toRow)) {
+        // Frame N: the main series takes the new window; the axis carries the union so the followers' one-frame-old rows
+        // stay inside it; the follower write is the next frame's.
+        this.originRow = unionOrigin;
+        this.axisEnd = unionEnd;
+        this.setSeriesWindow(first, last);
+        this.extendFuture();
+        this.reanchor(fromRow, toRow);
+        this.originChanged();
+        if (!pending) {
+          this.deferredFlush = true;
+          this.schedule(this.flushDeferred);
+        }
+        return;
+      }
+    }
+    // Synchronous path (today's behaviour): the axis shrinks to the wanted one now and the followers are written for
+    // the window in this frame; a pending deferral is resolved by the same write.
+    this.deferredFlush = false;
+    this.frameTasks.delete(this.flushDeferred);
     this.originRow = origin;
     this.axisEnd = end;
     this.setSeriesWindow(first, last);
+    if (pending || windowChanged) this.flushWindowListeners();
     this.extendFuture();
     this.reanchor(fromRow, toRow);
     this.originChanged();
+  }
+
+  /** Round 18, frame N+1 of a deferred window move: the axis becomes the one the window wants now, the followers write
+      their rows for the current window on it (the old follower rows are replaced in the same task), the whitespace is
+      rebuilt for the shrunken axis, and the same global rows are re-anchored under the new origin. A sync move, a replace
+      or dispose resolves or cancels the deferral, in which case this task does nothing. */
+  private readonly flushDeferred = () => { this.flushDeferredNow(); };
+
+  /** The deferred flush itself (a prototype method so the unit harness can drive it beside the other window methods). */
+  private flushDeferredNow(): void {
+    if (!this.deferredFlush) return;
+    this.deferredFlush = false;
+    const range = this.chart.timeScale().getVisibleLogicalRange();
+    const fromRow = range ? this.toRow(range.from) : this.firstRow;
+    const toRow = range ? this.toRow(range.to) : Math.max(this.firstRow, this.lastRow - 1);
+    const { origin, end } = this.wantedAxis(fromRow, toRow, this.firstRow, this.lastRow);
+    // The axis state is set to the wanted axis before the follower write, so their `onAxis` clamp is the one a synchronous
+    // move would have (a projection past the window cannot land outside the axis this frame ends up carrying, R2). The
+    // engine's own scale still holds the union rows on the whitespace series until the rebuild right after, and the
+    // followers' one-frame-old rows are replaced by their `setData` in this same task — nothing is painted in between.
+    this.originRow = origin;
+    this.axisEnd = end;
+    this.flushWindowListeners();
+    this.extendFuture();
+    this.reanchor(fromRow, toRow);
+    this.originChanged();
+  }
+
+  /** Every follower series (indicators, comparisons) writes its rows for the current window again. */
+  private flushWindowListeners(): void {
+    for (const listener of this.windowListeners) listener();
+    this.followerFirstRow = this.firstRow;
+    this.followerLastRow = this.lastRow;
+  }
+
+  /** Whether the followers hold rows for the whole viewport `[fromRow, toRow]` (round 18): the engine walks the pane's
+      strict range `floor(from) … ceil(to)` and draws a bar reaching half a spacing past its centre, so bars one row
+      outside the centre range can still show at the plot edge. A deferred frame leaves the followers on the previous
+      window, so every row the engine may draw must be a row they were last written for. */
+  private followersCover(fromRow: number, toRow: number): boolean {
+    return Math.floor(fromRow) >= this.followerFirstRow && Math.ceil(toRow) < this.followerLastRow;
   }
 
   /** The drawings are placed in pixels from the axis: an origin change moves every one of them, so they are laid out
@@ -446,7 +565,6 @@ export class ChartView implements DrawingSurface {
     this.firstRow = start;
     this.lastRow = end;
     this.main.setData(this.allPoints());
-    for (const listener of this.windowListeners) listener();
   }
 
   /** Rebuild the whitespace when the rows or times it has to carry changed (a new axis, a moved window, a new bar, a new
@@ -496,6 +614,8 @@ export class ChartView implements DrawingSurface {
     const count = this.bars.time.length;
     const delta = prepended - droppedBefore;
     if (delta === 0 && droppedAfter === 0) return;
+    const dropped = droppedBefore > 0 || droppedAfter > 0;
+    const pending = this.deferredFlush;
     const following = this.nav.isFollowing();
     const range = this.chart.timeScale().getVisibleLogicalRange();
     const fromRow = range ? this.toRow(range.from) : this.firstRow;
@@ -510,6 +630,18 @@ export class ChartView implements DrawingSurface {
     this.firstRow = Math.max(this.originRow, Math.min(rows, this.firstRow + delta));
     this.lastRow = Math.max(this.firstRow, Math.min(rows, this.lastRow + delta));
     this.whitespaceKey = "";
+    // A pending deferral survives a pure shift: the old follower rows lie in the shifted union (their times did not
+    // change) and their coverage moves with them. A drop may take rows the followers still hold: write them
+    // synchronously for the shifted window before the axis is re-laid, so no follower row is left off the axis.
+    if (dropped && pending) {
+      this.deferredFlush = false;
+      this.frameTasks.delete(this.flushDeferred);
+      this.flushWindowListeners();
+    } else {
+      this.followerFirstRow = Math.max(this.originRow, Math.min(rows, this.followerFirstRow + delta));
+      this.followerLastRow = Math.max(this.originRow, Math.min(rows, this.followerLastRow + delta));
+      if (this.followerLastRow < this.followerFirstRow) { this.followerFirstRow = 0; this.followerLastRow = 0; }
+    }
     this.extendFuture();
     this.reanchor(fromRow + shift, toRow + shift);
     this.originChanged();
@@ -536,8 +668,10 @@ export class ChartView implements DrawingSurface {
     // More than the forming bar and the next: the rest of a window sent in pieces (a replace of its first rows, then
     // appends), or bars missed while the source was away. Set as one window, which keeps the place the replace asked for.
     if (count - this.applied > 1) {
+      const pendingDeferral = this.deferredFlush;
       this.setBars(bars, this.options.box);
-      for (const listener of this.windowListeners) listener();
+      // setBars writes the followers itself when it resolved a pending deferral; otherwise they are still notified here.
+      if (!pendingDeferral) this.flushWindowListeners();
       return;
     }
     const following = this.nav.isFollowing();

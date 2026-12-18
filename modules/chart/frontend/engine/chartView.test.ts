@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LineStyle } from "lightweight-charts";
 import { BrokenLineSeries, areAdjacentBrokenPoints, safeBarX, type BrokenLinePoint } from "./brokenLine";
-import { ChartView, clampNonNegativeScaleMargins, seriesWindow, shouldRestoreNormalBarSpacing, windowNeedsRefresh } from "./ChartView";
+import { ChartView, UNION_AXIS_SPANS, clampNonNegativeScaleMargins, seriesWindow, shouldRestoreNormalBarSpacing, unionAxisWithinCap, windowNeedsRefresh } from "./ChartView";
+import { FUTURE_AHEAD } from "./chartViewScale";
 import { lastPriceLabel } from "./chartViewOverlays";
 import { ChartNavigationController } from "./chartViewNavigation";
 import { onScreen } from "./drawingLayer";
@@ -488,11 +489,18 @@ const WINDOW_PROTO = ChartView.prototype as unknown as {
   syncMainPriceLineColor(): void;
   extendFuture(): void;
   setSeriesWindow(first: number, last: number): void;
-  layoutAxis(fromRow: number, toRow: number, first: number, last: number): void;
+  setBars(bars: ReturnType<typeof windowBars>, box: number | null): void;
+  wantedAxis(fromRow: number, toRow: number, first: number, last: number): { origin: number; end: number };
+  layoutAxis(fromRow: number, toRow: number, first: number, last: number, defer?: boolean): void;
+  flushDeferredNow(): void;
+  flushWindowListeners(): void;
+  dispose(): void;
   reanchor(fromRow: number, toRow: number): void;
-  placeWindowRows(fromRow: number, toRow: number, following: boolean): void;
-  placeWindow(from: number, to: number, following: boolean): void;
+  placeWindowRows(fromRow: number, toRow: number, following: boolean, defer?: boolean): void;
+  placeWindow(from: number, to: number, following: boolean, defer?: boolean): void;
   placeWindowFromView(): void;
+  resetView(interactive?: boolean): void;
+  followersCover(fromRow: number, toRow: number): boolean;
   axisNeedsRefresh(fromRow: number, toRow: number): boolean;
   onAxis(row: number): boolean;
   clampToAxis(row: number): number;
@@ -522,6 +530,8 @@ function windowHarness(options: {
   const updates: [{ time: number }, boolean][] = [];
   const whitespaceData: { time: number }[][] = [];
   const appliedOptions: Record<string, unknown>[] = [];
+  // "Next frame" tasks: a deferred follower write is queued here and only runs when the test says the frame came.
+  const frameTasks = new Set<() => void>();
   const model = {
     bars,
     applied,
@@ -530,6 +540,10 @@ function windowHarness(options: {
     firstRow: options.firstRow ?? 400,
     lastRow: options.lastRow ?? 600,
     reanchoring: false,
+    deferredFlush: false,
+    followerFirstRow: options.firstRow ?? 400,
+    followerLastRow: options.lastRow ?? 600,
+    frameTasks,
     options: {
       colors: {
         clear: "rgba(0,0,0,0)", up: "#0f0", down: "#f00", series: ["#fff"],
@@ -547,11 +561,18 @@ function windowHarness(options: {
     mainPriceLineColor: "",
     barColorSources: new Map<object, (index: number) => string | null>(),
     windowListeners: new Set<() => void>(),
+    schedule: (task: () => void) => { frameTasks.add(task); },
+    element: {} as HTMLElement,
+    alertDrag: { dispose: () => undefined },
+    paneLayout: { dispose: () => undefined },
+    priceScale: { dispose: () => undefined },
     chart: {
       timeScale: () => ({
         getVisibleLogicalRange: () => state.range,
         setVisibleLogicalRange: (next: { from: number; to: number }) => { state.range = next; },
+        unsubscribeVisibleLogicalRangeChange: () => undefined,
       }),
+      remove: () => undefined,
     },
     nav: {
       isFollowing: () => state.following,
@@ -559,6 +580,15 @@ function windowHarness(options: {
         state.shifts.push(count);
         state.range = { from: state.range.from + count, to: state.range.to + count };
       },
+      dispose: () => undefined,
+      resetPendingWheel: () => undefined,
+      keptWindow: () => null as { following: boolean; right: number; width: number; from: number | null; slotOffset: number | null; anchorTime: number | null } | null,
+      beginPlacing: () => null,
+      restoredFrom: () => null as number | null,
+      restoreWindow: () => undefined,
+      finishPlacing: () => undefined,
+      anchorToLatest: () => undefined,
+      resetView: () => { state.range = { from: 0, to: 200 }; },
     },
     main: {
       setData: (data: { time: number }[]) => { mainData.push(data); },
@@ -574,11 +604,19 @@ function windowHarness(options: {
     syncMainPriceLineColor: WINDOW_PROTO.syncMainPriceLineColor,
     extendFuture: WINDOW_PROTO.extendFuture,
     setSeriesWindow: WINDOW_PROTO.setSeriesWindow,
+    setBars: WINDOW_PROTO.setBars,
+    wantedAxis: WINDOW_PROTO.wantedAxis,
     layoutAxis: WINDOW_PROTO.layoutAxis,
+    flushDeferredNow: WINDOW_PROTO.flushDeferredNow,
+    flushWindowListeners: WINDOW_PROTO.flushWindowListeners,
+    flushDeferred: () => { WINDOW_PROTO.flushDeferredNow.call(model as unknown as ChartView); },
+    dispose: WINDOW_PROTO.dispose,
     reanchor: WINDOW_PROTO.reanchor,
     placeWindowRows: WINDOW_PROTO.placeWindowRows,
     placeWindow: WINDOW_PROTO.placeWindow,
     placeWindowFromView: WINDOW_PROTO.placeWindowFromView,
+    resetView: WINDOW_PROTO.resetView,
+    followersCover: WINDOW_PROTO.followersCover,
     axisNeedsRefresh: WINDOW_PROTO.axisNeedsRefresh,
     onAxis: WINDOW_PROTO.onAxis,
     clampToAxis: WINDOW_PROTO.clampToAxis,
@@ -592,7 +630,12 @@ function windowHarness(options: {
   WINDOW_PROTO.extendFuture.call(model);
   mainData.length = 0;
   whitespaceData.length = 0;
-  return { model, state, mainData, updates, whitespaceData, appliedOptions, bars };
+  const runFrame = () => {
+    const tasks = [...frameTasks];
+    frameTasks.clear();
+    for (const task of tasks) task();
+  };
+  return { model, state, mainData, updates, whitespaceData, appliedOptions, bars, runFrame, frameTasks };
 }
 
 describe("two-sided series window (T2)", () => {
@@ -932,5 +975,401 @@ describe("bounded axis life cycle (design §2.3)", () => {
     expect(model.axisEnd).toBe(1_001);
     expect(model.lastRow).toBe(1_001);
     expect(state.shifts).toEqual([1]);
+  });
+});
+
+describe("union axis deferral (round 18, T4 lever ③′)", () => {
+  /** A chart at rest around a 200-row view: window and axis equal [4801, 5401), range 199..399. */
+  function deferHarness(count = 10_000) {
+    const bars = windowBars(count);
+    const view = { from: 5_000, to: 5_200 };
+    const win = seriesWindow(view.from, view.to, count, false);
+    expect(win).toEqual({ first: 4_801, last: 5_401 });
+    const h = windowHarness({
+      bars, count, firstRow: win.first, lastRow: win.last, applied: count,
+      originRow: win.first, axisEnd: win.last,
+      range: { from: view.from - win.first, to: view.to - win.first }, following: false,
+    });
+    return { ...h, bars, view, win };
+  }
+
+  /** R2: every time written to a series is a row of the frame's axis `[origin, end)` or a future slot past the last bar. */
+  function onAxisTimes(points: { time: number }[], bars: ReturnType<typeof windowBars>, origin: number, end: number): boolean {
+    const rows = new Set(bars.time.slice(origin, end));
+    const last = bars.time[bars.time.length - 1];
+    return points.every(point => rows.has(point.time)
+      || (point.time > last && point.time <= last + FUTURE_AHEAD * WINDOW_STEP && (point.time - last) % WINDOW_STEP === 0));
+  }
+
+  type Harness = ReturnType<typeof deferHarness>;
+
+  /** Move the visible range to rows `[fromRow, toRow)` and run the window-follow placement (the deferrable one). */
+  function pan({ model, state }: Harness, fromRow: number, toRow: number): void {
+    state.range = { from: fromRow - model.originRow, to: toRow - model.originRow };
+    model.placeWindow(state.range.from, state.range.to, false, true);
+  }
+
+  const fixes = (model: { originRow: number; axisEnd: number; firstRow: number; lastRow: number }) => ({
+    origin: model.originRow, axisEnd: model.axisEnd, first: model.firstRow, last: model.lastRow,
+  });
+
+  it("defers the follower write for a contiguous pan: frame 1 writes main + union whitespace, frame 2 writes the followers and shrinks the axis", () => {
+    const h = deferHarness();
+    const { model, state, mainData, whitespaceData, bars, runFrame, frameTasks } = h;
+    const writes: { origin: number; axisEnd: number; first: number; last: number }[] = [];
+    model.windowListeners.add(() => writes.push(fixes(model)));
+    // Pan 120 rows right: the window moves [4801, 5401) → [4921, 5521); the union axis is [4801, 5521) (720 rows ≤ 5 spans).
+    pan(h, 5_120, 5_320);
+    // Frame N: the main series takes the new window, the axis carries the union, the followers are not written yet.
+    expect(model.originRow).toBe(4_801);
+    expect(model.axisEnd).toBe(5_521);
+    expect(model.firstRow).toBe(4_921);
+    expect(model.lastRow).toBe(5_521);
+    expect(writes).toEqual([]);
+    expect(frameTasks.size).toBe(1);
+    expect(mainData).toHaveLength(1);
+    expect(mainData[0][0].time).toBe(bars.time[4_921]);
+    expect(mainData[0].at(-1)!.time).toBe(bars.time[5_520]);
+    // R2 on frame N: every time written is a row of the union axis (or a future slot); the whitespace carries the 120 union
+    // rows the move dropped at the head plus the future slots.
+    expect(onAxisTimes(mainData[0], bars, 4_801, 5_521)).toBe(true);
+    for (const data of whitespaceData) expect(onAxisTimes(data, bars, 4_801, 5_521)).toBe(true);
+    expect(whitespaceData.at(-1)!.length).toBe(120 + FUTURE_AHEAD);
+    // The same global rows stay on screen, re-anchored against the union origin.
+    expect(model.originRow + state.range.from).toBe(5_120);
+    expect(model.originRow + state.range.to).toBe(5_320);
+    // Frame N+1: the followers write the current window on the wanted axis; the axis shrinks; the rows stay where they were.
+    runFrame();
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toEqual({ origin: 4_921, axisEnd: 5_521, first: 4_921, last: 5_521 });
+    expect(fixes(model)).toEqual({ origin: 4_921, axisEnd: 5_521, first: 4_921, last: 5_521 });
+    expect(model.originRow + state.range.from).toBe(5_120);
+    expect(model.originRow + state.range.to).toBe(5_320);
+    expect(frameTasks.size).toBe(0);
+    // R2 on frame N+1: the rows the followers wrote are the shrunken axis' rows and the whitespace holds only future slots.
+    expect(writes[0].first).toBeGreaterThanOrEqual(writes[0].origin);
+    expect(writes[0].last).toBeLessThanOrEqual(writes[0].axisEnd);
+    expect(whitespaceData.at(-1)!.every(point => point.time > bars.time[bars.time.length - 1])).toBe(true);
+  });
+
+  it("coalesces two window moves before the flush into one follower write and one shrink", () => {
+    const h = deferHarness();
+    const { model, state, mainData, runFrame, frameTasks } = h;
+    let writes = 0;
+    model.windowListeners.add(() => { writes += 1; });
+    // Both moves keep the viewport inside the rows the followers were last written for ([4801, 5401)): only then may a
+    // move defer (a viewport reaching past them is the synchronous fallback, tested below).
+    pan(h, 5_060, 5_260);
+    expect(model.deferredFlush).toBe(true);
+    // A second move before the flush: the union expands to [4801, 5521) (the second wanted axis is [4921, 5521)).
+    pan(h, 5_120, 5_320);
+    expect(frameTasks.size).toBe(1);
+    expect(writes).toBe(0);
+    expect(mainData).toHaveLength(2);
+    expect(fixes(model)).toEqual({ origin: 4_801, axisEnd: 5_521, first: 4_921, last: 5_521 });
+    runFrame();
+    expect(writes).toBe(1);
+    expect(fixes(model)).toEqual({ origin: 4_921, axisEnd: 5_521, first: 4_921, last: 5_521 });
+    expect(model.originRow + state.range.from).toBe(5_120);
+    expect(model.originRow + state.range.to).toBe(5_320);
+  });
+
+  it("keeps a move whose union axis exceeds the cap synchronous even when the viewport is covered", () => {
+    const h = deferHarness();
+    const { model, state, mainData, frameTasks, bars } = h;
+    let writes = 0;
+    model.windowListeners.add(() => { writes += 1; });
+    // The cap is T2's five visible spans. A zoom-in to a 100-row visible span keeps the viewport [4900, 5000] inside the
+    // followers' window [4801, 5401) (so coverage passes) but its union [4801, 5401) is 600 rows > 5 × 100 = 500.
+    expect(UNION_AXIS_SPANS).toBe(5);
+    expect(unionAxisWithinCap(4_801, 5_401, 4_900, 5_000)).toBe(false);
+    expect(model.followersCover(4_900, 5_000)).toBe(true);
+    pan(h, 4_900, 5_000);
+    expect(writes).toBe(1);
+    expect(frameTasks.size).toBe(0);
+    expect(model.deferredFlush).toBe(false);
+    expect(fixes(model)).toEqual({ origin: 4_801, axisEnd: 5_101, first: 4_801, last: 5_101 });
+    expect(mainData).toHaveLength(1);
+    expect(model.originRow + state.range.from).toBe(4_900);
+    expect(model.originRow + state.range.to).toBe(5_000);
+    // R2 stays: the main series was written for the new window, and the whitespace needs no write (the window is the
+    // whole axis at slack 1, so its points are the same future slots as before).
+    expect(onAxisTimes(mainData[0], bars, 4_801, 5_101)).toBe(true);
+    expect(h.whitespaceData).toEqual([]);
+    // A disjoint jump (go to / reset view path through the same follow placement) is far past the cap: synchronous too.
+    pan(h, 8_500, 8_700);
+    expect(writes).toBe(2);
+    expect(frameTasks.size).toBe(0);
+    expect(model.deferredFlush).toBe(false);
+    expect(fixes(model)).toEqual({ origin: 8_301, axisEnd: 8_901, first: 8_301, last: 8_901 });
+    expect(model.originRow + state.range.from).toBe(8_500);
+    expect(onAxisTimes(mainData.at(-1)!, bars, 8_301, 8_901)).toBe(true);
+  });
+
+  it("keeps a move whose viewport reaches past the rows the followers hold synchronous, and defers again once they cover it", () => {
+    const h = deferHarness();
+    const { model, state, frameTasks, runFrame } = h;
+    let writes = 0;
+    model.windowListeners.add(() => { writes += 1; });
+    // 1.5 visible spans right: the union (900 rows) is inside the 5-span cap, but the viewport's new right rows
+    // [5401, 5500] are outside the window the followers were last written for ([4801, 5401)) — a deferred frame would show
+    // truncated indicator/comparison lines there. Synchronous instead: the followers are written in the same task.
+    expect(unionAxisWithinCap(4_801, 5_701, 5_300, 5_500)).toBe(true);
+    expect(model.followersCover(5_300, 5_500)).toBe(false);
+    pan(h, 5_300, 5_500);
+    expect(writes).toBe(1);
+    expect(frameTasks.size).toBe(0);
+    expect(model.deferredFlush).toBe(false);
+    expect(fixes(model)).toEqual({ origin: 5_101, axisEnd: 5_701, first: 5_101, last: 5_701 });
+    expect(model.originRow + state.range.from).toBe(5_300);
+    expect(model.originRow + state.range.to).toBe(5_500);
+    // The synchronous write moved the followers to [5101, 5701): a small pan whose viewport they cover defers again.
+    expect(model.followersCover(5_360, 5_560)).toBe(true);
+    pan(h, 5_360, 5_560);
+    expect(writes).toBe(1);
+    expect(frameTasks.size).toBe(1);
+    expect(model.deferredFlush).toBe(true);
+    runFrame();
+    expect(writes).toBe(2);
+    expect(model.originRow + state.range.from).toBe(5_360);
+    expect(model.originRow + state.range.to).toBe(5_560);
+  });
+
+  it("does not defer a fractional viewport whose partially drawn edge row lies outside the followers' rows (coverage edge)", () => {
+    const h = deferHarness();
+    const { model, state, frameTasks } = h;
+    let writes = 0;
+    model.windowListeners.add(() => { writes += 1; });
+    // View [5200.3, 5400.3]: the centre-visible rows are 5200..5400 (inside the followers' [4801, 5401)), but the engine's
+    // strict range (floor(from) .. ceil(to)) reaches row 5401, which can still be drawn at the right edge: no deferral.
+    expect(unionAxisWithinCap(4_801, 5_602, 5_200.3, 5_400.3)).toBe(true);
+    expect(model.followersCover(5_200.3, 5_400.3)).toBe(false);
+    state.range = { from: 5_200.3 - model.originRow, to: 5_400.3 - model.originRow };
+    model.placeWindow(state.range.from, state.range.to, false, true);
+    expect(writes).toBe(1);
+    expect(model.deferredFlush).toBe(false);
+    expect(frameTasks.size).toBe(0);
+    expect(model.originRow + state.range.from).toBeCloseTo(5_200.3, 6);
+    expect(model.originRow + state.range.to).toBeCloseTo(5_400.3, 6);
+  });
+  it("falls back synchronously when a second move in the same frame leaves the union or the coverage", () => {
+    const h = deferHarness();
+    const { model, state, runFrame, frameTasks, mainData } = h;
+    let writes = 0;
+    model.windowListeners.add(() => { writes += 1; });
+    pan(h, 5_060, 5_260);
+    expect(model.deferredFlush).toBe(true);
+    expect(frameTasks.size).toBe(1);
+    // The second move in the same frame jumps far past the followers' rows (and the cap): the pending task is cancelled
+    // and the followers are written synchronously for the new window.
+    pan(h, 8_500, 8_700);
+    expect(model.deferredFlush).toBe(false);
+    expect(frameTasks.size).toBe(0);
+    expect(writes).toBe(1);
+    expect(fixes(model)).toEqual({ origin: 8_301, axisEnd: 8_901, first: 8_301, last: 8_901 });
+    expect(mainData).toHaveLength(2);
+    expect(model.originRow + state.range.from).toBe(8_500);
+    runFrame();
+    expect(writes).toBe(1);
+  });
+
+  it("shrinks the axis tail on a leftward pan and clamps a follower projection past the window to the shrunken axis (R2)", () => {
+    const h = deferHarness();
+    const { model, bars, runFrame } = h;
+    const written: number[] = [];
+    // A follower that projects 20 rows past the window when the axis lets it (a Pine positive offset / fill, onAxis-guarded
+    // like the real indicator view): it must be clamped to the axis the frame ends up carrying, not the union.
+    model.windowListeners.add(() => {
+      for (let row = model.firstRow; row < model.lastRow + 20; row++) if (model.onAxis(row)) written.push(row);
+    });
+    // 120 rows left: window [4801, 5401) → [4681, 5281); the union keeps the old tail, [4681, 5401).
+    pan(h, 4_880, 5_080);
+    expect(fixes(model)).toEqual({ origin: 4_681, axisEnd: 5_401, first: 4_681, last: 5_281 });
+    expect(onAxisTimes(h.whitespaceData.at(-1)!, bars, 4_681, 5_401)).toBe(true);
+    // The 120 old tail rows are on the whitespace so the union has no gap.
+    expect(h.whitespaceData.at(-1)!.length).toBe(120 + FUTURE_AHEAD);
+    runFrame();
+    // The tail shrank back to the window: [4681, 5281), and the projection rows past the window were clamped to it.
+    expect(fixes(model)).toEqual({ origin: 4_681, axisEnd: 5_281, first: 4_681, last: 5_281 });
+    expect(written.at(-1)).toBe(5_280);
+    expect(written.every(row => row >= model.originRow && row < model.axisEnd)).toBe(true);
+    expect(h.whitespaceData.at(-1)!.length).toBe(FUTURE_AHEAD);
+    expect(model.originRow + h.state.range.from).toBe(4_880);
+    expect(model.originRow + h.state.range.to).toBe(5_080);
+  });
+
+  it("writes the followers synchronously in snapshot/export mode, which has no deferral", () => {
+    const bars = windowBars(6_000);
+    const h = windowHarness({
+      bars, firstRow: 2_801, lastRow: 3_401, applied: 6_000, originRow: 0, axisEnd: 6_000,
+      range: { from: 3_000, to: 3_200 }, snapshot: true,
+    });
+    let writes = 0;
+    h.model.windowListeners.add(() => { writes += 1; });
+    h.model.placeWindow(3_120, 3_320, false, true);
+    expect(writes).toBe(1);
+    expect(h.frameTasks.size).toBe(0);
+    expect(h.model.deferredFlush).toBe(false);
+    // Snapshot keeps every row on the axis (origin 0, axis = applied), never a union.
+    expect(h.model.originRow).toBe(0);
+    expect(h.model.axisEnd).toBe(6_000);
+  });
+
+  it("resolves a pending deferral synchronously when a synchronous placement (reset/jump) runs", () => {
+    const h = deferHarness();
+    const { model, state, runFrame, frameTasks } = h;
+    let writes = 0;
+    model.windowListeners.add(() => { writes += 1; });
+    pan(h, 5_120, 5_320);
+    expect(model.deferredFlush).toBe(true);
+    expect(frameTasks.size).toBe(1);
+    // placeWindowFromView is the synchronous placement (reset view, anchorToLatest, ...): followers written now, the
+    // pending flush task cancelled.
+    model.placeWindowFromView();
+    expect(writes).toBe(1);
+    expect(model.deferredFlush).toBe(false);
+    expect(frameTasks.size).toBe(0);
+    expect(fixes(model)).toEqual({ origin: 4_921, axisEnd: 5_521, first: 4_921, last: 5_521 });
+    runFrame();
+    expect(writes).toBe(1);
+    expect(model.originRow + state.range.from).toBe(5_120);
+    // resetView (a programmatic jump through nav) resolves a pending deferral the same way: its placement is synchronous.
+    pan(h, 5_060, 5_260);
+    expect(model.deferredFlush).toBe(true);
+    expect(frameTasks.size).toBe(1);
+    model.resetView(false);
+    expect(model.deferredFlush).toBe(false);
+    expect(frameTasks.size).toBe(0);
+    expect(writes).toBe(2);
+    // nav.resetView put the view on rows 4861..5061 (range 0..200 against the union origin 4861); the window and axis are
+    // the wanted ones for that view ([4662, 5262)), not a union.
+    expect(fixes(model)).toEqual({ origin: 4_662, axisEnd: 5_262, first: 4_662, last: 5_262 });
+    expect(model.originRow + state.range.from).toBe(4_861);
+    expect(model.originRow + state.range.to).toBe(5_061);
+    runFrame();
+    expect(writes).toBe(2);
+  });
+
+  it("cancels the pending flush on dispose()", () => {
+    vi.stubGlobal("cancelAnimationFrame", () => undefined);
+    const h = deferHarness();
+    const { model, frameTasks, runFrame } = h;
+    let writes = 0;
+    model.windowListeners.add(() => { writes += 1; });
+    pan(h, 5_120, 5_320);
+    expect(frameTasks.size).toBe(1);
+    WINDOW_PROTO.dispose.call(model as unknown as ChartView);
+    expect(frameTasks.size).toBe(0);
+    expect(model.deferredFlush).toBe(false);
+    runFrame();
+    expect(writes).toBe(0);
+  });
+
+  it("keeps a pending deferral across a pure shift and flushes the followers synchronously when rows are dropped", () => {
+    // Pure shift: prepend 100 rows with no drop; the union axis, window and view rows all move by 100, the deferral stays.
+    const pure = deferHarness();
+    const pureWrites: { origin: number; axisEnd: number; first: number; last: number }[] = [];
+    pure.model.windowListeners.add(() => pureWrites.push(fixes(pure.model)));
+    pan(pure, 5_120, 5_320);
+    prependRows(pure.bars, 100);
+    pure.model.barsShifted(100, 0, 0);
+    expect(pure.model.deferredFlush).toBe(true);
+    expect(pureWrites).toEqual([]);
+    expect(pure.frameTasks.size).toBe(1);
+    expect(fixes(pure.model)).toEqual({ origin: 4_901, axisEnd: 5_621, first: 5_021, last: 5_621 });
+    expect(pure.model.originRow + pure.state.range.from).toBe(5_220);
+    pure.runFrame();
+    expect(pureWrites).toHaveLength(1);
+    expect(pureWrites[0].first).toBeGreaterThanOrEqual(pureWrites[0].origin);
+    expect(pureWrites[0].last).toBeLessThanOrEqual(pureWrites[0].axisEnd);
+    expect(fixes(pure.model)).toEqual({ origin: 5_021, axisEnd: 5_621, first: 5_021, last: 5_621 });
+    expect(pure.model.originRow + pure.state.range.from).toBe(5_220);
+    expect(pure.model.originRow + pure.state.range.to).toBe(5_420);
+
+    // Drop with a shift: the newest 100 rows are evicted; the followers are written synchronously inside barsShifted for
+    // the shifted window (no row is left outside the shifted axis), and the pending task is cancelled.
+    const dropped = deferHarness();
+    const dropWrites: { origin: number; axisEnd: number; first: number; last: number }[] = [];
+    dropped.model.windowListeners.add(() => dropWrites.push(fixes(dropped.model)));
+    pan(dropped, 5_120, 5_320);
+    expect(dropped.model.deferredFlush).toBe(true);
+    for (const column of [dropped.bars.time, dropped.bars.closeTime, dropped.bars.open, dropped.bars.high, dropped.bars.low, dropped.bars.close, dropped.bars.volume]) {
+      column.splice(column.length - 100, 100);
+    }
+    dropped.model.barsShifted(0, 0, 100);
+    expect(dropWrites).toHaveLength(1);
+    expect(dropped.model.deferredFlush).toBe(false);
+    expect(dropped.frameTasks.size).toBe(0);
+    expect(dropWrites[0].first).toBeGreaterThanOrEqual(dropWrites[0].origin);
+    expect(dropWrites[0].last).toBeLessThanOrEqual(dropWrites[0].axisEnd);
+    expect(dropWrites[0]).toEqual({ origin: 4_801, axisEnd: 5_521, first: 4_921, last: 5_521 });
+    dropped.runFrame();
+    expect(dropWrites).toHaveLength(1);
+  });
+
+  it("resolves a pending deferral when flushBars takes the multi-row replace path (setBars), writing the followers once", () => {
+    const h = deferHarness();
+    const { model, state, bars, runFrame, frameTasks, mainData } = h;
+    let writes = 0;
+    model.windowListeners.add(() => { writes += 1; });
+    pan(h, 5_120, 5_320);
+    expect(model.deferredFlush).toBe(true);
+    // The harness applies restoreWindow synchronously (with real Lightweight Charts it is queued until the next draw):
+    // the row keep is restored against the origin set by setBars.
+    model.nav.restoreWindow = () => { state.range = { from: 5_120 - model.originRow, to: 5_320 - model.originRow }; };
+    // Two closed rows arrive at once (a window sent in pieces, or bars missed while the source was away): flushBars
+    // goes through setBars, which resolves the deferral and writes the followers itself.
+    for (let k = 0; k < 2; k++) {
+      const lastTime = bars.time[bars.time.length - 1];
+      bars.time.push(lastTime + WINDOW_STEP);
+      bars.closeTime.push(lastTime + 2 * WINDOW_STEP);
+      for (const column of [bars.open, bars.high, bars.low, bars.close, bars.volume]) column.push(column[column.length - 1]);
+    }
+    model.flushBars();
+    expect(model.deferredFlush).toBe(false);
+    expect(frameTasks.size).toBe(0);
+    expect(writes).toBe(1);
+    expect(model.applied).toBe(10_002);
+    // The deferred frame N wrote the main series once ([4921, 5521)), and the replace wrote the same window again: the
+    // followers were written exactly once, by the replace.
+    expect(mainData).toHaveLength(2);
+    expect(mainData.at(-1)!.length).toBe(600);
+    expect(mainData.at(-1)![0].time).toBe(bars.time[4_921]);
+    expect(fixes(model)).toEqual({ origin: 4_921, axisEnd: 5_521, first: 4_921, last: 5_521 });
+    expect(model.originRow + state.range.from).toBe(5_120);
+    expect(model.originRow + state.range.to).toBe(5_320);
+    runFrame();
+    expect(writes).toBe(1);
+  });
+  it("resolves a pending deferral synchronously on a whole-window replace (setBars), never a union", () => {
+    const h = deferHarness();
+    const { model, state, bars, runFrame, frameTasks } = h;
+    const writes: { origin: number; axisEnd: number; first: number; last: number }[] = [];
+    model.windowListeners.add(() => writes.push(fixes(model)));
+    pan(h, 5_120, 5_320);
+    expect(model.deferredFlush).toBe(true);
+    // A slot-anchored keep for the replaced window; the replaced bars are the same object (the feed's window), so the
+    // restore target is the row the view sits on.
+    model.nav.keptWindow = () => ({ following: false, right: 0, width: 200, from: null, slotOffset: 5_120, anchorTime: bars.time[0] });
+    model.nav.restoredFrom = () => 5_120;
+    // What the navigation controller does on restore: the kept rows as a logical range against the new origin.
+    model.nav.restoreWindow = () => { state.range = { from: 5_120 - model.originRow, to: 5_320 - model.originRow }; };
+    model.setBars(bars, null);
+    // The replace is synchronous: the followers are written in this task for the new window, the pending flush is gone and
+    // the axis is the wanted one ([4921, 5521)), not a union.
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toEqual({ origin: 4_921, axisEnd: 5_521, first: 4_921, last: 5_521 });
+    expect(model.deferredFlush).toBe(false);
+    expect(frameTasks.size).toBe(0);
+    expect(fixes(model)).toEqual({ origin: 4_921, axisEnd: 5_521, first: 4_921, last: 5_521 });
+    expect(model.originRow + state.range.from).toBe(5_120);
+    runFrame();
+    expect(writes).toHaveLength(1);
+    // A second replace at rest still schedules nothing and writes no follower (no deferral was pending).
+    const before = writes.length;
+    model.setBars(bars, null);
+    expect(frameTasks.size).toBe(0);
+    expect(model.deferredFlush).toBe(false);
+    expect(writes.length).toBe(before);
   });
 });
