@@ -469,7 +469,11 @@ export class ChartView implements DrawingSurface {
         this.originRow = unionOrigin;
         this.axisEnd = unionEnd;
         this.setSeriesWindow(first, last);
-        this.extendFuture();
+        // The followers still hold the previous window: those rows are on the scale already, so the whitespace only carries
+        // the union rows neither the new window nor the followers hold (usually none — the future slots alone). The engine's
+        // scale is asked after the main write, so a follower that does not actually carry a row (a script trimming or
+        // shifting its rows with show_last/offset) leaves that row on the whitespace instead of off every series.
+        this.extendFuture(this.followerFirstRow, this.followerLastRow, true);
         this.reanchor(fromRow, toRow);
         this.originChanged();
         if (!pending) {
@@ -530,6 +534,9 @@ export class ChartView implements DrawingSurface {
       outside the centre range can still show at the plot edge. A deferred frame leaves the followers on the previous
       window, so every row the engine may draw must be a row they were last written for. */
   private followersCover(fromRow: number, toRow: number): boolean {
+    // No follower series at all (no indicator, no comparison): nothing carries the previous window's rows on a deferred
+    // frame, and the synchronous write sets the main series once anyway.
+    if (this.windowListeners.size === 0) return false;
     return Math.floor(fromRow) >= this.followerFirstRow && Math.ceil(toRow) < this.followerLastRow;
   }
 
@@ -567,8 +574,10 @@ export class ChartView implements DrawingSurface {
   }
 
   /** Rebuild the whitespace when the rows or times it has to carry changed (a new axis, a moved window, a new bar, a new
-      future map). Identical times are not written again: a prepend and a tail drop keep the same axis times. */
-  private extendFuture(): void {
+      future map). Identical times are not written again: a prepend and a tail drop keep the same axis times. Rows in
+      `[coveredFirst, coveredLast)` are already carried by another series (the followers' one-frame-old window while a
+      deferral is pending) and are left off the whitespace. */
+  private extendFuture(coveredFirst = 0, coveredLast = 0, verifyCovered = false): void {
     const times = this.bars.time, count = times.length;
     if (count === 0) {
       if (this.whitespaceKey !== "" || this.whitespaceTimes.length) {
@@ -578,12 +587,22 @@ export class ChartView implements DrawingSurface {
       }
       return;
     }
-    const key = [this.originRow, this.axisEnd, this.firstRow, this.lastRow, count, times[0], times[count - 1]].join("|");
+    const key = [this.originRow, this.axisEnd, this.firstRow, this.lastRow, coveredFirst, coveredLast, verifyCovered ? 1 : 0, count, times[0], times[count - 1]].join("|");
     if (key === this.whitespaceKey) return;
     this.whitespaceKey = key;
+    // With verifyCovered, a covered row is skipped only when the engine's time scale holds it through another series after
+    // the main write, and it is not a row the whitespace itself still carries (which would otherwise drop off the scale).
+    let carried: Set<number> | undefined;
+    const coveredAt = verifyCovered
+      ? (row: number) => {
+        carried ??= new Set(this.whitespaceTimes);
+        const time = times[row];
+        return time !== undefined && !carried.has(time) && this.chart.timeScale().timeToIndex(time, false) !== null;
+      }
+      : undefined;
     const points = computeAxisWhitespaceTimes(
       times, this.originRow, this.axisEnd, this.firstRow, this.lastRow,
-      this.future, !!this.options.snapshot, BRICK_CHART_TYPES.has(this.type),
+      this.future, !!this.options.snapshot, BRICK_CHART_TYPES.has(this.type), coveredFirst, coveredLast, coveredAt,
     );
     if (points.length === this.whitespaceTimes.length && points.every((point, index) => point.time === this.whitespaceTimes[index])) return;
     this.whitespaceTimes = points.map(point => point.time);
@@ -630,26 +649,45 @@ export class ChartView implements DrawingSurface {
     this.lastRow = Math.max(this.firstRow, Math.min(rows, this.lastRow + delta));
     this.whitespaceKey = "";
     // A pending deferral survives a pure shift: the old follower rows lie in the shifted union (their times did not
-    // change) and their coverage moves with them. A drop may take rows the followers still hold: write them
-    // synchronously for the shifted window before the axis is re-laid, so no follower row is left off the axis.
-    if (dropped && pending) {
-      this.deferredFlush = false;
-      this.frameTasks.delete(this.flushDeferred);
-      this.flushWindowListeners();
-    } else {
+    // change) and their coverage moves with them. A drop may take rows the followers still hold: when the axis has to be
+    // re-laid below, layoutAxis writes the followers synchronously after it set the wanted axis (so their rows, and any
+    // projection, sit on the axis this frame ends up carrying); otherwise they are written here for the shifted window.
+    if (!(dropped && pending)) {
       this.followerFirstRow = Math.max(this.originRow, Math.min(rows, this.followerFirstRow + delta));
       this.followerLastRow = Math.max(this.originRow, Math.min(rows, this.followerLastRow + delta));
       if (this.followerLastRow < this.followerFirstRow) { this.followerFirstRow = 0; this.followerLastRow = 0; }
     }
-    this.extendFuture();
     this.reanchor(fromRow + shift, toRow + shift);
     this.originChanged();
     this.syncMainPriceLineColor();
     // The view or the window left the axis (rows entered at the head, rows were dropped under a following view, the
-    // window was pinned at a wall): rebuild the axis around them.
+    // window was pinned at a wall): the axis is rebuilt around them. A pure prepend without a pending deferral moves
+    // every bar, row, window and range by the same delta and leaves the whitespace's times as they are: rebuilding the
+    // axis here first would only write the shifted stale window's rows for the follow task to replace them in the same
+    // frame — round 18: that transient whitespace write made a backfill frame exceed T4. A shift that drops the newest
+    // rows (which moves the future slots past them) or resolves a pending deferral keeps its axis/whitespace work here,
+    // alone in this event's frame, so the follow frame stays with its single window/follower write.
     const viewFrom = fromRow + shift, viewTo = toRow + shift;
     if (this.axisNeedsRefresh(viewFrom, viewTo) || windowNeedsRefresh(viewFrom, viewTo, rows, this.firstRow, this.lastRow)) {
-      this.layoutAxis(viewFrom, viewTo, this.firstRow, this.lastRow);
+      if (dropped || pending) {
+        this.layoutAxis(viewFrom, viewTo, this.firstRow, this.lastRow);
+        // A drop whose shift left nothing to re-lay takes layoutAxis's early return (no deferral pending, same window and
+        // axis) — the newest rows still left, so the future slots on the whitespace moved: rebuild them here.
+        if (this.whitespaceKey === "") this.extendFuture();
+        // The shifted window may still be due for a move (the view is near an edge, or at a wall); the follow task reads
+        // the range the re-anchor wrote and places it, as a range change would.
+        if (windowNeedsRefresh(viewFrom, viewTo, rows, this.firstRow, this.lastRow)) this.schedule(this.moveWindow);
+      } else {
+        this.schedule(this.moveWindow);
+      }
+    } else {
+      if (dropped && pending) {
+        this.deferredFlush = false;
+        this.frameTasks.delete(this.flushDeferred);
+        this.flushWindowListeners();
+      }
+      if (pending && !dropped) this.extendFuture(this.followerFirstRow, this.followerLastRow, true);
+      else this.extendFuture();
     }
   }
 

@@ -154,9 +154,12 @@ deferred frame, incremental indicator writes, or a wider budget).
 
 ### Round 18 plan — lever ③′: the union axis for the deferred frame (user decision A, 2026-12-14)
 
-**Status: implemented (unit level, 2026-12-18); in-app measurement pending.** Lever ② stays (three-span window);
+**Status: implemented + in-app measured (2026-12-18); RV-9 follow-up fixes applied.** Lever ② stays (three-span window);
 the deferred follower flush of lever ③ comes back **only together with a union axis**, so that the deferred frame is
-correct. Implementation notes (what landed, and the one place the plan's ordering needed a refinement):
+correct. In-app (production LWC 5.3, Ryzen 3 3100; `output/ego/chart-window-2/R18-UNION-AXIS.md`): frame p50 80 ms,
+p90 93–120 ms; run2 max 120 ms (0 frames >150), run1/run3 each had 1–2 frames of 160 ms from a GC pause inside a
+single 30k-row `setData` — **T4 p100 ≤150 ms is not met in all three runs**; the 150 ms rule and the scenario are
+unchanged. Implementation notes (what landed, and the places the plan's ordering needed a refinement):
 
 - `UNION_AXIS_SPANS = 5` and `unionAxisWithinCap()` live in `chartViewScale.ts`; `ChartView.layoutAxis` takes a `defer`
   flag that only `moveWindow` (the window-follow task; `followWindow` schedules it for any range change that needs a
@@ -164,7 +167,9 @@ correct. Implementation notes (what landed, and the one place the plan's orderin
   gate is content-based, not interaction-based: the union must stay within the cap **and** the viewport's drawable rows
   (the engine's strict range `floor(from)` … `ceil(to)`, one row of margin for a partially drawn edge bar) must lie inside
   the rows the followers were last written for
-  (`followerFirstRow`/`followerLastRow`, updated on every follower write, by `setBars`, and shifted by `barsShifted`).
+  (`followerFirstRow`/`followerLastRow`, updated on every follower write, by `setBars`, and shifted by `barsShifted`),
+  **and at least one follower series must be listening** (`windowListeners.size > 0`): with no indicator and no
+  comparison nothing carries the previous window's rows, so the move is written synchronously (one main write anyway).
   A deferred frame leaves the followers on the previous window, so a viewport reaching past their rows would show no
   indicator/comparison lines over the newly exposed slice for one frame (the frame-N coverage gap independent review
   RV-9 B1 found); such a move falls back to the synchronous write. Explicit placements (`anchorToLatest`, `centerOn`,
@@ -183,21 +188,45 @@ correct. Implementation notes (what landed, and the one place the plan's orderin
   still holds the union rows on the whitespace series until the rebuild right after, and the followers' one-frame-old
   rows are replaced by their `setData` in the same task, so nothing is painted with a gap; the whitespace is rebuilt for
   the shrunken axis and `reanchor()` writes `G − newOrigin` last, as planned.
+- **Whitespace coverage (RV-9 follow-up).** Frame N's union is carried by the new main window and the followers'
+  one-frame-old rows together; `computeAxisWhitespaceTimes(..., coveredFirst, coveredLast, coveredAt)` leaves covered rows
+  off the whitespace, and `extendFuture(followerFirstRow, followerLastRow, true)` **verifies** that a covered row is really
+  on the engine's time scale after the main write (and is not a row the whitespace itself still carries). A chart without
+  followers, or a script that trims or shifts its rows (`show_last`, `offset`), therefore leaves the uncovered union rows
+  on the whitespace instead of dropping them off every series for a frame; the normal case (a plain plot follower)
+  writes no whitespace on frame N.
 - A pending deferral is resolved synchronously (followers written in the same task, scheduled flush cancelled) by a
   synchronous `layoutAxis`, by `setBars` (followers written for the new window once the new axis/main/whitespace are in
   place, before the placement reads the engine's range; a replace that throws before that leaves the queued flush pending
   for the next frame), and by a `barsShifted` that drops rows (followers written for the shifted window right after the
   state shifts, before the axis is re-laid). A pure `barsShifted` (no drops) shifts the union state and the follower
-  coverage by the delta and keeps the deferral; the flush then shrinks once. `flushBars`' multi-row replace goes through
-  `setBars` and does not write the followers a second time when `setBars` already resolved the deferral. `dispose()`
-  clears the frame tasks and the pending flag.
-- Tests in `chartView.test.ts` (`union axis deferral`): two-frame R2 and visible rows; coalescing (both moves keeping the
-  viewport inside the followers' rows); union past the cap synchronous (a zoom-in whose viewport is covered but whose
-  union is 600 rows > 5 × 100); a 1.5-span pan whose viewport reaches past the followers' rows synchronous with the
-  coverage refreshed afterwards; a second same-frame move that leaves coverage/cap falling back synchronously; a
-  disjoint jump synchronous; snapshot synchronous; pending resolved by a synchronous placement (`placeWindowFromView`,
-  `resetView`) and by `setBars` / `flushBars` multi-row replace; `dispose()` cancel; pure shift + drop-with-shift; a
-  leftward pan where a follower projection past the window is clamped to the shrunken axis.
+  coverage by the delta: with no deferral pending it only writes to the whitespace if the shifted times changed (they do
+  not for a prepend) and leaves the window/axis rebuild to the window-follow task; with a deferral pending it resolves it
+  as above. `flushBars`' multi-row replace goes through `setBars` and does not write the followers a second time when
+  `setBars` already resolved the deferral. `dispose()` clears the frame tasks and the pending flag.
+- **Shift ordering (in-app follow-up).** `barsShifted` no longer calls `layoutAxis` synchronously when the shifted view or
+  window has left the axis: it schedules the window-follow task (`moveWindow`), which reads the range the re-anchor wrote
+  in the next frame and places the window and its axis there (deferred when the viewport is covered and the union fits
+  the cap, synchronous otherwise). Rebuilding the axis in `barsShifted` first wrote the shifted stale window's lead
+  whitespace only for the follow task to replace it in the same frame: in-app that transient write plus the follow
+  window's write made a backfill frame exceed T4. A shift that drops the newest rows (their removal moves the future
+  slots on the whitespace) or that lands on a pending deferral keeps the synchronous axis work in `barsShifted`, alone in
+  the event's frame: `layoutAxis` sets the wanted axis and writes the followers in that order (a drop with a pending
+  deferral is therefore flushed on the shrunken axis, not on the shift's old union axis), a drop whose shift leaves
+  nothing to re-lay still gets its moved future slots written, and a shifted window that is still due for a move queues
+  the follow task. The frames that follow keep to one window or follower write each.
+- Tests in `chartView.test.ts` (`union axis deferral`): two-frame R2 and visible rows, with the union carried by main +
+  the followers' old rows and no whitespace write in the normal case; the whitespace carries only the union rows neither
+  holds (and the rows a trimmed/shifted follower does not carry, verified against the engine's scale); no follower
+  series → synchronous, one main write; coalescing (both moves keeping the viewport inside the followers' rows); union
+  past the cap synchronous (a zoom-in whose viewport is covered but whose union is 600 rows > 5 × 100); a 1.5-span pan
+  whose viewport reaches past the followers' rows synchronous with the coverage refreshed afterwards; a second
+  same-frame move that leaves coverage/cap falling back synchronously; a disjoint jump synchronous; snapshot
+  synchronous; pending resolved by a synchronous placement (`placeWindowFromView`, `resetView`) and by `setBars` /
+  `flushBars` multi-row replace; `dispose()` cancel; pure shift + drop-with-shift; a dropped shift on a pending
+  deferral flushing the followers on the wanted axis; a shift that leaves the window due queueing the follow task; a
+  leftward pan where a follower projection past the window is clamped to the shrunken axis; the round-10 prepend case
+  and the wall-backfill case placing the window and axis in the follow frame.
 
 **Model.** A move that can be deferred keeps the previous window's rows in the follower series for one
 frame, and that is correct as long as the axis carries them **and** the followers already hold rows for the whole
@@ -205,11 +234,13 @@ viewport (when deferral applies, below):
 
 - **Frame N (the move).** `main` is written for the new window `[first, last)` as today. The axis is the
   **union** of the axis before the move and the axis the move wants (`origin = min(oldOrigin, newOrigin)`,
-  `axisEnd = max(oldAxisEnd, newAxisEnd)`); `whitespace` is rebuilt over the union outside the new window
-  (`computeAxisWhitespaceTimes(times, unionOrigin, unionEnd, first, last, …)`), so every row of the union
-  has a time point and the merged time scale has no gap. `reanchor()` writes the visible range as
-  `G − unionOrigin`. The follower rows already written are rows of the previous axis, which is inside the
-  union: R2 holds, the engine unions nothing new, and the frame keeps the same absolute rows on screen.
+  `axisEnd = max(oldAxisEnd, newAxisEnd)`). The union rows are carried by the new main window and the
+  followers' one-frame-old rows together; `whitespace` takes only union rows neither of them holds
+  (`computeAxisWhitespaceTimes(…, coveredFirst = followerFirstRow, coveredLast = followerLastRow)`), so a
+  normal move writes no whitespace at all (only the future slots are left, and their times do not change).
+  `reanchor()` writes the visible range as `G − unionOrigin`. The follower rows already written are rows of
+  the previous axis, which is inside the union: R2 holds, the engine unions nothing new, and the frame keeps
+  the same absolute rows on screen.
 - **Frame N+1 (the flush).** The axis state becomes the axis the window wants (recomputed as `layoutAxis`
   does) and every follower sets its data for the current window on it (their one-frame-old rows are replaced
   in the same task, while the whitespace series still carries the union rows until the rebuild below, so
@@ -242,22 +273,27 @@ still hold — flush them synchronously right after the state shifts, before the
 - `axisNeedsRefresh`, `windowNeedsRefresh` and `seriesWindow` are unchanged; between the move and its
   flush the union is the only extra state, and at rest the axis is what `layoutAxis` asks for (axis = window
   at slack 1 today).
-- Both frames keep R2: every time written to any series is a row of the axis that frame carries; the unit
-  tests assert it for the union frame and the shrink frame.
+- Both frames keep R2: every time written to any series is a row of the axis that frame carries — provided the
+  followers really hold the rows they were last written for; frame N asks the engine's scale after the main write and
+  puts any uncovered union row on the whitespace (RV-9 follow-up), and only counts the union as carried when at least
+  one follower series is listening. The unit tests assert R2 for the union frame and the shrink frame.
 
-**Expected cost.** Frame N: main `setData` (30k rows, ≈45–50 ms) + `whitespace` over the union outside
-`main` (≈5–10k rows) + `reanchor`. Frame N+1: followers `setData` (30k rows, ≈40–55 ms) + `whitespace`
-for the shrunk axis (future only, ≈500 points) + `reanchor`. Landing estimate ≈110 ms / ≈60–70 ms, both
-≤150 ms; **measurement decides** (same scenario, same machine, production LWC 5.3, three runs). No change
-to T4, T2 or the scenario.
+**Expected cost.** Frame N: main `setData` (30k rows on a 30k–40k-row scale, ≈60–80 ms measured in-app) +
+`whitespace` usually not written (the union is carried by main ∪ old followers) + `reanchor`. Frame N+1:
+followers `setData` (30k rows, ≈40–70 ms) + `whitespace` for the shrunk axis (future only, not rewritten when
+the times did not change) + `reanchor`. Measured in-app: frame p50 ≈80 ms, p90 ≈120 ms (production LWC 5.3,
+Ryzen 3 3100; details in `output/ego/chart-window-2/R18-UNION-AXIS.md`). T4 (150 ms, unchanged) was measured in three
+runs: run2 max 120 ms (0 frames >150), run1/run3 had 1–2 frames of 160 ms (main 141–145 ms: a GC pause inside the 30k-row
+`setData`), so p100 ≤150 ms is met in one of three runs; the scenario and the budget are unchanged.
 
 **Tests and acceptance.**
 
-- Unit (`chartView.test.ts`, fake chart): a contiguous move → frame 1 writes main + union whitespace,
-  followers not yet written, visible rows unchanged; next frame → followers written for the new window,
-  axis shrunk, visible rows unchanged; every time written in both frames is a row of that frame's axis;
-  disjoint/large move, `setBars` replace, drop-with-shift and snapshot stay synchronous (no union); two
-  moves in one frame → one flush; `dispose` cancels the flush.
+- Unit (`chartView.test.ts`, fake chart): a contiguous move → frame 1 writes main only (the union is carried by the
+  new main window and the followers' one-frame-old rows; the whitespace gets only the union rows neither holds,
+  verified against the engine's scale), followers not yet written, visible rows unchanged; next frame → followers
+  written for the new window, axis shrunk, visible rows unchanged; every time written in both frames is a row of that
+  frame's axis; disjoint/large move, `setBars` replace, drop-with-shift, the snapshot mode and a chart with no
+  follower series stay synchronous (no union); two moves in one frame → one flush; `dispose` cancels the flush.
 - In-app: the `r33.mjs` T4 scenario → every frame attributable to a window application ≤150 ms (p100,
   three runs), and the A/B content probe of `r34`–`r37` (engine `timeScale().getVisibleRange()` per frame)
   → max content advance per frame = the pan step, 0 frames >1,000 rows (the check that rejected lever ③);
