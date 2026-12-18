@@ -272,7 +272,12 @@ export function computeAnchoredRange(
 /** Build whitespace points for the rows the axis carries outside the series window, `[originRow, axisEnd)` minus
     `[firstRow, lastRow)`, plus the future bar slots past the latest bar. The axis is what the engine's time scale holds:
     the series keep logical indexes relative to it, so every axis row the window leaves out must stay on the scale — and
-    nothing outside it (a time written off the axis would pull the axis back out to it; R2 in the design). */
+    nothing outside it (a time written off the axis would pull the axis back out to it; R2 in the design).
+    Rows in `[coveredFirst, coveredLast)` are carried by another series on the same scale (round 18: the followers'
+    one-frame-old window while a window move is deferred), so they are left off the whitespace: writing them again would
+    only make the engine merge and then drop points that were on the scale already. When `coveredAt` is given, a covered
+    row is skipped only if it says another series really holds it (the engine's scale is asked after the main write: a
+    chart without followers, or a script that trims or shifts its rows, does not carry every row of the window). */
 export function computeAxisWhitespaceTimes(
   barTimes: readonly number[],
   originRow: number,
@@ -282,6 +287,9 @@ export function computeAxisWhitespaceTimes(
   future: FutureBars,
   isSnapshot: boolean,
   isBrick: boolean,
+  coveredFirst = 0,
+  coveredLast = 0,
+  coveredAt?: (row: number) => boolean,
 ): { time: number }[] {
   const last = barTimes[barTimes.length - 1];
   if (last === undefined) return [];
@@ -291,8 +299,9 @@ export function computeAxisWhitespaceTimes(
   const times: { time: number }[] = [];
   // Only rows that exist: a row bound past the window (a window that lost the view's bars) must not put an undefined
   // time on the scale — Lightweight Charts would read the internal time of it and fail the whole paint.
-  for (let index = start; index < firstRow && index < end; index++) times.push({ time: barTimes[index] });
-  for (let index = Math.max(lastRow, start); index < end; index++) times.push({ time: barTimes[index] });
+  const covered = (index: number) => index >= coveredFirst && index < coveredLast && (!coveredAt || coveredAt(index));
+  for (let index = start; index < firstRow && index < end; index++) if (!covered(index)) times.push({ time: barTimes[index] });
+  for (let index = Math.max(lastRow, start); index < end; index++) if (!covered(index)) times.push({ time: barTimes[index] });
   if (!isSnapshot && !isBrick) {
     if (future.kind === "continuous") {
       for (let step = 1; step <= FUTURE_AHEAD; step++) times.push({ time: last + step * future.step });
