@@ -122,6 +122,19 @@ export function axisLead(visibleSpan: number): number {
   return Math.max(64, Math.ceil(Math.max(1, visibleSpan) / 4));
 }
 
+/** Round 18 (T4 lever ③′): a window move may defer its follower write by one frame only while the axis it has to carry
+    for that frame — the union of the old and the wanted axis — stays within this many visible spans (T2's cap; a normal
+    half-span pan grows the axis from ≈3 to ≈3.5 spans). Jumps, go to and wide zooms exceed it and keep the synchronous
+    follower write. */
+export const UNION_AXIS_SPANS = 5;
+
+/** Whether the axis may carry `[unionOrigin, unionEnd)` for one deferred frame around a visible range: only when the
+    union is at most {@link UNION_AXIS_SPANS} visible spans wide (a visible span of at least one row). */
+export function unionAxisWithinCap(unionOrigin: number, unionEnd: number, fromRow: number, toRow: number): boolean {
+  const span = Math.max(1, toRow - fromRow);
+  return unionEnd - unionOrigin <= UNION_AXIS_SPANS * span;
+}
+
 export interface WheelRangeState {
   from: number;
   to: number;
