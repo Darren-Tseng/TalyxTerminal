@@ -216,6 +216,7 @@ interval?: (boolean | null)
 crosshair?: (boolean | null)
 time?: (boolean | null)
 dateRange?: (boolean | null)
+drawings?: (boolean | null)
 }
 export interface PanelLayoutState {
 panelId: string
@@ -528,6 +529,7 @@ visibility?: ({
 [k: string]: unknown
 } | null)
 locked?: (boolean | null)
+sync?: ("layout" | null)
 scale?: (("same_percent" | "new_left" | "new_right") | null)
 color?: (string | null)
 }
