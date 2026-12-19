@@ -347,7 +347,8 @@ export function buildChartOptions(
       borderVisible: false,
       rightOffset: options.snapshot ? 0 : RIGHT_MARGIN,
       minBarSpacing: MIN_BAR_SPACING,
-      enableConflation: false,
+      enableConflation: true,
+      conflationThresholdFactor: 1.0,
       shiftVisibleRangeOnNewBar: false,
       // Interactive charts leave the left edge free: the view scrolls into the runway left of the first bar while
       // earlier history loads (the navigation controller bounds it). Snapshots keep the first bar pinned.

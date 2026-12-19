@@ -362,6 +362,8 @@ export class ChartView implements DrawingSurface {
     this.timeMap = new TimeMap(this.bars, future);
     this.whitespaceKey = "";
     this.extendFuture();
+    this.overlays.redrawDrawingLayers();
+    this.overlays.notifyPaint();
   }
 
   fitSnapshot(): void { this.nav.fitSnapshot(); this.syncAxisToView(); }
@@ -826,6 +828,7 @@ export class ChartView implements DrawingSurface {
   }
 
   barSpacing(): number { return this.nav.barSpacing(); }
+  hasUserInteracted(): boolean { return this.nav.hasUserInteracted(); }
   viewportWidth(): number { return this.nav.viewportWidth(); }
   isAwayFromLatest(): boolean { return this.nav.isAwayFromLatest(); }
   /** Jump to the newest bar: following it keeps the series' right margin at zero, so the window's last row is the newest
@@ -940,7 +943,7 @@ export class ChartView implements DrawingSurface {
     const price = layer.series.coordinateToPrice(y);
     if (!range || width <= 0 || price === null) return null;
     const logical = (range.from - 0.5) + (x / width) * (range.to - range.from + 1);
-    const instant = this.timeMap.toTime(this.toRow(logical));
+    const instant = this.timeMap.toTimeClamped(this.toRow(logical));
     return instant === null ? null : { time: Math.round(instant), price };
   }
 

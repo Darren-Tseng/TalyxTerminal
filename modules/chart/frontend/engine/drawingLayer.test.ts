@@ -174,4 +174,20 @@ describe("drawings on an axis with an origin", () => {
     const { layer, geomBars } = makeLayer({ originRow: 500 });
     expect(layer.barAt(50 + (1 - 500) * 100)).toEqual(geomBars[1]);
   });
+
+  it("keeps the logical helpers and projected future points in the axis's logical space", () => {
+    const { layer } = makeLayer({ originRow: 500 });
+    // Bar row 1 is logical 1 - 500 on this axis; the helpers the drawing controller drives agree on that space.
+    expect(layer.toLogical(2_000)).toBe(-499);
+    expect(layer.maxLogical()).toBe(Number.POSITIVE_INFINITY);
+    expect(layer.timeAtLogical(-499)).toBe(2_000);
+    expect(layer.snapTimeAtLogical(-499)).toBe(2_000);
+    const pixel = layer.toPixel({ time: 2_000, price: 100 })!;
+    expect(pixel).toEqual({ x: 50 + (1 - 500) * 100, y: 100 });
+    expect(layer.fromPixelClamped(pixel.x, pixel.y)).toEqual({ time: 2_000, price: 100 });
+    // A time in the continuous future projects as row 3.5, i.e. logical 3.5 - 500, on the same axis.
+    const future = layer.toPixelProjected({ time: 4_500, price: 100 });
+    expect(future?.exact).toBe(true);
+    expect(future?.pixel.x).toBe(50 + (3.5 - 500) * 100);
+  });
 });
