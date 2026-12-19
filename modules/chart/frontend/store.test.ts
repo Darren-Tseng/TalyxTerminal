@@ -23,6 +23,7 @@ import {
   retryChart,
   setHover,
   setPricePointer,
+  setUi,
   setViewReady,
   settleCharts,
   store,
@@ -949,5 +950,30 @@ describe("Chart store streaming, reconnect, layouts, and workspace caps", () => 
     expect(allSettled).toBe(true);
     expect(chartEntry("c1").chart!.revision).toBe(4);
     expect(chartEntry("c2").chart!.revision).toBe(4);
+  });
+});
+
+describe("Chart panel eraser state", () => {
+  it("normalizes eraser and drawing tool so they never run together", () => {
+    store.setState(state => ({ ui: { ...state.ui, eraserTest: newPanelUi() } }));
+    expect(store.getState().ui.eraserTest.eraser).toBe(false);
+
+    setUi("eraserTest", { tool: null, eraser: true });
+    expect(store.getState().ui.eraserTest).toMatchObject({ tool: null, eraser: true });
+
+    // Arming any drawing tool leaves eraser mode (even when the same patch also says eraser: true).
+    setUi("eraserTest", { tool: "highlighter", eraser: true });
+    expect(store.getState().ui.eraserTest).toMatchObject({ tool: "highlighter", eraser: false });
+
+    // Entering eraser mode through the menu clears the tool.
+    setUi("eraserTest", { tool: null, eraser: true });
+    expect(store.getState().ui.eraserTest).toMatchObject({ tool: null, eraser: true });
+    setUi("eraserTest", { tool: null, eraser: false });
+    expect(store.getState().ui.eraserTest).toMatchObject({ tool: null, eraser: false });
+    store.setState(state => {
+      const ui = { ...state.ui };
+      delete ui.eraserTest;
+      return { ui };
+    });
   });
 });

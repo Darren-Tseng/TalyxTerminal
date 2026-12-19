@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ChartBinding } from "./binding";
 import type { CrosshairAt } from "../engine/ChartView";
 import type { EventBadgeHit } from "../engine/eventMarksPrimitive";
+import type { ChartDocument } from "../wire";
 import { newPanelUi } from "../store";
 
 const SAMPLE_BADGE: EventBadgeHit = {
@@ -171,5 +172,92 @@ describe("ChartBinding crosshair cursor ownership", () => {
     h.emitCrosshair({ index: 1, time: 2000, x: 160, y: 220, paneIndex: 0, fromPointer: true });
     expect(h.element.style.cursor).toBe("");
     expect(h.hoveredEvents.at(-1)).toBeNull();
+  });
+});
+
+function fakeDisplayBinding(uiPatch: Partial<ReturnType<typeof newPanelUi>> = {}) {
+  const view = {
+    setLastPrice: vi.fn(), setAlertLook: vi.fn(), setHistoryStart: vi.fn(),
+    setCursorMode: vi.fn(), setPointerDotSuppressed: vi.fn(), setAlertEditing: vi.fn(),
+  };
+  const controller = { arm: vi.fn(), setOptions: vi.fn(), isInteracting: vi.fn(() => false) };
+  const longPress = { cancel: vi.fn() };
+  const binding = Object.assign(Object.create(ChartBinding.prototype) as ChartBinding, {
+    chartId: "c-display",
+    element: { style: { cursor: "" }, getBoundingClientRect: () => ({ left: 0, top: 0 }) },
+    ui: { ...newPanelUi(), ...uiPatch },
+    view,
+    controller,
+    longPress,
+    document: null as ChartDocument | null,
+    events: { syncDrawings: () => false },
+    eventCallbacks: undefined,
+    orderFlow: null,
+    showDrawings: vi.fn(),
+    onLabelHover: undefined,
+    badgeCursorOwned: false,
+  });
+  return { binding, view, controller, longPress };
+}
+
+describe("ChartBinding cursor display, eraser and long-press state", () => {
+  it("applyDisplay forwards display.cursorMode and eraser/tool pointer-dot suppression to the view", () => {
+    const h = fakeDisplayBinding();
+    const doc = { display: { cursorMode: "arrow", longPressTooltip: true } } as unknown as ChartDocument;
+    ChartBinding.prototype.applyDisplay.call(h.binding, doc);
+    expect(h.view.setCursorMode).toHaveBeenCalledWith("arrow");
+    expect(h.view.setPointerDotSuppressed).toHaveBeenCalledWith(false);
+
+    h.binding.ui = { ...h.binding.ui, tool: "highlighter" };
+    ChartBinding.prototype.applyDisplay.call(h.binding, doc);
+    expect(h.view.setPointerDotSuppressed).toHaveBeenLastCalledWith(true);
+    h.binding.ui = { ...h.binding.ui, tool: null, eraser: true };
+    ChartBinding.prototype.applyDisplay.call(h.binding, doc);
+    expect(h.view.setPointerDotSuppressed).toHaveBeenLastCalledWith(true);
+
+    // A missing or unknown cursor mode falls back to the default crosshair.
+    ChartBinding.prototype.applyDisplay.call(h.binding, { display: {} } as unknown as ChartDocument);
+    expect(h.view.setCursorMode).toHaveBeenLastCalledWith("crosshair");
+    ChartBinding.prototype.applyDisplay.call(h.binding, { display: { cursorMode: "nope" } } as unknown as ChartDocument);
+    expect(h.view.setCursorMode).toHaveBeenLastCalledWith("crosshair");
+  });
+
+  it("setUi applies eraser to the controller, suppresses the pointer dot/alert editing and cancels a pending long press", () => {
+    const h = fakeDisplayBinding();
+    ChartBinding.prototype.setUi.call(h.binding, { ...h.binding.ui, tool: null, eraser: true });
+    expect(h.controller.setOptions).toHaveBeenCalledWith(expect.objectContaining({ eraser: true }));
+    expect(h.view.setPointerDotSuppressed).toHaveBeenLastCalledWith(true);
+    expect(h.view.setAlertEditing).toHaveBeenLastCalledWith(false);
+    expect(h.longPress.cancel).toHaveBeenCalled();
+
+    ChartBinding.prototype.setUi.call(h.binding, { ...h.binding.ui, tool: "highlighter", eraser: false });
+    expect(h.controller.arm).toHaveBeenCalledWith("highlighter");
+    expect(h.controller.setOptions).toHaveBeenLastCalledWith(expect.objectContaining({ eraser: false }));
+    expect(h.view.setPointerDotSuppressed).toHaveBeenLastCalledWith(true);
+    expect(h.view.setAlertEditing).toHaveBeenLastCalledWith(false);
+
+    ChartBinding.prototype.setUi.call(h.binding, { ...h.binding.ui, tool: null, eraser: false });
+    expect(h.controller.arm).toHaveBeenLastCalledWith(null);
+    expect(h.view.setPointerDotSuppressed).toHaveBeenLastCalledWith(false);
+    expect(h.view.setAlertEditing).toHaveBeenLastCalledWith(true);
+  });
+
+  it("long-press tooltip is enabled only by the display switch with no tool, eraser, marquee or drag owning the pointer", () => {
+    const h = fakeDisplayBinding();
+    h.binding.document = { display: { longPressTooltip: true } } as unknown as ChartDocument;
+    expect(ChartBinding.prototype.longPressEnabled.call(h.binding)).toBe(true);
+    h.binding.ui = { ...h.binding.ui, eraser: true };
+    expect(ChartBinding.prototype.longPressEnabled.call(h.binding)).toBe(false);
+    h.binding.ui = { ...h.binding.ui, eraser: false, tool: "highlighter" };
+    expect(ChartBinding.prototype.longPressEnabled.call(h.binding)).toBe(false);
+    h.binding.ui = { ...h.binding.ui, tool: null };
+    h.controller.isInteracting.mockReturnValue(true);
+    expect(ChartBinding.prototype.longPressEnabled.call(h.binding)).toBe(false);
+    h.controller.isInteracting.mockReturnValue(false);
+    h.binding.ui = { ...h.binding.ui, replayPick: "c-display" };
+    expect(ChartBinding.prototype.longPressEnabled.call(h.binding)).toBe(false);
+    h.binding.ui = { ...h.binding.ui, replayPick: null };
+    h.binding.document = { display: {} } as unknown as ChartDocument;
+    expect(ChartBinding.prototype.longPressEnabled.call(h.binding)).toBe(false);
   });
 });

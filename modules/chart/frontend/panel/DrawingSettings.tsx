@@ -3,10 +3,10 @@ import { t } from "../i18n";
    that leaves the chart visible; changes show at once, Cancel puts the drawing back. Opened on the Text tab (a text tool
    just placed), the text starts focused and selected, so typing replaces it. */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { TxButton, TxCheckbox, TxColorInput, TxDialog, TxField, TxSelect, TxSlider, TxTabs, TxTooltip, type ModuleContext } from "@talyx/sdk";
+import { TxButton, TxCheckbox, TxColorInput, TxDialog, TxField, TxIconButton, TxInput, TxSelect, TxSlider, TxTabs, TxTooltip, type ModuleContext } from "@talyx/sdk";
 import { chartEntry, commit, openOverlay, shownZone, useStore } from "../store";
 import { factoryDrawingDefaults, hasDrawingDefaults, POSITION_TOOLS, withDrawingDefaults, withoutDrawingDefaults } from "../drawings/defaults";
-import { overlayLevels, overlayTool } from "../drawings/registry";
+import { addOverlayLevel, fibLevelPresets, isFibLevelTool, levelAddRejection, overlayTool, removeOverlayLevel, retainLevelStyles, safeOverlayLevels } from "../drawings/registry";
 import type { Drawing, DrawingStyle, OverlaySettings, TimeUnit, TimeframeBand } from "../drawings/types";
 import {
   DEFAULT_VOLUME_PROFILE_OPACITY,
@@ -87,6 +87,8 @@ export function DrawingSettings({ ctx, panelId, chartId, drawingId, tab: opened 
   const original = useRef(drawing);
   const originalDisplay = useRef(display);
   const [tab, setTab] = useState<Tab>(opened ?? "style");
+  const [customRatio, setCustomRatio] = useState("");
+  const [customError, setCustomError] = useState<string | null>(null);
   const close = () => openOverlay(panelId, null);
   if (!drawing) return null;
   const tool = overlayTool(drawing.tool);
@@ -126,7 +128,42 @@ export function DrawingSettings({ ctx, panelId, chartId, drawingId, tab: opened 
   };
   const wall = (ms: number) => new Date(ms + zoneOffset(zone, ms)).toISOString().slice(0, 16);
   const fromWall = (text: string) => { const ms = Date.parse(`${text}:00Z`); return ms - zoneOffset(zone, ms); };
-  const levels = tool.levels ? overlayLevels(drawing.tool, drawing.settings.levels) : [];
+  // The editor guards a hand-edited or stale persisted list with registry defaults (geometry still validates strictly).
+  const levels = tool.levels ? safeOverlayLevels(drawing.tool, drawing.settings.levels) : [];
+  const fibLevelTool = tool.levels !== undefined && isFibLevelTool(drawing.tool);
+  const levelMinimum = tool.levels?.minimum ?? 1;
+  const levelMaximum = tool.levels?.maximum ?? 0;
+  const addLevel = (ratio: number): boolean => {
+    const next = addOverlayLevel(drawing.tool, levels, ratio);
+    if (!next) return false;
+    setCustomError(null);
+    settings({ levels: next }, "levels");
+    return true;
+  };
+  const removeLevel = (value: number) => {
+    const next = removeOverlayLevel(drawing.tool, levels, value);
+    if (!next) return;
+    const levelStyles = retainLevelStyles(drawing.settings.levelStyles, next);
+    settings({ levels: next, ...(drawing.settings.levelStyles === undefined ? {} : { levelStyles }) }, "levels");
+  };
+  const submitCustomLevel = () => {
+    const text = customRatio.trim();
+    if (text === "") return;
+    const rejection = levelAddRejection(drawing.tool, levels, Number(text));
+    if (rejection !== null) {
+      setCustomError(rejection === "duplicate" ? t("Level already exists")
+        : rejection === "full" ? t("At most {count} levels", { count: levelMaximum })
+          : t("Ratio must be between {min} and {max}", { min: tool.levels?.lowerBound ?? 0, max: tool.levels?.upperBound ?? 0 }));
+      return;
+    }
+    if (addLevel(Number(text))) setCustomRatio("");
+  };
+  const resetLevels = () => {
+    // Reset removes the configured ratios so the registry defaults apply; styles on surviving default levels stay.
+    const levelStyles = retainLevelStyles(drawing.settings.levelStyles, tool.levels?.defaults ?? []);
+    setCustomError(null);
+    settings({ levels: undefined, ...(drawing.settings.levelStyles === undefined ? {} : { levelStyles }) }, "levels");
+  };
   const tabs: { value: Tab; label: string }[] = [{ value: "style", label: t("Style") }, ...(tool.textMode !== "none" && tool.textMode !== "generated" ? [{ value: "text" as const, label: t("Text") }] : []),
     { value: "coordinates", label: t("Coordinates") }, { value: "visibility", label: t("Visibility") }];
   return <TxDialog open dim={false} onOpenChange={open => { if (!open) cancel(); }} title={tool.label} draggable
@@ -235,9 +272,33 @@ export function DrawingSettings({ ctx, panelId, chartId, drawingId, tab: opened 
               return <div key={value} className="chart-style-row">
                 <TxCheckbox label={String(value)} checked={own?.visible !== false} onCheckedChange={visible => setLevel({ visible })} />
                 <TxColorInput aria-label={t("Level {value} color", { value })} value={own?.color ?? drawing.style.color ?? ""} onValueChange={color => setLevel({ color })} />
+                {fibLevelTool && <TxIconButton size="sm" icon="close" disabled={levels.length <= levelMinimum}
+                  label={t("Remove level {value}", { value })} onClick={() => removeLevel(value)} />}
               </div>;
             })}
           </div>
+          {fibLevelTool && <>
+            <TxField label={t("Add level")} layout="inline">
+              <div className="chart-style-row">
+                {fibLevelPresets(drawing.tool).map(preset => <TxButton key={preset} size="sm" variant="quiet"
+                  aria-label={t("Add level {value}", { value: preset })} title={t("Add level {value}", { value: preset })}
+                  disabled={levelAddRejection(drawing.tool, levels, preset) !== null}
+                  onClick={() => { addLevel(preset); }}>{preset}</TxButton>)}
+              </div>
+            </TxField>
+            <TxField label={t("Custom ratio")} layout="inline">
+              <div className="chart-style-row">
+                <TxInput numeric type="number" step="any" aria-label={t("Custom ratio")} placeholder={t("Custom ratio")}
+                  value={customRatio} onChange={event => { setCustomRatio(event.target.value); if (customError !== null) setCustomError(null); }}
+                  onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); submitCustomLevel(); } }} />
+                <TxButton size="sm" disabled={customRatio.trim() === ""} onClick={submitCustomLevel}>{t("Add")}</TxButton>
+                {customError !== null && <span role="alert" className="chart-library-error">{customError}</span>}
+              </div>
+            </TxField>
+            <div className="chart-style-row">
+              <TxButton size="sm" disabled={drawing.settings.levels === undefined} onClick={resetLevels}>{t("Reset levels")}</TxButton>
+            </div>
+          </>}
         </>}
       </>}
       {tab === "text" && <>

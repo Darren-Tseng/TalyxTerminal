@@ -33,6 +33,8 @@ import { contrastInk, tokenValue } from "@talyx/sdk";
     leaves the shape (a position edge keeps its resize direction; whole-drawing drag keeps grabbing). */
 export interface DrawingFocus {
   selected: string | null;
+  /** Every selected drawing id when a marquee selected several; absent or empty means the single `selected`. */
+  selectedIds?: string[];
   hovered: string | null;
   hoveredHandle: string | null;
   dragging: boolean;
@@ -40,6 +42,11 @@ export interface DrawingFocus {
   /** True while a drawing tool is armed or a new drawing is being placed (suppresses hover/move cursor hijack). */
   drawing?: boolean;
 }
+
+/** A marquee rectangle in pane pixels (any corner first). */
+export interface DrawingMarquee { x0: number; y0: number; x1: number; y1: number }
+
+interface PixelBounds { minX: number; minY: number; maxX: number; maxY: number }
 
 export interface DrawingLayerContext {
   timeMap(): TimeMap;
@@ -125,15 +132,77 @@ function volumeProfileHitRegions(figures: readonly OverlayGeometryFigure[], pixe
   return regions.length ? regions : undefined;
 }
 
+/** Selected ids: the multi-selection when set, plus the primary `selected` for single selection. */
+function selectedOf(focus: DrawingFocus): string[] {
+  const ids = focus.selectedIds && focus.selectedIds.length ? [...focus.selectedIds] : [];
+  if (focus.selected && !ids.includes(focus.selected)) ids.push(focus.selected);
+  return ids;
+}
+
+function includeBounds(current: PixelBounds | null, next: PixelBounds | null): PixelBounds | null {
+  if (!next) return current;
+  if (!current) return { ...next };
+  return { minX: Math.min(current.minX, next.minX), minY: Math.min(current.minY, next.minY), maxX: Math.max(current.maxX, next.maxX), maxY: Math.max(current.maxY, next.maxY) };
+}
+
+/** The pixel box of one painted figure; text is measured with the default 12px font (plus its rotation). */
+function figureBounds(figure: OverlayGeometryFigure): PixelBounds | null {
+  if (figure.type === "rect") {
+    const { x, y, width, height } = figure.attrs as { x: number; y: number; width: number; height: number };
+    if (![x, y, width, height].every(Number.isFinite)) return null;
+    return { minX: Math.min(x, x + width), maxX: Math.max(x, x + width), minY: Math.min(y, y + height), maxY: Math.max(y, y + height) };
+  }
+  if (figure.type === "circle") {
+    const { x, y, r } = figure.attrs as { x: number; y: number; r: number };
+    if (![x, y, r].every(Number.isFinite)) return null;
+    return { minX: x - r, maxX: x + r, minY: y - r, maxY: y + r };
+  }
+  if (figure.type === "text") {
+    const { x, y, text, align, baseline, angle } = figure.attrs as { x: number; y: number; text?: string; align?: CanvasTextAlign; baseline?: CanvasTextBaseline; angle?: number };
+    if (![x, y].every(Number.isFinite)) return null;
+    const height = 12, width = Math.max(height * 0.6, String(text ?? "").length * height * 0.6);
+    const left = align === "center" ? x - width / 2 : align === "right" || align === "end" ? x - width : x;
+    const top = baseline === "middle" ? y - height / 2 : baseline === "top" || baseline === "hanging" ? y : y - height;
+    const corners: OverlayPixelPoint[] = [{ x: left, y: top }, { x: left + width, y: top }, { x: left, y: top + height }, { x: left + width, y: top + height }];
+    const rotate = typeof angle === "number" && Number.isFinite(angle) ? angle : 0;
+    const cos = Math.cos(rotate), sin = Math.sin(rotate);
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const corner of corners) {
+      const dx = corner.x - x, dy = corner.y - y, px = x + dx * cos - dy * sin, py = y + dx * sin + dy * cos;
+      minX = Math.min(minX, px); maxX = Math.max(maxX, px); minY = Math.min(minY, py); maxY = Math.max(maxY, py);
+    }
+    return { minX, minY, maxX, maxY };
+  }
+  const coordinates = (figure.attrs.coordinates as OverlayPixelPoint[] | undefined) ?? [{ x: Number(figure.attrs.x), y: Number(figure.attrs.y) }];
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const point of coordinates) {
+    if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) continue;
+    minX = Math.min(minX, point.x); maxX = Math.max(maxX, point.x); minY = Math.min(minY, point.y); maxY = Math.max(maxY, point.y);
+  }
+  return minX === Infinity ? null : { minX, minY, maxX, maxY };
+}
+
+/** Pixel bounds of a surface: painted figures (extended rays, lines and profile bins included), hit regions and anchors. */
+function surfaceBounds(surface: Surface): PixelBounds | null {
+  let bounds: PixelBounds | null = null;
+  for (const point of surface.pixels) bounds = includeBounds(bounds, { minX: point.x, minY: point.y, maxX: point.x, maxY: point.y });
+  for (const hit of surface.hitRegions ?? []) bounds = includeBounds(bounds, { minX: hit.minX, minY: hit.minY, maxX: hit.maxX, maxY: hit.maxY });
+  for (const figure of surface.figures) bounds = includeBounds(bounds, figureBounds(figure));
+  return bounds;
+}
+
 export class DrawingLayer implements ISeriesPrimitive<number> {
   private chart!: IChartApiBase<number>;
   series!: ISeriesApi<SeriesType, number>;
   private request: () => void = () => undefined;
   private drawings: Drawing[] = [];
   private preview: Drawing | null = null;
+  private previews: Drawing[] = [];
   private surfaces: Surface[] = [];
   /** The magnet's preview point under the pointer before a tool's first click; painted, never hit-tested. */
   private anchor: OverlayPixelPoint | null = null;
+  /** The marquee rectangle while a selection drag is in progress; painted, never hit-tested. */
+  private marquee: DrawingMarquee | null = null;
   private stale = true;
   private priceViews: AxisLabel[] = [];
   private timeViews: AxisLabel[] = [];
@@ -143,7 +212,7 @@ export class DrawingLayer implements ISeriesPrimitive<number> {
   private readonly view: IPrimitivePaneView;
 
   constructor(private readonly context: DrawingLayerContext) {
-    this.view = { zOrder: () => "top", renderer: () => { this.ensure(); return new DrawingRenderer(this.surfaces, this.focus, context.colors, this.anchor); } };
+    this.view = { zOrder: () => "top", renderer: () => { this.ensure(); return new DrawingRenderer(this.surfaces, this.focus, context.colors, this.anchor, this.marquee); } };
   }
 
   attached(param: SeriesAttachedParameter<number>) { this.chart = param.chart; this.series = param.series as ISeriesApi<SeriesType, number>; this.request = param.requestUpdate; }
@@ -153,11 +222,16 @@ export class DrawingLayer implements ISeriesPrimitive<number> {
   priceAxisViews() { this.ensure(); return this.priceViews; }
   timeAxisViews() { this.ensure(); return this.timeViews; }
 
-  /** The pane's drawings, in z-order; `preview` is a drawing being made or dragged (shown in place of its committed self). */
-  show(drawings: Drawing[], preview: Drawing | null = this.preview): void {
-    this.drawings = drawings; this.preview = preview; this.redraw();
+  /** The pane's drawings, in z-order; `preview` is a drawing being made or dragged (shown in place of its committed self).
+      With the second argument omitted, any active single or group preview stays in place across stream redraws. */
+  show(drawings: Drawing[], preview?: Drawing | null): void {
+    this.drawings = drawings;
+    if (preview !== undefined) { this.preview = preview; this.previews = []; }
+    this.redraw();
   }
-  setPreview(preview: Drawing | null): void { this.preview = preview; this.redraw(); }
+  setPreview(preview: Drawing | null): void { this.preview = preview; this.previews = []; this.redraw(); }
+  /** Several drawings being dragged together (shown in place of their committed selves). */
+  setPreviews(previews: Drawing[] | null): void { this.previews = previews ?? []; this.preview = null; this.redraw(); }
   /** The magnet's preview point in pane pixels, or null to clear it. A repaint only: the geometry stays as it is. */
   setAnchor(pixel: OverlayPixelPoint | null): void {
     const next = pixel === null ? null : { x: Math.round(pixel.x), y: Math.round(pixel.y) };
@@ -166,8 +240,20 @@ export class DrawingLayer implements ISeriesPrimitive<number> {
     this.anchor = next;
     this.request();
   }
+  /** The marquee rectangle in pane pixels (null clears it): a repaint only, like the magnet anchor. */
+  setMarquee(rect: DrawingMarquee | null): void {
+    const next = rect === null ? null : { x0: rect.x0, y0: rect.y0, x1: rect.x1, y1: rect.y1 };
+    if (next === null ? this.marquee === null : this.marquee !== null && this.marquee.x0 === next.x0 && this.marquee.y0 === next.y0 && this.marquee.x1 === next.x1 && this.marquee.y1 === next.y1) return;
+    this.marquee = next;
+    this.request();
+  }
+  get marqueeRect(): DrawingMarquee | null { return this.marquee; }
   get previewDrawing(): Drawing | null { return this.preview; }
-  drawing(id: string): Drawing | undefined { return this.preview?.id === id ? this.preview : this.drawings.find(item => item.id === id); }
+  get previewDrawings(): Drawing[] { return this.previews.length ? this.previews : this.preview ? [this.preview] : []; }
+  drawing(id: string): Drawing | undefined {
+    const preview = this.previews.find(item => item.id === id) ?? (this.preview?.id === id ? this.preview : null);
+    return preview ?? this.drawings.find(item => item.id === id);
+  }
   redraw(): void { this.stale = true; this.request(); }
 
   get width(): number { return this.chart.timeScale().width(); }
@@ -268,6 +354,21 @@ export class DrawingLayer implements ISeriesPrimitive<number> {
     return volumeProfilePocPrice(points.map(point => ({ timestamp: point.time, value: point.price })), this.context.geometryBars(), settings);
   }
 
+  /** Visible drawings of this pane whose painted bounds intersect the pane-pixel rectangle (edges included): the marquee.
+      Bounds come from the built figures (so extended rays and lines answer along their drawn length and volume-profile
+      bins along their histogram), hit regions and anchors; hidden and off-screen drawings are not in the surfaces. */
+  drawingsInRect(x0: number, y0: number, x1: number, y1: number): Drawing[] {
+    const minX = Math.min(x0, x1), maxX = Math.max(x0, x1), minY = Math.min(y0, y1), maxY = Math.max(y0, y1);
+    this.ensure();
+    const found: Drawing[] = [];
+    for (const surface of this.surfaces) {
+      const bounds = surfaceBounds(surface);
+      if (!bounds) continue;
+      if (bounds.maxX >= minX && bounds.minX <= maxX && bounds.maxY >= minY && bounds.minY <= maxY) found.push(surface.drawing);
+    }
+    return found;
+  }
+
   /** Topmost drawing under the pointer; the selected drawing's handles win. */
   hit(x: number, y: number): { drawing: Drawing; hit: OverlayInteractionHit } | null {
     this.ensure();
@@ -302,6 +403,8 @@ export class DrawingLayer implements ISeriesPrimitive<number> {
   hitTest(x: number, y: number): PrimitiveHoveredItem | null {
     // While a drawing tool is armed or placing points, never hijack the crosshair cursor.
     if (this.focus.drawing) return null;
+    // A marquee drag keeps the crosshair over drawings it passes across.
+    if (this.marquee) return { externalId: "", zOrder: "top", cursorStyle: "crosshair" };
     // A drag holds the grabbed edge's own cursor under the pointer, even once the pointer leaves the drawing.
     if (this.focus.dragging && this.focus.dragCursor) {
       return { externalId: this.focus.selected ?? "", zOrder: "top", cursorStyle: this.focus.dragCursor };
@@ -317,7 +420,15 @@ export class DrawingLayer implements ISeriesPrimitive<number> {
     if (!this.stale) return;
     this.stale = false;
     const width = this.width, height = this.height, bounds = { width, height };
-    const shown = this.preview ? [...this.drawings.filter(item => item.id !== this.preview!.id), this.preview] : this.drawings;
+    const shown = this.previews.length
+      ? (() => {
+          const byId = new Map(this.previews.map(item => [item.id, item]));
+          const list = this.drawings.map(item => byId.get(item.id) ?? item);
+          const known = new Set(this.drawings.map(item => item.id));
+          for (const item of this.previews) if (!known.has(item.id)) list.push(item);
+          return list;
+        })()
+      : this.preview ? [...this.drawings.filter(item => item.id !== this.preview!.id), this.preview] : this.drawings;
     const activeIds = new Set<string>();
     this.surfaces = [];
     for (const drawing of shown) {
@@ -437,7 +548,11 @@ export class DrawingLayer implements ISeriesPrimitive<number> {
     const readsBars = READS_BARS.has(drawing.tool);
     const bars = readsBars ? this.context.geometryBars() : [];
     const base = this.baseRuntime(drawing, bars, readsBars);
-    const runtime: OverlayRuntimeData = { ...base, selected: drawing.id === this.focus.selected, style: drawing.style };
+    const runtime: OverlayRuntimeData = {
+      ...base,
+      selected: drawing.id === this.focus.selected || Boolean(this.focus.selectedIds?.includes(drawing.id)),
+      style: drawing.style,
+    };
     const scale = this.chart.timeScale();
     if (runtime.levelValues) {
       runtime.projectedLevels = runtime.levelValues.map(value => {
@@ -565,13 +680,16 @@ class DrawingRenderer implements IPrimitivePaneRenderer {
     private readonly focus: DrawingFocus,
     private readonly colors: ChartColors,
     private readonly anchor: OverlayPixelPoint | null = null,
+    private readonly marquee: DrawingMarquee | null = null,
   ) {}
 
   draw(target: CanvasRenderingTarget2D) {
     target.useMediaCoordinateSpace(({ context }) => {
       context.save();
       context.lineCap = "round"; context.lineJoin = "round";
-      for (const surface of this.surfaces) this.paint(context, surface);
+      const selected = selectedOf(this.focus);
+      for (const surface of this.surfaces) this.paint(context, surface, selected);
+      if (this.marquee) this.paintMarquee(context, this.marquee);
       if (this.anchor) this.paintAnchor(context, this.anchor);
       context.restore();
     });
@@ -588,7 +706,7 @@ class DrawingRenderer implements IPrimitivePaneRenderer {
     context.restore();
   }
 
-  private paint(context: CanvasRenderingContext2D, surface: Surface) {
+  private paint(context: CanvasRenderingContext2D, surface: Surface, selected: readonly string[] = []) {
     const { drawing, figures, handles } = surface;
     const style = drawing.style;
     const color = style.color ?? this.colors.series[0];
@@ -659,6 +777,8 @@ class DrawingRenderer implements IPrimitivePaneRenderer {
       }
     }
     context.setLineDash([]);
+    // A marquee selection highlights every selected drawing with an accent box; handles stay on the primary/hovered one.
+    if (selected.length > 1 && selected.includes(drawing.id)) this.paintSelection(context, surface);
     const focused = drawing.id === this.focus.selected || drawing.id === this.focus.hovered;
     if (!focused) return;
     if (POSITION_TOOLS.has(drawing.tool)) { this.paintPositionEdges(context, surface); return; }
@@ -668,6 +788,35 @@ class DrawingRenderer implements IPrimitivePaneRenderer {
       context.fillStyle = hot ? this.colors.accent : this.colors.handleFill; context.fill();
       context.lineWidth = 1.5; context.strokeStyle = this.colors.accent; context.stroke();
     }
+  }
+
+  /** A selected drawing's pixel bounds, framed in the accent colour so a marquee's whole selection reads at a glance. */
+  private paintSelection(context: CanvasRenderingContext2D, surface: Surface) {
+    const bounds = surfaceBounds(surface);
+    if (!bounds) return;
+    const pad = 3, x = bounds.minX - pad, y = bounds.minY - pad;
+    const width = bounds.maxX - bounds.minX + pad * 2, height = bounds.maxY - bounds.minY + pad * 2;
+    context.setLineDash([]);
+    context.fillStyle = withAlpha(this.colors.accent, 0.07);
+    context.fillRect(x, y, width, height);
+    context.strokeStyle = withAlpha(this.colors.accent, 0.85);
+    context.lineWidth = 1;
+    context.strokeRect(x, y, width, height);
+  }
+
+  /** The marquee rectangle: a faint accent fill with a dashed accent rim, like a selection lasso. */
+  private paintMarquee(context: CanvasRenderingContext2D, marquee: DrawingMarquee) {
+    const x = Math.min(marquee.x0, marquee.x1), y = Math.min(marquee.y0, marquee.y1);
+    const width = Math.abs(marquee.x1 - marquee.x0), height = Math.abs(marquee.y1 - marquee.y0);
+    context.save();
+    context.setLineDash([]);
+    context.fillStyle = withAlpha(this.colors.accent, 0.12);
+    context.fillRect(x, y, width, height);
+    context.setLineDash([4, 3]);
+    context.strokeStyle = withAlpha(this.colors.accent, 0.9);
+    context.lineWidth = 1;
+    context.strokeRect(x, y, width, height);
+    context.restore();
   }
 
   /** A position tool outlines its five draggable edges (target, stop, entry, left, right), highlighting the hovered edge. */

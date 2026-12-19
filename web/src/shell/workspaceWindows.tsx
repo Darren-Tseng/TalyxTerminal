@@ -6,6 +6,7 @@ import type { WorkspaceState } from "./workspaceChanges";
 import { WorkspaceCloseFlow, type WorkspaceCloseHandle } from "./WorkspaceCloseFlow";
 import { InAppNotificationBanner } from "./InAppNotificationBanner";
 import { WorkspaceWindowController } from "./workspaceWindowController";
+import { setReloadHandler } from "./reloadShortcut";
 type OpenRecord = Platform.OpenRecord;
 
 /* The home window holds one frame (an iframe) per open workspace it shows; frames ask it to open, select, close and
@@ -56,7 +57,11 @@ function WorkspaceWindowsBody({ home }: { home: ReactNode }) {
     fail: (message, retry) => toast({ id: "workspace-error", title: message, tone: "failed",
       ...(retry ? { duration: Infinity, action: { label: t("Retry"), onClick: retry } } : {}) }),
   }));
-  useEffect(() => controller.start(), [controller]);
+  useEffect(() => {
+    const stop = controller.start();
+    const releaseReload = setReloadHandler(kind => kind === "forced" ? controller.reloadForced() : controller.reloadKeepingUnsaved());
+    return () => { releaseReload(); stop(); };
+  }, [controller]);
   return <>
     <WorkspaceCloseFlow ref={closeFlow} onClosing={id => controller.removeFrame(id)} onClosed={() => controller.refresh().then(() => undefined)}
       onError={reason => controller.fail(reason)}

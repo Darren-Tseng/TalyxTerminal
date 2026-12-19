@@ -2,6 +2,7 @@
 import type { Instrument, SeriesId } from "@talyx/vocab";
 import type { Drawing, DrawingStyle, Point, TimeframeBand, TimeUnit } from "./drawings/types";
 import type { ChartType } from "./engine/mainSeries";
+import type { CursorMode } from "./engine/chartViewScale";
 import type { PriceFormat } from "./engine/precision";
 import type { PineMeta } from "./engine/indicatorView";
 import type { PineDrawingChanges, PineDrawingSet } from "./engine/pinePrimitives";
@@ -62,6 +63,12 @@ export interface Display {
   footprint?: FootprintSettings;
   /** Chart settings › Events: bottom-of-pane event badges (all on by default). */
   events?: EventMarksSettings;
+  /** DOM ladder tick-multiple grouping: a whole multiple of the instrument tick (1 = ungrouped; absent means 1). */
+  domStep?: number | null;
+  /** Cursor style on the chart: crosshair (default), horizontal, vertical, dot, or the plain arrow. */
+  cursorMode?: CursorMode;
+  /** Hold the primary button still on the chart to show a value tooltip for the bar under the pointer. */
+  longPressTooltip?: boolean;
   [key: string]: unknown;
 }
 
@@ -257,4 +264,4 @@ export type WorkspaceItem =
   | { type: "fired_cleared"; id: string | null }
   | { type: "catalog" };
 
-export type { Drawing, DrawingStyle, Point, TimeframeBand, TimeUnit };
+export type { CursorMode, Drawing, DrawingStyle, Point, TimeframeBand, TimeUnit };

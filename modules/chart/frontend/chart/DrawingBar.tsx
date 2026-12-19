@@ -2,7 +2,7 @@ import { t } from "../i18n";
 /* TradingView's floating toolbar for the selected drawing, at the top of its chart: line colour, width and style, then
    settings, an alert on it (for the tools alerts can follow), lock and remove. */
 import { TxButton, TxColorInput, TxIconButton, TxMenu, TxTooltip, type ModuleContext } from "@talyx/sdk";
-import { commit, openOverlay, useStore } from "../store";
+import { commit, openOverlay, selectedDrawingIdsOf, useStore } from "../store";
 import { chartColors } from "../engine/theme";
 import { ALERT_TOOLS } from "../panel/AlertDialog";
 import { BRICK_TYPES, PRICE_PANE } from "../wire";
@@ -14,10 +14,24 @@ const STYLES: { id: NonNullable<DrawingStyle["lineStyle"]>; label: string }[] = 
 export function DrawingBar({ ctx, panelId, chartId }: { ctx: ModuleContext; panelId: string; chartId: string }) {
   const chartType = useStore(state => state.charts[chartId]?.chart?.document.chartType);
   const multiChart = useStore(state => (state.layouts[panelId]?.charts.length ?? 1) > 1);
-  const drawing = useStore(state => {
+  const drawings = useStore(state => {
     const entry = state.charts[chartId], chart = entry?.chart;
-    return entry?.selectedDrawing && chart ? chart.document.drawings[chart.drawingGroup]?.find(item => item.id === entry.selectedDrawing) : undefined;
+    return chart ? chart.document.drawings[chart.drawingGroup] : undefined;
   });
+  const selectedDrawing = useStore(state => state.charts[chartId]?.selectedDrawing ?? null);
+  const selectedIds = useStore(state => state.charts[chartId]?.selectedDrawingIds);
+  const ids = selectedDrawingIdsOf({ selectedDrawing, selectedDrawingIds: selectedIds });
+  const selected = drawings ? ids.map(id => drawings.find(item => item.id === id)).filter((item): item is Drawing => Boolean(item)) : [];
+  // A marquee selection has no single drawing to style: show its count and remove them all in one undoable commit.
+  if (selected.length > 1) {
+    const count = selected.length;
+    const remove = t("Remove {count} drawings", { count });
+    return <div className="chart-drawing-bar tx-glass" role="toolbar" aria-label={t("Drawing")}>
+      <span className="chart-tb-symbol">{t("{count} selected", { count })}</span>
+      <TxTooltip label={remove}><TxIconButton variant="tool" size="sm" icon="trash" label={remove} onClick={() => void commit(ctx, chartId, [{ type: "drawing.bulk", ids: selected.map(item => item.id), remove: true }])} /></TxTooltip>
+    </div>;
+  }
+  const drawing = selected[0];
   if (!drawing) return null;
   const update = (patch: Partial<Pick<Drawing, "style" | "locked" | "sync">>) => void commit(ctx, chartId, [{ type: "drawing.update", id: drawing.id, patch }]);
   const style = (change: DrawingStyle) => update({ style: { ...drawing.style, ...change } });

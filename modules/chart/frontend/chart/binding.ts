@@ -2,18 +2,19 @@
    React mounts it; everything that changes every frame stays out of React. */
 import { watchTheme, type ModuleContext } from "@talyx/sdk";
 import { t } from "../i18n";
-import { ChartView, DEFAULT_WHEEL_ZOOM } from "../engine/ChartView";
+import { ChartView, DEFAULT_WHEEL_ZOOM, cursorModeOf } from "../engine/ChartView";
 import { linesFromAlerts, withPrice } from "../engine/alertLines";
 import { BRICK_CHART_TYPES } from "../engine/mainSeries";
 import type { PaneRect } from "../engine/paneLayout";
 import { chartColorsWith, watchUpColor } from "../engine/theme";
 import { shownFormat } from "../engine/precision";
+import { barTimeText } from "../engine/timeZone";
 import { upperBound, type FutureBars } from "../engine/timeMap";
 import { DrawingController } from "../drawings/controller";
 import { drawingDefaults } from "../drawings/defaults";
 import { positionUnits } from "../drawings/positionMetrics";
 import { post } from "../api";
-import { chartAction, chartEntry, commit, message, selectDrawing, setAtStart, setAutoScale, setExchangeZone, setHover, setPricePointer, setViewReady, store, upsertAlert, type PanelUi } from "../store";
+import { chartAction, chartEntry, commit, message, selectDrawing, selectDrawings, setAtStart, setAutoScale, setExchangeZone, setHover, setPricePointer, setViewReady, store, upsertAlert, type PanelUi } from "../store";
 import { BRICK_TYPES, type ChartDocument, type ChartState } from "../wire";
 import { isDailyOrLonger } from "./timeframes";
 import { keptCenterTime, keepsCenterOnTimeframe, visibleCenterTime } from "./timeframeCenter";
@@ -36,6 +37,7 @@ import {
 } from "./bindingHistory";
 import { BindingEventsManager, BindingResearchManager, type EventMarkCallbacks } from "./bindingOverlays";
 import { BindingSeriesManager, createPendingFeedBatch, flushFeedBatch, recordFeedEvent, type FeedFlushHost } from "./bindingStream";
+import { LongPressTracker, valueTooltipContent, type ValueTooltipTip } from "./longPress";
 
 export { focusMatchesChart, isNonNegativeAsset };
 export type { EventMarkCallbacks };
@@ -145,6 +147,8 @@ export class ChartBinding {
   private pending = createPendingFeedBatch();
   private flushQueued = 0;
   private pendingDocument: ChartState | null = null;
+  /** Long-press value tooltip timer/state: shown only when display.longPressTooltip is on and no tool/eraser/marquee owns the pointer. */
+  private readonly longPress: LongPressTracker;
 
   private readonly flushHost: FeedFlushHost;
   private readonly clock = setInterval(() => this.tick(), 1000);
@@ -175,6 +179,7 @@ export class ChartBinding {
     private readonly onNotice?: (title: string, detail: string) => void,
     initialWheelZoom = DEFAULT_WHEEL_ZOOM,
     private readonly onLabelHover?: (hit: PaneLabelHoverHit | null) => void,
+    private readonly onValueTooltip?: (tip: ValueTooltipTip | null) => void,
   ) {
     this.activePane = active;
     this.wheelZoom = initialWheelZoom;
@@ -183,6 +188,11 @@ export class ChartBinding {
     this.eventMarks = new BindingEventsManager(ctx, chartId, eventCallbacks, () => this.disposed, () => this.document, () => this.future);
     this.viewSync = new ChartViewSync(ctx, chartId, () => this.disposed);
     this.flushHost = this.createFlushHost();
+    this.longPress = new LongPressTracker({
+      enabled: () => this.longPressEnabled(),
+      show: (clientX, clientY) => this.showValueTooltip(clientX, clientY),
+      hide: () => this.onValueTooltip?.(null),
+    });
     const entry = chartEntry(chartId);
     this.stops.push(entry.feed.listen(this.feedEvent));
     this.attachDomAndStoreSubscriptions(element, chartId);
@@ -198,12 +208,14 @@ export class ChartBinding {
     if (typeof window !== "undefined") {
       window.addEventListener("pointerup", this.handleWindowPointerUp, true);
       window.addEventListener("pointercancel", this.handlePointerCancel, true);
+      window.addEventListener("keydown", this.handleWindowKeyDown, true);
     }
     // A crosshair shown by layout sync is not the pointer: the "+" by the price scale follows only the pointer.
     // Moving onto the "+" itself keeps it where it is (it then clears the pointer when the pointer leaves it).
     const enter = () => { this.pointerInside = true; };
     const leave = (event: PointerEvent) => {
       this.pointerInside = false;
+      this.longPress?.cancel();
       this.onLabelHover?.(null);
       if (!(event.relatedTarget instanceof Element && event.relatedTarget.closest(".chart-price-plus"))) setPricePointer(chartId, null);
     };
@@ -220,6 +232,7 @@ export class ChartBinding {
       if (typeof window !== "undefined") {
         window.removeEventListener("pointerup", this.handleWindowPointerUp, true);
         window.removeEventListener("pointercancel", this.handlePointerCancel, true);
+        window.removeEventListener("keydown", this.handleWindowKeyDown, true);
       }
       element.removeEventListener("pointerenter", enter); element.removeEventListener("pointerleave", leave);
       element.removeEventListener("pointerup", scaled); element.removeEventListener("dblclick", scaled);
@@ -242,7 +255,7 @@ export class ChartBinding {
         this.view?.setHistoryStart(false);
         this.tick();
         this.showAlerts();
-        this.view?.setAlertEditing(this.ui.tool === null && !replayNow?.active);
+        this.view?.setAlertEditing(this.ui.tool === null && this.ui.eraser !== true && !replayNow?.active);
         this.showDrawings();
         if (this.document) {
           this.eventMarks.sync(this.document, true, this.future);
@@ -284,12 +297,16 @@ export class ChartBinding {
 
   setUi(ui: PanelUi): void {
     const toolChanged = ui.tool !== this.ui.tool;
+    const eraserChanged = (ui.eraser === true) !== (this.ui.eraser === true);
     const hiddenChanged = ui.drawingsHidden !== this.ui.drawingsHidden;
     this.ui = ui;
     if (toolChanged) this.controller?.arm(ui.tool);
     this.controller?.setOptions(this.drawingOptions());
-    this.view?.setAlertEditing(ui.tool === null && !chartEntry(this.chartId)?.replay?.active);
-    if (ui.tool !== null) {
+    if (toolChanged || eraserChanged) this.longPress?.cancel();
+    // The pointer dot belongs to the idle cursor: hidden while a drawing tool, the eraser or a marquee owns the pointer.
+    this.view?.setPointerDotSuppressed?.(ui.tool !== null || ui.eraser === true);
+    this.view?.setAlertEditing(ui.tool === null && ui.eraser !== true && !chartEntry(this.chartId)?.replay?.active);
+    if (ui.tool !== null || ui.eraser === true) {
       this.badgeCursorOwned = false;
       this.onLabelHover?.(null);
       this.eventCallbacks?.onHover(null);
@@ -338,7 +355,7 @@ export class ChartBinding {
 
   private isTimeClickBlocked(event: MouseEvent): boolean {
     if (!this.view) return true;
-    if (this.ui.tool !== null || this.ui.replayPick !== null) return true;
+    if (this.ui.tool !== null || this.ui.eraser === true || this.ui.replayPick !== null) return true;
     if (this.controller?.isInteracting()) return true;
     if (this.isBlockedTarget(event.target)) return true;
     if (this.view.onPriceScale(event.clientX)) return true;
@@ -373,9 +390,11 @@ export class ChartBinding {
       moved: false,
       blocked: arrestingKinetic || this.isTimeClickBlocked(event),
     };
+    this.longPress?.press(event.clientX, event.clientY, event.pointerId);
   }
 
   private onPointerMove(event: PointerEvent): void {
+    this.longPress?.move(event.clientX, event.clientY, event.pointerId);
     const gesture = this.clickGesture;
     if (!gesture || gesture.moved) return;
     if (event.pointerId !== undefined && gesture.pointerId !== undefined && event.pointerId !== gesture.pointerId) return;
@@ -385,6 +404,7 @@ export class ChartBinding {
   }
 
   private onWindowPointerUp(event: PointerEvent): void {
+    this.longPress?.release(event.pointerId);
     const gesture = this.clickGesture;
     if (gesture && event.pointerId !== undefined && gesture.pointerId !== undefined && event.pointerId !== gesture.pointerId) return;
     this.pointerPressed = false;
@@ -429,7 +449,13 @@ export class ChartBinding {
   private readonly handlePointerDown = (event: PointerEvent) => this.onPointerDown(event);
   private readonly handlePointerMove = (event: PointerEvent) => this.onPointerMove(event);
   private readonly handleWindowPointerUp = (event: PointerEvent) => this.onWindowPointerUp(event);
-  private readonly handlePointerCancel = () => { this.pointerPressed = false; this.dragCoasting = false; this.lastCoastRangeAt = 0; this.clickGesture = null; };
+  private readonly handlePointerCancel = () => {
+    this.pointerPressed = false; this.dragCoasting = false; this.lastCoastRangeAt = 0; this.clickGesture = null;
+    this.longPress?.cancel();
+  };
+  private readonly handleWindowKeyDown = (event: KeyboardEvent) => {
+    if (event.key === "Escape") this.longPress?.cancel();
+  };
   private readonly handleCanvasClick = (event: MouseEvent) => this.onCanvasClick(event);
 
   /** A drawing's own menu is the drawing controller's (it stops the event first). */
@@ -455,6 +481,8 @@ export class ChartBinding {
     this.dragCoasting = false;
     this.lastCoastRangeAt = 0;
     this.clickGesture = null;
+    this.longPress?.cancel();
+    this.onValueTooltip?.(null);
     this.syncedCrosshair = false;
     this.badgeCursorOwned = false;
     this.onLabelHover?.(null);
@@ -532,7 +560,7 @@ export class ChartBinding {
       magnet: false, box: feed.boxSize, future: this.future ?? undefined, panePositions: this.panePositions,
       nonNegativePrice: isNonNegativeAsset(document.instrument.assetClass),
       onAlertMoved: (alertId, price) => this.moveAlert(alertId, price),
-      alertEditing: this.ui.tool === null && !chartEntry(this.chartId)?.replay?.active,
+      alertEditing: this.ui.tool === null && this.ui.eraser !== true && !chartEntry(this.chartId)?.replay?.active,
     }, feed.bars);
     view.setWheelZoom(this.wheelZoom);
     this.view = view;
@@ -549,6 +577,7 @@ export class ChartBinding {
     this.controller = new DrawingController(view, {
       commit: commands => commit(this.ctx, this.chartId, commands).then(done => { this.showDrawings(); return done; }),
       select: id => selectDrawing(this.chartId, id),
+      selectMany: (ids, primary) => selectDrawings(this.chartId, ids, primary),
       toolDone: () => this.events.toolDone(),
       open: (id, tab) => this.events.openDrawing(id, tab),
       menu: (id, x, y) => this.events.drawingMenu(id, x, y),
@@ -638,7 +667,7 @@ export class ChartBinding {
       if (this.pointerInside) {
         setPricePointer(this.chartId, at && price !== null ? { y: at.y, price } : null);
       }
-      const drawingBusy = this.ui.tool !== null || Boolean(this.controller?.isInteracting());
+      const drawingBusy = this.ui.tool !== null || this.ui.eraser === true || Boolean(this.controller?.isInteracting());
       let badgeHit = false;
       if (this.eventCallbacks) {
         const badge = !drawingBusy && at && this.pointerInside && at.paneIndex === view.pricePane
@@ -650,7 +679,7 @@ export class ChartBinding {
           this.badgeCursorOwned = Boolean(badge);
         } else if (this.badgeCursorOwned) {
           this.badgeCursorOwned = false;
-          if (!view.alertLineOwnsCursor() && this.ui.tool === null && this.element.style.cursor === "pointer") {
+          if (!view.alertLineOwnsCursor() && this.ui.tool === null && this.ui.eraser !== true && this.element.style.cursor === "pointer") {
             this.element.style.cursor = "";
           }
         }
@@ -770,7 +799,35 @@ export class ChartBinding {
     const scales = document.display.scales ?? {};
     this.view!.setLastPrice(scales.lastPriceLabel !== false, scales.lastPriceLine !== false);
     this.view!.setAlertLook(document.display.alertLine ?? {});
+    this.view!.setCursorMode?.(cursorModeOf(document.display.cursorMode));
+    this.view!.setPointerDotSuppressed?.(this.ui.tool !== null || this.ui.eraser === true);
     this.updateHistoryStart();
+  }
+
+  /** The long-press tooltip needs the chart's display switch and a pointer that is not drawing, erasing or marquee-selecting. */
+  private longPressEnabled(): boolean {
+    return !this.disposed
+      && this.document?.display.longPressTooltip === true
+      && this.ui.tool === null
+      && this.ui.eraser !== true
+      && this.ui.replayPick === null
+      && !this.controller?.isInteracting();
+  }
+
+  /** The bar under a held press as tooltip text: its date/time (always shown) and OHLC/change/volume when it is a real bar. */
+  private showValueTooltip(clientX: number, clientY: number): void {
+    if (!this.view || !this.document) return;
+    const hit = this.view.paneAt(clientX, clientY);
+    if (!hit) return;
+    const row = this.view.rowAtX(hit.x);
+    if (row === null) return;
+    const feed = chartEntry(this.chartId)?.feed;
+    if (!feed) return;
+    const { zone, dateOnly } = this.zone(this.document);
+    const content = valueTooltipContent(feed.bars, row, this.format().precision, time => barTimeText(zone, time, dateOnly));
+    if (!content) return;
+    const rect = this.element.getBoundingClientRect();
+    this.onValueTooltip?.({ x: clientX - rect.left, y: clientY - rect.top, content });
   }
 
   /** The start-of-history edge shows only once the loaded window reaches the true beginning of the instrument's
@@ -795,6 +852,7 @@ export class ChartBinding {
       weakRange: this.ui.weakRange,
       strongRange: this.ui.strongRange,
       keepDrawing: this.ui.keepDrawing,
+      eraser: this.ui.eraser === true,
       defaults: () => drawingDefaults(this.document?.display),
       syncDrawings: () => Boolean(
         this.events.syncDrawings?.()
@@ -822,6 +880,7 @@ export class ChartBinding {
   private documentChanged(chart: ChartState): void {
     const previous = this.document, document = chart.document;
     this.document = document;
+    if (previous?.display.longPressTooltip !== document.display.longPressTooltip) this.longPress?.cancel();
     this.research.load(document, () => this.view);
     const seriesChanged = !previous || previous.series.seriesId !== document.series.seriesId;
     if (

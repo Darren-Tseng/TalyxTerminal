@@ -345,17 +345,6 @@ export function overlayControlHandles(
       },
     );
   }
-  if (["rect", "ellipse", "date_price_range"].includes(type) && coordinates.length >= 2) {
-    handles.push({
-      id: "derived:center",
-      kind: "derived",
-      role: "move",
-      point: {
-        x: (coordinates[0].x + coordinates[1].x) / 2,
-        y: (coordinates[0].y + coordinates[1].y) / 2,
-      },
-    });
-  }
   return handles;
 }
 

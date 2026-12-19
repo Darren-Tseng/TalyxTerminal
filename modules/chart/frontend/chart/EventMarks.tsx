@@ -1,7 +1,7 @@
 /* Floating event detail card anchored to K-line bottom structured badges (D / S / E / M).
    Hovering previews the card; clicking pins it or opens an attached earnings report via market.read_event_body. */
 import { useEffect, useRef, useState } from "react";
-import { TxButton, TxIconButton, type ModuleContext } from "@talyx/sdk";
+import { TxButton, TxIcon, TxIconButton, type ModuleContext } from "@talyx/sdk";
 import { createClient as marketClient, type ContractTypes as MarketTypes } from "../../../market/public/ts/types";
 import type { ChartEventItem, EventBadgeHit } from "../engine/eventMarksPrimitive";
 import { wallClock } from "../engine/timeZone";
@@ -15,6 +15,93 @@ export function nonEmptyEventField(value: unknown): string | null {
   const text = String(value).trim();
   if (!text || text.toLowerCase() === "null" || text === "--") return null;
   return text;
+}
+
+export type MacroDirection = "up" | "down" | null;
+
+const MACRO_CURRENCY = "$¥￥€£";
+const MACRO_VALUE_RE = /^(?:(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?|\.(\d+))(?:\s*(万亿|万|亿|[KMBT]))?(?:\s*(%))?(?:\s*([\p{L}/]*))$/iu;
+
+function macroMagnitude(suffix: string): number {
+  if (suffix === "万亿") return 12;
+  if (suffix === "万") return 4;
+  if (suffix === "亿") return 8;
+  switch (suffix.toUpperCase()) {
+    case "K": return 3;
+    case "M": return 6;
+    case "B": return 9;
+    case "T": return 12;
+    default: return 0;
+  }
+}
+
+/** Parse a macro calendar value into a finite number, or null when it is missing, a range or otherwise unparseable.
+ *  Handles percent, currency prefixes, thousands commas, parentheses and unicode-minus negatives,
+ *  K/M/B/T magnitudes and Chinese 万/亿/万亿 magnitudes (unit words after them are ignored). */
+export function parseMacroNumber(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value !== "string") return null;
+  let text = value.trim().replace(/\u2212/g, "-");
+  if (!text) return null;
+  let negative = false;
+  const startsParen = text.startsWith("(");
+  const endsParen = text.endsWith(")");
+  if (startsParen || endsParen) {
+    if (!startsParen || !endsParen) return null;
+    negative = true;
+    text = text.slice(1, -1).trim();
+    if (!text || text.includes("(") || text.includes(")")) return null;
+  }
+  let sawCurrency = false;
+  let sawSign = false;
+  for (;;) {
+    const first = text[0];
+    if (first && MACRO_CURRENCY.includes(first)) {
+      if (sawCurrency) return null;
+      sawCurrency = true;
+      text = text.slice(1).trimStart();
+      continue;
+    }
+    if (first === "+" || first === "-") {
+      if (sawSign || negative) return null;
+      sawSign = true;
+      negative = first === "-";
+      text = text.slice(1).trimStart();
+      continue;
+    }
+    break;
+  }
+  const match = MACRO_VALUE_RE.exec(text);
+  if (!match) return null;
+  const intDigits = (match[1] ?? "").replace(/,/g, "");
+  const fracDigits = match[2] ?? match[3] ?? "";
+  const suffix = match[4] ?? "";
+  const percent = match[5] ?? "";
+  const trailingUnit = match[6] ?? "";
+  const chineseMagnitude = suffix === "万亿" || suffix === "万" || suffix === "亿";
+  if (trailingUnit && !chineseMagnitude) return null;
+  if (percent && suffix) return null;
+  const digits = (intDigits + fracDigits).replace(/^0+/, "");
+  if (!digits) return 0;
+  const scale = macroMagnitude(suffix) - fracDigits.length;
+  let plain: string;
+  if (scale >= 0) {
+    plain = digits + "0".repeat(scale);
+  } else {
+    const point = digits.length + scale;
+    plain = point > 0 ? `${digits.slice(0, point)}.${digits.slice(point)}` : `0.${"0".repeat(-point)}${digits}`;
+  }
+  const abs = Number(plain);
+  if (!Number.isFinite(abs)) return null;
+  return negative ? -abs : abs;
+}
+
+/** Direction of Actual against Previous (up when higher, down when lower); equal, missing or unparseable values yield null. */
+export function macroDirection(actual: unknown, previous: unknown): MacroDirection {
+  const a = parseMacroNumber(actual);
+  const p = parseMacroNumber(previous);
+  if (a === null || p === null || a === p) return null;
+  return a > p ? "up" : "down";
 }
 
 /** Human-readable source name mapping so raw slugs like `wscn_calendar` or `forexfactory` are never exposed. */
@@ -335,6 +422,8 @@ function StandingEventBody({ event, timeZone, onOpenBody }: { event: ChartEventI
   const actual = nonEmptyEventField(details.actual);
   const forecast = nonEmptyEventField(details.forecast);
   const previous = nonEmptyEventField(details.previous);
+  const trend = macroDirection(details.actual, details.previous);
+  const trendLabel = trend === "up" ? t("Higher than previous") : trend === "down" ? t("Lower than previous") : null;
   const country = nonEmptyEventField(details.country ?? details.currency);
   const providerLabel = eventProviderLabel(event.provider);
   const timeLabel = formatEventDateTime(event.time, timeZone);
@@ -346,7 +435,19 @@ function StandingEventBody({ event, timeZone, onOpenBody }: { event: ChartEventI
       {metaParts.length > 0 && <div className="chart-event-meta">{metaParts.join(" · ")}</div>}
       {(actual || forecast || previous) && (
         <div className="chart-event-grid">
-          {actual && <><span>{t("Actual")}</span><span>{actual}</span></>}
+          {actual && (
+            <>
+              <span>{t("Actual")}</span>
+              <span className="chart-event-value">
+                <span className="chart-event-value-text">{actual}</span>
+                {trend && trendLabel && (
+                  <span className="chart-event-trend" data-direction={trend} role="img" aria-label={trendLabel} title={trendLabel}>
+                    <TxIcon name={trend === "up" ? "arrow-up" : "arrow-down"} />
+                  </span>
+                )}
+              </span>
+            </>
+          )}
           {forecast && <><span>{t("Forecast")}</span><span>{forecast}</span></>}
           {previous && <><span>{t("Previous")}</span><span>{previous}</span></>}
         </div>

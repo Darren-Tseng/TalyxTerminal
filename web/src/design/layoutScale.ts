@@ -10,6 +10,10 @@
 import { reportFrontendError } from "../applicationErrorDiagnostics";
 
 export const LAYOUT_SCALE_SETTING = "layoutScale";
+/** Always-current layout zoom factor on the document root (desktop WebView2 zoom and the plain-browser CSS zoom alike).
+    The title bar is the window's chrome, not page content: it counter-zooms with this factor so it keeps its physical
+    pixel size while the page below scales, and surfaces below the bar read --tx-topbar-space for the height it takes. */
+export const LAYOUT_SCALE_VAR = "--tx-layout-scale";
 export const DEFAULT_LAYOUT_SCALE = 100;
 export const MIN_LAYOUT_SCALE = 80;
 export const MAX_LAYOUT_SCALE = 150;
@@ -52,17 +56,20 @@ export function layoutScale(): number {
   return current;
 }
 
-/** Applies a value to this window; a workspace frame does nothing, because the window showing it scales it. */
+/** Applies a value to this window. A workspace frame is scaled by the window showing it (WebView2 page zoom or the
+    home window's CSS zoom), so it only mirrors the factor for its own title bar; the home window applies the zoom. */
 export function applyLayoutScale(raw: unknown): number {
   const scale = clampLayoutScale(raw);
   current = scale;
   synced = true;
-  if (typeof document === "undefined" || !scalesOwnDocument()) return scale;
+  if (typeof document === "undefined") return scale;
   const factor = scale / 100;
+  const root = document.documentElement;
+  root.style.setProperty(LAYOUT_SCALE_VAR, String(factor));
+  if (!scalesOwnDocument()) return scale;
   const desktop = desktopWindow();
   if (desktop?.setZoom) {
     // The window's web view zooms the page itself; clear any CSS fallback so the two never multiply.
-    const root = document.documentElement;
     root.style.removeProperty("zoom");
     root.style.removeProperty("--tx-ui-scale");
     delete root.dataset.uiScale;
@@ -74,7 +81,6 @@ export function applyLayoutScale(raw: unknown): number {
   if (isDesktopWebView()) {
     // Desktop WebView2 already pre-applied ZoomFactor before page load; wait for talyx-desktop-ready instead of
     // stacking CSS zoom on top of WebView2 ZoomFactor.
-    const root = document.documentElement;
     root.style.removeProperty("zoom");
     root.style.removeProperty("--tx-ui-scale");
     delete root.dataset.uiScale;
@@ -82,7 +88,6 @@ export function applyLayoutScale(raw: unknown): number {
   }
   // Dev preview in a plain browser: approximate the page zoom with CSS on the root. The scale variable lets
   // full-window surfaces size themselves against the still-unscaled viewport units.
-  const root = document.documentElement;
   root.style.setProperty("--tx-ui-scale", String(factor));
   if (scale === DEFAULT_LAYOUT_SCALE) {
     root.style.removeProperty("zoom");
@@ -108,6 +113,7 @@ export function initLayoutScale(): void {
     if (typeof document !== "undefined" && scalesOwnDocument()) {
       const root = document.documentElement;
       root.style.setProperty("--tx-ui-scale", "1");
+      root.style.setProperty(LAYOUT_SCALE_VAR, "1");
       root.style.removeProperty("zoom");
       delete root.dataset.uiScale;
     }
@@ -120,9 +126,10 @@ type Bridge = {
   onReconnect?(listener: () => void): () => void;
 };
 
-/** Follows the setting in this window; only a top-level window applies it (a workspace frame inherits it). */
+/** Follows the setting in this window; only a top-level window applies the zoom (a workspace frame inherits the zoom
+    from the window showing it, but follows the factor too for the title bar it renders inside the frame). */
 export async function followLayoutScale(bridge: Bridge, workspaceId: string | null): Promise<void> {
-  if (typeof document === "undefined" || !scalesOwnDocument()) return;
+  if (typeof document === "undefined") return;
   const layer = workspaceId ?? "global";
   const read = async () => {
     const result = await bridge.call("platform.settings.read", {

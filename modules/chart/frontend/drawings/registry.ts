@@ -175,3 +175,100 @@ export function overlayLevels(type: OverlayType, configured?: readonly number[])
   }
   return configured;
 }
+
+/** Fibonacci-family tools whose level ratios the drawing settings editor may edit; Gann and channel level
+    tools keep their existing read-only level list. */
+export const FIB_LEVEL_TOOLS: ReadonlySet<OverlayType> = new Set<OverlayType>([
+  "fib",
+  "fib_extension",
+  "fib_channel",
+  "fib_time",
+]);
+
+/** Price-ratio presets offered by the Fib level editor; presets already in the list are shown disabled. */
+export const FIB_LEVEL_PRESETS: readonly number[] = [
+  0, 0.236, 0.382, 0.5, 0.618, 0.786, 1, 1.272, 1.414, 1.618, 2, 2.618, 3.618, 4.236,
+];
+
+/** Fib Time counts bar intervals from the origin, so its presets are the Fibonacci sequence plus common
+    Fibonacci extensions, all within the registry's 16-level bound, not price retracement ratios. */
+export const FIB_TIME_LEVEL_PRESETS: readonly number[] = [0, 1, 2, 3, 5, 8, 13, 1.618, 2.618, 4.236];
+
+/** Whether the drawing settings dialog shows the Fib level editor for this tool. */
+export function isFibLevelTool(type: OverlayType): boolean {
+  return FIB_LEVEL_TOOLS.has(type);
+}
+
+/** Presets for the Fib level editor; empty for tools that keep their level list unchanged. */
+export function fibLevelPresets(type: OverlayType): readonly number[] {
+  if (type === "fib_time") return FIB_TIME_LEVEL_PRESETS;
+  return isFibLevelTool(type) ? FIB_LEVEL_PRESETS : [];
+}
+
+/** Rounds a user-typed ratio to six decimals (folding -0 into 0); null when it is not a finite number. */
+export function normalizeLevelRatio(value: number): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  const rounded = Math.round(value * 1_000_000) / 1_000_000;
+  return rounded === 0 ? 0 : rounded;
+}
+
+/** Whether `ratio`, after normalization, is finite and within the tool's registry level bounds. */
+export function validLevelRatio(type: OverlayType, ratio: number): boolean {
+  const contract = overlayTool(type).levels;
+  const normalized = normalizeLevelRatio(ratio);
+  return contract !== undefined && normalized !== null &&
+    normalized >= contract.lowerBound && normalized <= contract.upperBound;
+}
+
+export type OverlayLevelAddRejection = "unsupported" | "invalid" | "duplicate" | "full";
+export type OverlayLevelRemoveRejection = "unsupported" | "invalid" | "missing" | "minimum";
+
+/** Why `ratio` cannot be added to `levels`; null when `addOverlayLevel` would accept it. */
+export function levelAddRejection(type: OverlayType, levels: readonly number[], ratio: number): OverlayLevelAddRejection | null {
+  const contract = overlayTool(type).levels;
+  if (!contract) return "unsupported";
+  if (!validOverlayLevels(type, levels)) return "invalid";
+  const normalized = normalizeLevelRatio(ratio);
+  if (normalized === null || normalized < contract.lowerBound || normalized > contract.upperBound) return "invalid";
+  if (levels.some(level => normalizeLevelRatio(level) === normalized)) return "duplicate";
+  if (levels.length >= contract.maximum) return "full";
+  return null;
+}
+
+/** Adds a normalized ratio in ascending order; null when the registry contract rejects it (invalid, duplicate or full). */
+export function addOverlayLevel(type: OverlayType, levels: readonly number[], ratio: number): number[] | null {
+  if (levelAddRejection(type, levels, ratio) !== null) return null;
+  const normalized = normalizeLevelRatio(ratio);
+  return normalized === null ? null : [...levels, normalized].sort((a, b) => a - b);
+}
+
+/** Why `ratio` cannot be removed from `levels`; null when `removeOverlayLevel` would accept it. */
+export function levelRemoveRejection(type: OverlayType, levels: readonly number[], ratio: number): OverlayLevelRemoveRejection | null {
+  const contract = overlayTool(type).levels;
+  if (!contract) return "unsupported";
+  if (!validOverlayLevels(type, levels)) return "invalid";
+  if (!levels.includes(ratio)) return "missing";
+  if (levels.length <= contract.minimum) return "minimum";
+  return null;
+}
+
+/** Removes one ratio, keeping the registry minimum (1); null when unsupported, invalid, missing or the last level. */
+export function removeOverlayLevel(type: OverlayType, levels: readonly number[], ratio: number): number[] | null {
+  if (levelRemoveRejection(type, levels, ratio) !== null) return null;
+  return levels.filter(level => level !== ratio);
+}
+
+/** Registry defaults unless the persisted list is valid for the tool; lets the settings editor survive a
+    hand-edited or stale document without widening the strict `overlayLevels` contract used by geometry. */
+export function safeOverlayLevels(type: OverlayType, configured?: unknown): readonly number[] {
+  const contract = overlayTool(type).levels;
+  if (!contract) return [];
+  return validOverlayLevels(type, configured) ? configured : contract.defaults;
+}
+
+/** Keeps per-level style rows only for levels still present after an edit, so removed levels leave no stale styles. */
+export function retainLevelStyles<T extends { value: number }>(styles: readonly T[] | undefined, levels: readonly number[]): T[] | undefined {
+  if (!styles) return undefined;
+  const keep = new Set(levels);
+  return styles.filter(item => keep.has(item.value));
+}

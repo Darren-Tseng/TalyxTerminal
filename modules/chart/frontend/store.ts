@@ -45,6 +45,8 @@ export interface ChartEntry {
   retryOperation?: () => void;
   feed: ChartFeed;
   selectedDrawing: string | null;
+  /** All selected drawings when a marquee selected several (selectedDrawing stays the primary); absent/empty means single. */
+  selectedDrawingIds?: string[];
   /** What to bring into view once the bars reach it: a time to centre (go to date, a dated open target) or a range
       (the bottom bar's 1D…All); cleared when shown. */
   focus: Focus | null;
@@ -172,6 +174,8 @@ export function workspaceChartCount(excludePanelId?: string): number {
 
 export interface PanelUi {
   tool: OverlayType | null;
+  /** The eraser cursor mode: clicking or dragging over drawings deletes them (one undo step per gesture). */
+  eraser?: boolean;
   magnet: Magnet;
   weakRange: number;
   strongRange: number;
@@ -243,6 +247,7 @@ export function newPanelUi(layout?: Layout): PanelUi {
   const kept = layout ? withLayoutDefaults(layout) : null;
   return {
     tool: null,
+    eraser: false,
     magnet: kept?.magnet ?? "off",
     weakRange: kept?.weakRange ?? DEFAULT_WEAK_RANGE,
     strongRange: kept?.strongRange ?? DEFAULT_STRONG_RANGE,
@@ -331,7 +336,20 @@ function takeChart(chartId: string, chart: ChartState): void {
     }
     if (pruned) setChart(chartId, () => ({ indicatorErrors: pruned! }));
   }
-  setChart(chartId, () => ({ chart, error: null, retryOperation: undefined }));
+  // A selection only survives while its drawing is still in the shown group (deleted, undone, another group).
+  let selectionPatch: Partial<ChartEntry> = {};
+  if (entry.selectedDrawing || entry.selectedDrawingIds?.length) {
+    // A locally added drawing is selected before its commit response lands: an older response neither carries it nor
+    // carried it before, so only ids that were in the previous document count as removed.
+    const pruned = pruneDrawingSelection(entry.selectedDrawing, entry.selectedDrawingIds, chart.document.drawings[chart.drawingGroup] ?? [], {
+      previousDrawings: entry.chart?.document.drawings[entry.chart.drawingGroup] ?? [],
+    });
+    const before = entry.selectedDrawingIds ?? [];
+    if (pruned.selectedDrawing !== entry.selectedDrawing || before.length !== pruned.selectedDrawingIds.length || before.some((id, index) => id !== pruned.selectedDrawingIds[index])) {
+      selectionPatch = { selectedDrawing: pruned.selectedDrawing, selectedDrawingIds: pruned.selectedDrawingIds };
+    }
+  }
+  setChart(chartId, () => ({ chart, error: null, retryOperation: undefined, ...selectionPatch }));
 }
 
 // ── charts ───────────────────────────────────────────────────────────────
@@ -606,7 +624,7 @@ export function openChart(ctx: ModuleContext, chartId: string): void {
   }
   lastSyncErrors.delete(chartId);
   const feed = new ChartFeed();
-  store.setState(state => ({ charts: { ...state.charts, [chartId]: { chart: null, status: null, indicatorErrors: {}, replay: null, error: null, feed, selectedDrawing: null, focus: null, exchangeZone: null, atStart: false, autoScale: true, footprintDegraded: null, footprintLoading: false, dataLoading: null, heatmapState: null, domBook: null } } }));
+  store.setState(state => ({ charts: { ...state.charts, [chartId]: { chart: null, status: null, indicatorErrors: {}, replay: null, error: null, feed, selectedDrawing: null, selectedDrawingIds: [], focus: null, exchangeZone: null, atStart: false, autoScale: true, footprintDegraded: null, footprintLoading: false, dataLoading: null, heatmapState: null, domBook: null } } }));
   const opened = Promise.resolve().then(async () => {
     try {
       const chart = await post(ctx, "/charts/open", { chartId });
@@ -1019,7 +1037,47 @@ export function setPricePointer(chartId: string, pointer: PricePointer | null): 
   store.setState(s => (chartId in s.charts ? { pricePointerByChart: { ...s.pricePointerByChart, [chartId]: pointer } } : s));
 }
 
-export function selectDrawing(chartId: string, id: string | null): void { setChart(chartId, () => ({ selectedDrawing: id })); }
+/** Every selected drawing id of a chart: the multi-selection when set, otherwise the primary `selectedDrawing`. */
+export function selectedDrawingIdsOf(entry: Pick<ChartEntry, "selectedDrawing" | "selectedDrawingIds"> | undefined): string[] {
+  if (!entry) return [];
+  const ids: string[] = [];
+  for (const id of entry.selectedDrawingIds ?? []) if (id && !ids.includes(id)) ids.push(id);
+  if (entry.selectedDrawing && !ids.includes(entry.selectedDrawing)) ids.push(entry.selectedDrawing);
+  return ids;
+}
+
+/** Prune a drawing selection to the ids still present in the chart's drawing group; the primary falls back to the last survivor.
+    With `previousDrawings`, an id absent from both documents is a drawing whose own change is still in flight and is kept. */
+export function pruneDrawingSelection(
+  selectedDrawing: string | null,
+  selectedDrawingIds: readonly string[] | undefined,
+  drawings: readonly { id: string }[],
+  options?: { previousDrawings?: readonly { id: string }[] },
+): { selectedDrawing: string | null; selectedDrawingIds: string[] } {
+  const existing = new Set(drawings.map(item => item.id));
+  const previous = options?.previousDrawings ? new Set(options.previousDrawings.map(item => item.id)) : null;
+  const raw = selectedDrawingIds?.length ? selectedDrawingIds : selectedDrawing ? [selectedDrawing] : [];
+  const ids: string[] = [];
+  for (const id of raw) {
+    if (ids.includes(id)) continue;
+    if (existing.has(id) || (previous !== null && !previous.has(id))) ids.push(id);
+  }
+  const primary = selectedDrawing && ids.includes(selectedDrawing) ? selectedDrawing : ids[ids.length - 1] ?? null;
+  if (primary && !ids.includes(primary)) ids.push(primary);
+  return { selectedDrawing: primary, selectedDrawingIds: ids };
+}
+
+export function selectDrawing(chartId: string, id: string | null): void {
+  setChart(chartId, () => ({ selectedDrawing: id, selectedDrawingIds: id ? [id] : [] }));
+}
+
+/** Select several drawings (a marquee): `primary` gets the handles and the single-drawing bar; defaults to the last id. */
+export function selectDrawings(chartId: string, ids: readonly string[], primary?: string | null): void {
+  const unique: string[] = [];
+  for (const id of ids) if (id && !unique.includes(id)) unique.push(id);
+  const chosen = primary && unique.includes(primary) ? primary : unique[unique.length - 1] ?? null;
+  setChart(chartId, () => ({ selectedDrawing: chosen, selectedDrawingIds: unique }));
+}
 
 export function setAtStart(chartId: string, atStart: boolean): void { if (chartEntry(chartId)?.atStart !== atStart) setChart(chartId, () => ({ atStart })); }
 
@@ -1129,7 +1187,11 @@ function samePlace(before: FavoriteToolsUi | undefined, next: FavoriteToolsUi): 
 
 export function setUi(panelId: string, change: Partial<PanelUi>): void {
   store.setState(state => {
-    const next = { ...state.ui[panelId], ...change };
+    const merged = { ...state.ui[panelId], ...change };
+    // A drawing tool and the eraser never run together: arming a tool leaves eraser mode; entering eraser needs no tool.
+    const next = merged.tool !== null && merged.tool !== undefined
+      ? { ...merged, eraser: false }
+      : { ...merged, eraser: merged.eraser === true };
     const ui = { ui: { ...state.ui, [panelId]: next } };
     const layout = state.layouts[panelId];
     if (!layout || !KEPT_IN_LAYOUT.some(key => key in change)) return ui;

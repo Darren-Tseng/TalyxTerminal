@@ -128,8 +128,14 @@ export const chartStyles = `
 .chart-dt-group { position: relative; display: flex; }
 .chart-dt-more { position: absolute; right: -6px; bottom: 0; width: 10px; min-width: 0; height: 14px; padding: 0; opacity: 0; }
 .chart-dt-group:hover .chart-dt-more, .chart-dt-more[data-state="open"] { opacity: 1; }
+.chart-dt-cursor-more { opacity: .55; }
+.chart-dt-group:hover .chart-dt-cursor-more, .chart-dt-cursor-more[data-state="open"] { opacity: 1; }
 .chart-dt-divider { flex: none; width: 28px; height: var(--tx-hairline); margin: var(--tx-space-1) 0; background: var(--tx-line); }
 .chart-dt-menu { display: flex; flex-direction: column; min-width: 240px; padding: var(--tx-space-1) 0; }
+.chart-cursor-menu { min-width: 264px; }
+.chart-dt-separator { flex: none; height: var(--tx-hairline); margin: var(--tx-space-1) var(--tx-space-2); background: var(--tx-line); }
+.chart-dt-menu-check { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; flex: none; }
+.chart-dt-menu-check .tx-icon { width: 14px; height: 14px; }
 .chart-dt-menu-title, .chart-layouts-title { padding: var(--tx-space-1) var(--tx-space-2); font-size: var(--tx-size-xs); color: var(--tx-text-3); }
 .chart-dt-menu .tx-btn { display: flex; align-items: center; gap: var(--tx-space-2); }
 .chart-dt-menu kbd { margin-left: auto; }
@@ -240,6 +246,12 @@ export const chartStyles = `
 .chart-jump-latest-btn { width: 28px; height: 28px; padding: 0; justify-content: center; border-radius: var(--tx-radius-pill); }
 .chart-cell[data-active="true"]::after { content: ""; position: absolute; inset: 0; border: var(--tx-hairline) solid var(--tx-ember); pointer-events: none; z-index: 3; }
 .chart-canvas { position: absolute; inset: 0; outline: none; }
+/* TradingView cursor modes: the drawn crosshair/dot is the pointer, so the OS pointer is hidden on the canvas. Inline
+   cursor writes (armed drawing tools, the eraser, alert lines, event badges) and LWC's own drawing/handle cursorStyle
+   still win over this rule. */
+.chart-canvas[data-cursor-mode="crosshair"], .chart-canvas[data-cursor-mode="horizontal"],
+.chart-canvas[data-cursor-mode="vertical"], .chart-canvas[data-cursor-mode="dot"] { cursor: none; }
+.chart-cursor-dot { position: absolute; left: 0; top: 0; z-index: 5; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%; pointer-events: none; will-change: transform; }
 
 .chart-legend { position: absolute; top: var(--tx-space-1-half); left: calc(var(--tx-space-2) + var(--chart-scale-left, 0px)); z-index: 2; display: flex; flex-direction: column; gap: 2px; max-width: calc(100% - 96px); overflow-y: auto; overflow-x: hidden; font-size: var(--tx-size-sm); color: var(--tx-text-2); pointer-events: none; }
 .chart-legend-main .chart-legend-head .chart-legend-title-btn { padding: 0; min-height: 0; height: auto; font-weight: var(--tx-weight-medium); color: var(--tx-text); text-align: left; }
@@ -332,6 +344,12 @@ export const chartStyles = `
 .chart-event-grid { display: grid; grid-template-columns: auto 1fr; gap: 4px var(--tx-space-3); font-variant-numeric: tabular-nums; }
 .chart-event-grid > span:nth-child(odd) { color: var(--tx-text-3); }
 .chart-event-grid > span:nth-child(even) { text-align: right; color: var(--tx-text); }
+.chart-event-value { display: flex; align-items: center; justify-content: flex-end; gap: 3px; min-width: 0; }
+.chart-event-value-text { min-width: 0; overflow-wrap: anywhere; }
+.chart-event-trend { flex: none; display: inline-flex; align-items: center; justify-content: center; line-height: 0; }
+.chart-event-trend .tx-icon { width: 12px; height: 12px; stroke-width: 2.25; }
+.chart-event-trend[data-direction="up"] { color: var(--tx-up); }
+.chart-event-trend[data-direction="down"] { color: var(--tx-down); }
 .chart-event-actions { display: flex; justify-content: flex-end; margin-top: var(--tx-space-1); }
 .chart-event-list { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; }
 .chart-event-item { flex-direction: column; align-items: flex-start; gap: 2px; padding: 5px 6px; }
@@ -347,4 +365,11 @@ export const chartStyles = `
 .chart-label-tooltip { position: absolute; z-index: 6; overflow: hidden; padding: var(--tx-space-1-half) var(--tx-space-2); border-radius: var(--tx-radius); color: var(--tx-text); font-size: var(--tx-size-xs); line-height: 1.45; pointer-events: none; }
 .chart-label-tooltip-body { white-space: pre-wrap; word-break: break-word; font-variant-numeric: tabular-nums; }
 .chart-label-tooltip-more { margin-top: var(--tx-space-half); padding-top: var(--tx-space-half); border-top: var(--tx-hairline) solid var(--tx-line); color: var(--tx-text-3); font-size: var(--tx-size-xs); }
+.chart-value-tooltip { position: absolute; z-index: 6; min-width: 176px; max-width: 240px; padding: var(--tx-space-1-half) var(--tx-space-2); border-radius: var(--tx-radius); color: var(--tx-text); font-size: var(--tx-size-xs); line-height: 1.5; pointer-events: none; font-variant-numeric: tabular-nums; }
+.chart-value-tooltip-time { margin-bottom: var(--tx-space-half); padding-bottom: var(--tx-space-half); border-bottom: var(--tx-hairline) solid var(--tx-line); color: var(--tx-text-2); white-space: nowrap; }
+.chart-value-tooltip-grid { display: grid; grid-template-columns: auto 1fr; gap: 2px var(--tx-space-3); }
+.chart-value-tooltip-grid > span:nth-child(odd) { color: var(--tx-text-3); }
+.chart-value-tooltip-grid > span:nth-child(even) { text-align: right; color: var(--tx-text); white-space: nowrap; }
+.chart-value-tooltip-change[data-direction="up"] { color: var(--tx-up); }
+.chart-value-tooltip-change[data-direction="down"] { color: var(--tx-down); }
 ` + watchlistStyles;

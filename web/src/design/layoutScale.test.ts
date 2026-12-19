@@ -7,6 +7,7 @@ import {
   initLayoutScale,
   layoutScale,
   LAYOUT_SCALE_SETTING,
+  LAYOUT_SCALE_VAR,
   MAX_LAYOUT_SCALE,
   MIN_LAYOUT_SCALE,
 } from "./layoutScale";
@@ -92,16 +93,19 @@ describe("layout scale", () => {
     withFakeGlobals(env.win, env.doc, () => {
       initLayoutScale();
       expect(env.style.getPropertyValue("--tx-ui-scale")).toBe("1");
+      expect(env.style.getPropertyValue(LAYOUT_SCALE_VAR)).toBe("1");
       expect(env.style.zoom).toBe("");
       expect("uiScale" in env.dataset).toBe(false);
 
       applyLayoutScale(140);
       expect(env.style.getPropertyValue("--tx-ui-scale")).toBe("1.4");
+      expect(env.style.getPropertyValue(LAYOUT_SCALE_VAR)).toBe("1.4");
       expect(env.style.zoom).toBe("1.4");
       expect(env.dataset.uiScale).toBe("");
 
       applyLayoutScale(100);
       expect(env.style.getPropertyValue("--tx-ui-scale")).toBe("1");
+      expect(env.style.getPropertyValue(LAYOUT_SCALE_VAR)).toBe("1");
       expect(env.style.zoom).toBe("");
       expect("uiScale" in env.dataset).toBe(false);
     });
@@ -113,6 +117,7 @@ describe("layout scale", () => {
     withFakeGlobals(env.win, env.doc, () => {
       initLayoutScale();
       applyLayoutScale(125);
+      expect(env.style.getPropertyValue(LAYOUT_SCALE_VAR)).toBe("1.25");
       expect(env.style.zoom).toBe("");
       expect(env.style.getPropertyValue("--tx-ui-scale")).toBe("");
       expect("uiScale" in env.dataset).toBe(false);
@@ -120,21 +125,28 @@ describe("layout scale", () => {
       env.win.talyxDesktop = { setZoom: async (factor: number) => { zooms.push(factor); } };
       (env.win.dispatch as (type: string) => void)("talyx-desktop-ready");
       expect(zooms).toEqual([1.25]);
+      expect(env.style.getPropertyValue(LAYOUT_SCALE_VAR)).toBe("1.25");
       expect(env.style.zoom).toBe("");
       expect("uiScale" in env.dataset).toBe(false);
     });
   });
 
-  it("does not scale an embedded workspace iframe and follows changes plus reconnect in a top window", async () => {
+  it("keeps an embedded workspace iframe itself unscaled, mirrors the factor for its title bar, and follows changes plus reconnect in a top window", async () => {
     const iframeZooms: number[] = [];
     const iframeEnv = makeFakeEnv({ top: false, setZoom: async f => { iframeZooms.push(f); } });
-    const iframeCall = vi.fn();
+    const iframeCall = vi.fn(async () => ({ values: { [LAYOUT_SCALE_SETTING]: { value: 140 } } }));
     await withFakeGlobals(iframeEnv.win, iframeEnv.doc, async () => {
       applyLayoutScale(130);
       expect(iframeZooms).toEqual([]);
+      // The iframe does not zoom its own document, only exposes the factor its title bar counter-zooms with.
+      expect(iframeEnv.style.getPropertyValue(LAYOUT_SCALE_VAR)).toBe("1.3");
       expect(iframeEnv.style.zoom).toBe("");
-      await followLayoutScale({ call: iframeCall, subscribe: vi.fn() }, "ws-1");
-      expect(iframeCall).not.toHaveBeenCalled();
+      expect("uiScale" in iframeEnv.dataset).toBe(false);
+      await followLayoutScale({ call: iframeCall, subscribe: vi.fn(async () => undefined) }, "ws-1");
+      expect(iframeCall).toHaveBeenCalledWith("platform.settings.read", { module: "platform", keys: [LAYOUT_SCALE_SETTING], workspaceId: "ws-1" });
+      expect(iframeEnv.style.getPropertyValue(LAYOUT_SCALE_VAR)).toBe("1.4");
+      expect(iframeEnv.style.zoom).toBe("");
+      expect(iframeZooms).toEqual([]);
     });
 
     const topZooms: number[] = [];
@@ -150,6 +162,7 @@ describe("layout scale", () => {
     await withFakeGlobals(topEnv.win, topEnv.doc, async () => {
       await followLayoutScale(bridge, null);
       expect(topZooms).toEqual([1.2]);
+      expect(topEnv.style.getPropertyValue(LAYOUT_SCALE_VAR)).toBe("1.2");
 
       // Unrelated setting change is ignored.
       persisted = 135;
@@ -161,12 +174,14 @@ describe("layout scale", () => {
       onChange?.({ module: "platform", workspaceId: "global", keys: [LAYOUT_SCALE_SETTING] });
       await new Promise(resolve => setTimeout(resolve, 0));
       expect(topZooms).toEqual([1.2, 1.35]);
+      expect(topEnv.style.getPropertyValue(LAYOUT_SCALE_VAR)).toBe("1.35");
 
       // Transient reconnect also re-reads layoutScale.
       persisted = 110;
       onReconnectCb?.();
       await new Promise(resolve => setTimeout(resolve, 0));
       expect(topZooms).toEqual([1.2, 1.35, 1.1]);
+      expect(topEnv.style.getPropertyValue(LAYOUT_SCALE_VAR)).toBe("1.1");
       applyLayoutScale(DEFAULT_LAYOUT_SCALE);
     });
   });

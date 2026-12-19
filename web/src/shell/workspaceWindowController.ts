@@ -442,6 +442,21 @@ export class WorkspaceWindowController {
     }
   }
 
+  /** Reloads at once without waiting for the frames' recovery state: a workspace frame that does not answer cannot
+      keep the window from reloading. The frames are told to allow leaving first, so their beforeunload handlers do
+      not block this reload either. */
+  reloadForced(): void {
+    const frames = [...this.frames.entries()];
+    for (const [, frame] of frames) frame.inert = true;
+    for (const [, frame] of frames) {
+      try { frame.contentWindow?.dispatchEvent(new Event("talyx:reload-stashed")); } catch { /* a frame that is gone cannot block the reload */ }
+    }
+    try {
+      if (typeof sessionStorage !== "undefined") sessionStorage.setItem("talyx:reload-place", this.view.active ? "workspace" : "shell");
+    } catch { /* storage unavailable */ }
+    location.reload();
+  }
+
   /** Starts following frames, the Host and the desktop app; returns the cleanup. */
   start(): () => void {
     this.disposed = false;
@@ -482,7 +497,10 @@ export class WorkspaceWindowController {
     const receive = (event: MessageEvent) => {
       if (event.origin !== location.origin || event.data?.channel !== channel ||
           event.source !== window && ![...this.frames.values()].some(frame => frame.contentWindow === event.source)) return;
-      if (event.data.restart) { void this.reloadKeepingUnsaved(); return; }
+      if (event.data.restart) {
+        if (event.data.force) this.reloadForced(); else void this.reloadKeepingUnsaved();
+        return;
+      }
       if (!event.data.command) return;
       const { command, requestId } = event.data as { command: Command; requestId: string };
       if (command.kind === "ready" || command.kind === "failed" || command.kind === "dirty") {

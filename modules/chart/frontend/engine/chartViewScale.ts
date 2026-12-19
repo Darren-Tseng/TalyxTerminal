@@ -59,6 +59,56 @@ export function wheelZoomFactor(deltaY: number, deltaMode: number, sensitivity =
   return Math.exp(-deltaY * (deltaMode === 1 ? 0.05 : 0.0015) * clampWheelZoom(sensitivity));
 }
 
+/** TradingView's cursor menu: what the pointer shows on the chart (default crosshair). `arrow` leaves the OS pointer alone. */
+export type CursorMode = "crosshair" | "horizontal" | "vertical" | "dot" | "arrow";
+export const CURSOR_MODES: readonly CursorMode[] = ["crosshair", "horizontal", "vertical", "dot", "arrow"];
+
+/** A stored or missing cursor mode: anything unknown falls back to the default crosshair. */
+export function cursorModeOf(value: unknown): CursorMode {
+  return typeof value === "string" && (CURSOR_MODES as readonly string[]).includes(value) ? value as CursorMode : "crosshair";
+}
+
+export interface CrosshairLineVisibility { visible: boolean; labelVisible: boolean }
+
+/** What a cursor mode draws: the LWC crosshair lines and their axis labels, whether the OS pointer is hidden (the drawn
+    crosshair or dot is the pointer), and whether the small pointer dot overlay is shown. */
+export interface CrosshairVisibility {
+  vertLine: CrosshairLineVisibility;
+  horzLine: CrosshairLineVisibility;
+  hidesPointer: boolean;
+  dot: boolean;
+}
+
+export function crosshairVisibilityFor(mode: CursorMode): CrosshairVisibility {
+  const lines = (vert: boolean, horz: boolean): CrosshairVisibility => ({
+    vertLine: { visible: vert, labelVisible: vert },
+    horzLine: { visible: horz, labelVisible: horz },
+    hidesPointer: mode !== "arrow",
+    dot: mode === "dot",
+  });
+  switch (mode) {
+    case "horizontal": return lines(false, true);
+    case "vertical": return lines(true, false);
+    case "dot": return lines(false, false);
+    case "arrow": return lines(false, false);
+    default: return lines(true, true);
+  }
+}
+
+/** The crosshair options for a mode after the synced-crosshair horizontal-line suppression (a non-comparable or off-screen
+    price): the suppression only ever hides the horizontal line, it never re-shows a line the mode hides. */
+export function effectiveCrosshairOptions(mode: CursorMode, horzLineSuppressed: boolean): {
+  vertLine: CrosshairLineVisibility;
+  horzLine: CrosshairLineVisibility;
+} {
+  const base = crosshairVisibilityFor(mode);
+  const horzVisible = base.horzLine.visible && !horzLineSuppressed;
+  return {
+    vertLine: { ...base.vertLine },
+    horzLine: { visible: horzVisible, labelVisible: horzVisible && base.horzLine.labelVisible },
+  };
+}
+
 /** Future whitespace kept ahead of the newest bar so the crosshair and ticks reach into the future. */
 export const FUTURE_AHEAD = 500;
 /** Empty bars right of the newest one (TradingView's right margin). */

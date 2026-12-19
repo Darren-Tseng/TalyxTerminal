@@ -325,7 +325,7 @@ body:has([data-platform-controls]) { background: var(--tx-bg); }
 /* In-app notification banner: single floating liquid-glass surface in the top-right below the top bar. */
 .talyx-banner-stack {
   position: fixed;
-  top: calc(var(--tx-topbar-height) + var(--tx-space-2));
+  top: calc(var(--tx-topbar-space, var(--tx-topbar-height)) + var(--tx-space-2));
   right: var(--tx-space-4);
   z-index: 62;
   width: min(calc(var(--tx-toast-min-width) + var(--tx-space-8) * 2), calc((100vw / var(--tx-ui-scale, 1)) - var(--tx-space-4) * 2));

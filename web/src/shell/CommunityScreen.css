@@ -5,10 +5,10 @@
 .cm-shell {
   position: absolute;
   inset: 0;
-  padding-top: var(--tx-topbar-height);
+  padding-top: var(--tx-topbar-space, var(--tx-topbar-height));
   display: flex;
   flex-direction: column;
-  background: radial-gradient(circle at 50% calc(-3 * var(--tx-topbar-height)), var(--tx-ember-backdrop), var(--tx-clear) calc(10 * var(--tx-topbar-height))), var(--tx-bg);
+  background: radial-gradient(circle at 50% calc(-3 * var(--tx-topbar-space, var(--tx-topbar-height))), var(--tx-ember-backdrop), var(--tx-clear) calc(10 * var(--tx-topbar-space, var(--tx-topbar-height)))), var(--tx-bg);
   color: var(--tx-text-2);
   font-size: var(--tx-size);
 }

@@ -36,15 +36,18 @@ import {
  axisLead,
  clampToAxis,
  computeAxisWhitespaceTimes,
- FUTURE_AHEAD,
- footprintInitialSpacing,
- logicalOfRow,
- measureTimeLabelHalfWidth,
- rowOfLogical,
+  crosshairVisibilityFor,
+  cursorModeOf,
+  FUTURE_AHEAD,
+  footprintInitialSpacing,
+  logicalOfRow,
+  measureTimeLabelHalfWidth,
+  rowOfLogical,
   unionAxisWithinCap,
- type ChartViewOptions,
- type ScaleMode,
- type ScaleSide,
+  type CursorMode,
+  type ChartViewOptions,
+  type ScaleMode,
+  type ScaleSide,
 } from "./chartViewScale";
 import { ChartOverlayManager, type AlertLook } from "./chartViewOverlays";
 import { ALERT_GRAB, AlertLineDrag } from "./alertLineDrag";
@@ -67,14 +70,18 @@ export {
   MEASURED_SCALE,
   MIN_WHEEL_ZOOM,
   UNION_AXIS_SPANS,
+  CURSOR_MODES,
   clampNonNegativeScaleMargins,
   clampWheelZoom,
   computeAnchoredRange,
   computeWheelRange,
+  crosshairVisibilityFor,
+  cursorModeOf,
   footprintInitialSpacing,
   shouldRestoreNormalBarSpacing,
   unionAxisWithinCap,
   wheelZoomFactor,
+  type CursorMode,
   type ChartViewOptions,
   type ScaleMode,
   type ScaleSide,
@@ -151,6 +158,13 @@ export class ChartView implements DrawingSurface {
   set side(value: ScaleSide) { this.priceScale.side = value; }
   /** Value of one price unit for position readouts, when the instrument says it. */
   pointValue: number | null = null;
+  /** The cursor style of the chart: crosshair lines, horizontal/vertical only, a pointer dot, or the plain OS arrow. */
+  private cursorMode: CursorMode = "crosshair";
+  /** The small dot drawn at the pointer in Dot mode (pointer-events: none). */
+  private cursorDot: HTMLElement | null = null;
+  /** True while a drawing tool, the eraser or a marquee owns the pointer: no pointer dot. */
+  private dotSuppressed = false;
+  private pointerPosition: { x: number; y: number } | null = null;
 
   constructor(readonly element: HTMLElement, private options: ChartViewOptions, bars: Bars) {
     this.paneLayout = new PaneLayout(element, tops => this.options.panePositions?.(tops));
@@ -194,6 +208,8 @@ export class ChartView implements DrawingSurface {
     element.style.outline = "none";
     this.setBars(bars, options.box);
     this.attachDrawingLayers();
+    this.attachCursorDot();
+    this.setCursorMode("crosshair");
   }
 
   private overlayHost() {
@@ -248,6 +264,7 @@ export class ChartView implements DrawingSurface {
     this.alertDrag.dispose();
     this.nav.dispose();
     this.paneLayout.dispose();
+    if (this.cursorDot) this.detachCursorDot();
     cancelAnimationFrame(this.frame);
     this.frameTasks.clear();
     this.deferredFlush = false;
@@ -765,6 +782,7 @@ export class ChartView implements DrawingSurface {
   restyle(colors: ChartColors): void {
     this.options = { ...this.options, colors };
     this.chart.applyOptions(buildRestyleOptions(colors));
+    if (this.cursorDot) this.styleCursorDot(colors);
     this.overlays.redrawDrawingLayers();
     this.replaceMain(this.options.format);
   }
@@ -1061,6 +1079,70 @@ export class ChartView implements DrawingSurface {
   setAlertLines(lines: AlertLine[]): void { this.overlays.setAlertLines(lines); this.alertDrag.linesChanged(); }
   /** Whether the pointer may drag alert lines: off while a drawing tool is armed and owns the pointer. */
   setAlertEditing(enabled: boolean): void { this.alertDrag.setEditing(enabled); }
+  /** The cursor style chosen in the drawing toolbar's cursor menu (lines/labels, OS pointer hiding, pointer dot). */
+  setCursorMode(mode: CursorMode): void {
+    const normalized = cursorModeOf(mode);
+    this.cursorMode = normalized;
+    const visibility = crosshairVisibilityFor(normalized);
+    this.nav?.setCursorMode(normalized);
+    if (typeof this.element?.setAttribute === "function") {
+      if (visibility.hidesPointer) this.element.setAttribute("data-cursor-mode", normalized);
+      else this.element.removeAttribute("data-cursor-mode");
+    }
+    this.syncCursorDot();
+  }
+  /** A drawing tool, the eraser or a marquee owns the pointer: hide the Dot-mode pointer dot. */
+  setPointerDotSuppressed(suppressed: boolean): void {
+    if (this.dotSuppressed === suppressed) return;
+    this.dotSuppressed = suppressed;
+    this.syncCursorDot();
+  }
+  private styleCursorDot(colors: ChartColors): void {
+    if (!this.cursorDot) return;
+    this.cursorDot.style.background = colors.crosshair;
+    this.cursorDot.style.boxShadow = `0 0 0 1px ${colors.background}`;
+  }
+  private attachCursorDot(): void {
+    if (typeof document === "undefined" || typeof document.createElement !== "function" || typeof this.element?.appendChild !== "function") return;
+    const dot = document.createElement("div");
+    dot.className = "chart-cursor-dot";
+    dot.setAttribute("aria-hidden", "true");
+    dot.style.display = "none";
+    this.cursorDot = dot;
+    this.styleCursorDot(this.options.colors);
+    this.element.appendChild(dot);
+    this.element.addEventListener("pointermove", this.onCursorPointerMove);
+    this.element.addEventListener("pointerleave", this.onCursorPointerLeave);
+  }
+  private detachCursorDot(): void {
+    if (!this.cursorDot) return;
+    this.element.removeEventListener("pointermove", this.onCursorPointerMove);
+    this.element.removeEventListener("pointerleave", this.onCursorPointerLeave);
+    this.cursorDot.remove?.();
+    this.cursorDot = null;
+  }
+  private syncCursorDot(): void {
+    if (!this.cursorDot) return;
+    const show = crosshairVisibilityFor(this.cursorMode).dot && !this.dotSuppressed && this.pointerPosition !== null;
+    if (!show) { this.cursorDot.style.display = "none"; return; }
+    const point = this.pointerPosition!;
+    this.cursorDot.style.display = "block";
+    this.cursorDot.style.transform = `translate3d(${point.x}px, ${point.y}px, 0)`;
+  }
+  private readonly onCursorPointerMove = (event: PointerEvent): void => {
+    if (this.cursorMode !== "dot" || this.dotSuppressed || !this.paneAt(event.clientX, event.clientY) || typeof this.element?.getBoundingClientRect !== "function") {
+      this.pointerPosition = null;
+      this.syncCursorDot();
+      return;
+    }
+    const rect = this.element.getBoundingClientRect();
+    this.pointerPosition = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+    this.syncCursorDot();
+  };
+  private readonly onCursorPointerLeave = (): void => {
+    this.pointerPosition = null;
+    this.syncCursorDot();
+  };
   /** Whether this view's alert-drag controller currently owns the chart cursor. */
   alertLineOwnsCursor(): boolean { return this.alertDrag.ownsCursor(); }
   /** Where each alert line is in the price pane (its y), for the settings button beside its price label. */

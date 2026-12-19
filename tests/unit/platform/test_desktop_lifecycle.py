@@ -627,7 +627,8 @@ def test_desktop_visibility_reconciles_win32_state_and_wakes_on_activate(monkeyp
 
 def test_desktop_layout_scale_preloads_zoom_disables_zoom_control_and_validates_set_zoom(monkeypatch, tmp_path):
     """Desktop reads layoutScale before window creation, applies initial ZoomFactor and disables built-in
-    WebView2 zoom before load_url, and WindowAPI.set_zoom validates finite numeric bounds."""
+    WebView2 zoom and browser accelerator keys before load_url, and WindowAPI.set_zoom validates finite numeric
+    bounds."""
     monkeypatch.setattr(desktop_app, "_apply_native_menu_theme", lambda _pol: None)
     monkeypatch.setattr(desktop_app.i18n, "configure", lambda *_a: None)
     monkeypatch.setitem(sys.modules, "System", SimpleNamespace(Func={"Object": lambda fn: fn}, Object="Object"))
@@ -679,6 +680,7 @@ def test_desktop_layout_scale_preloads_zoom_disables_zoom_control_and_validates_
     class _FakeSettings:
         def __init__(self):
             self.IsZoomControlEnabled = True
+            self.AreBrowserAcceleratorKeysEnabled = True
 
     class _FakeCore:
         def __init__(self):
@@ -720,7 +722,8 @@ def test_desktop_layout_scale_preloads_zoom_disables_zoom_control_and_validates_
             self.url = "http://127.0.0.1:8761/"
 
         def load_url(self, target):
-            events.append(("load_url", target, control.CoreWebView2.Settings.IsZoomControlEnabled, control.ZoomFactor))
+            settings = control.CoreWebView2.Settings
+            events.append(("load_url", target, settings.IsZoomControlEnabled, settings.AreBrowserAcceleratorKeysEnabled, control.ZoomFactor))
 
         def get_current_url(self):
             return self.url
@@ -743,10 +746,11 @@ def test_desktop_layout_scale_preloads_zoom_disables_zoom_control_and_validates_
     desktop.open_window()
     fake_window.events.loaded.fire()
     assert control.CoreWebView2.Settings.IsZoomControlEnabled is False
+    assert control.CoreWebView2.Settings.AreBrowserAcceleratorKeysEnabled is False
     assert control.ZoomFactor == pytest.approx(1.25)
     assert events == [
         ("zoom", 1.25),
-        ("load_url", "http://127.0.0.1:8761/", False, 1.25),
+        ("load_url", "http://127.0.0.1:8761/", False, False, 1.25),
     ]
 
     api = captured_api[0]
@@ -766,6 +770,7 @@ def test_desktop_layout_scale_preloads_zoom_disables_zoom_control_and_validates_
     state2 = desktop.open_window("ws-detached")
     fake_window2.events.loaded.fire()
     assert control2.CoreWebView2.Settings.IsZoomControlEnabled is False
+    assert control2.CoreWebView2.Settings.AreBrowserAcceleratorKeysEnabled is False
     assert control2.ZoomFactor == pytest.approx(1.4)
 
     # Bridge reconnect re-reads layoutScale and syncs ZoomFactor across all ready windows.

@@ -4,7 +4,7 @@
 .ws-shell {
   position: absolute;
   inset: 0;
-  padding-top: var(--tx-topbar-height);
+  padding-top: var(--tx-topbar-space, var(--tx-topbar-height));
   display: flex;
   flex-direction: column;
   background: var(--tx-bg);
@@ -187,7 +187,7 @@
   align-items: center;
   justify-content: center;
   gap: var(--tx-space-5);
-  padding-bottom: var(--tx-topbar-height);
+  padding-bottom: var(--tx-topbar-space, var(--tx-topbar-height));
 }
 
 @media (max-width: 760px) {

@@ -454,9 +454,9 @@ button.tx-tag:hover { background: var(--tx-hover); color: var(--tx-text); }
 .tx-glass .tx-table th { background: transparent; }
 .tx-glass .tx-table td { border-bottom-color: var(--tx-white-07); }
 
-.tx-sheet-overlay { position: fixed; inset: var(--tx-topbar-height) 0 0; z-index: 50; background: var(--tx-scrim); }
+.tx-sheet-overlay { position: fixed; inset: var(--tx-topbar-space, var(--tx-topbar-height)) 0 0; z-index: 50; background: var(--tx-scrim); }
 .tx-sheet {
-  position: fixed; top: var(--tx-sheet-top); right: var(--tx-space-2); bottom: var(--tx-space-2); z-index: 51;
+  position: fixed; top: calc(var(--tx-topbar-space, var(--tx-topbar-height)) + var(--tx-space-2)); right: var(--tx-space-2); bottom: var(--tx-space-2); z-index: 51;
   width: var(--tx-sheet-width); max-width: calc((100vw / var(--tx-ui-scale, 1)) - var(--tx-space-4) * 2); border-radius: var(--tx-radius-lg);
   display: flex; flex-direction: column; overflow: hidden;
 }

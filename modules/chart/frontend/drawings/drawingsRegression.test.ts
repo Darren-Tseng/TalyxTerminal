@@ -243,10 +243,10 @@ describe("Chart drawing full regression suite (Wave 1C)", () => {
     };
     h.layer.show([rect], null);
 
-    // All 4 corners + center handle must be generated.
+    // Anchors + the 4 draggable corners must be generated; the center dot is gone.
     const handles = overlayControlHandles("rect", [{ x: 100, y: 80 }, { x: 200, y: 100 }]);
     expect(handles.map(item => item.id)).toEqual([
-      "anchor:0", "anchor:1", "derived:corner:0-1", "derived:corner:1-0", "derived:center",
+      "anchor:0", "anchor:1", "derived:corner:0-1", "derived:corner:1-0",
     ]);
 
     // Hover handle hit radius (8px) catches the outer visual rim (6.5px > 5px) instead of falling through to body drag.
@@ -303,6 +303,47 @@ describe("Chart drawing full regression suite (Wave 1C)", () => {
     expect(bodyUpd.patch.points[1].price).toBe(120);
     h.controller.dispose();
   });
+
+  it.each(["rect", "ellipse", "date_price_range"] as const)(
+    "%s exposes no center handle and dragging from its interior still moves the whole drawing",
+    tool => {
+      const h = makeRealLayerHarness();
+      const shape: Drawing = {
+        id: `shape-${tool}`, tool, paneId: "price",
+        points: [
+          { time: 1_060_000, price: 120 }, // logical 1 -> x=100, y=80
+          { time: 1_180_000, price: 100 }, // logical 3 -> x=200, y=100
+        ],
+        text: null, style: {}, settings: {}, visibility: {}, locked: false, visible: true,
+      };
+      h.layer.show([shape], null);
+
+      const handles = overlayControlHandles(tool, [{ x: 100, y: 80 }, { x: 200, y: 100 }]);
+      expect(handles.some(handle => handle.id === "derived:center" || handle.role === "move")).toBe(false);
+      expect(handles.map(handle => handle.id)).toEqual(tool === "rect"
+        ? ["anchor:0", "anchor:1", "derived:corner:0-1", "derived:corner:1-0"]
+        : ["anchor:0", "anchor:1"]);
+
+      // Selected or merely hovered, the middle is interior geometry, not a handle: the cursor is move, never pointer.
+      h.layer.focus.selected = shape.id;
+      h.layer.focus.hovered = shape.id;
+      expect(h.layer.hitTest(150, 90)?.cursorStyle).toBe("move");
+      const centerHit = h.layer.hit(150, 90);
+      expect(centerHit?.hit.kind).toBe("geometry");
+
+      h.element.emit("mousedown", { clientX: 150, clientY: 90 });
+      h.docTarget.emit("mousemove", { clientX: 200, clientY: 90 });
+      h.docTarget.emit("mouseup", { clientX: 200, clientY: 90 });
+      expect(h.commits).toHaveLength(1);
+      const moved = h.commits[0][0] as { type: "drawing.update"; patch: { points: Point[] } };
+      expect(moved.type).toBe("drawing.update");
+      expect(moved.patch.points).toEqual([
+        { time: 1_120_000, price: 120 },
+        { time: 1_240_000, price: 100 },
+      ]);
+      h.controller.dispose();
+    },
+  );
 
   it("preserves cross-timeframe timestamps on vertical-only drag, resists bar-shift mid-drag, and keeps subpane magnet isolated", () => {
     const shiftBox = { shift: 0 };

@@ -7,6 +7,15 @@
    a dark strip. The glass is in the things on it (logo, capsules, settings), which float as liquid glass: a light tint,
    a bright rim that catches light at the top, a faint glow along the bottom, and depth. It stays at the top (sticky)
    and takes no room (the negative margin); the pages start their content one bar lower ("Under the bar" at the end). */
+:root {
+  /* The layout zoom factor written by design/layoutScale.ts. The title bar is the window's chrome rather than page
+     content: it counter-zooms so the bar, its logo, tabs, settings and window buttons keep their physical pixel size at
+     every layout scale, while the page below scales. --tx-topbar-space is the room the fixed bar takes in page
+     coordinates (the pages' top offset); 48px unscaled. */
+  --tx-layout-scale: 1;
+  --tx-topbar-space: calc(var(--tx-topbar-height) / var(--tx-layout-scale, 1));
+}
+
 .talyx-topbar {
   --talyx-logo-size: 28px;
   --talyx-window-button: 46px;
@@ -18,6 +27,7 @@
   align-items: center;
   height: var(--tx-topbar-height);
   margin-bottom: calc(-1 * var(--tx-topbar-height));
+  zoom: calc(1 / var(--tx-layout-scale, 1));
   min-width: 0;
   padding-left: var(--tx-space-2-half);
   background: linear-gradient(180deg, color-mix(in srgb, var(--tx-bg) 55%, transparent), color-mix(in srgb, var(--tx-bg) 20%, transparent));
@@ -245,14 +255,14 @@
    A workspace doesn't scroll: under its bar is the same warm light, so the bar looks the same in both places. */
 #talyx-layout-manager-candidate div.product {
   overflow: clip;
-  background: radial-gradient(circle at 50% calc(-3 * var(--tx-topbar-height)), var(--tx-ember-backdrop), var(--tx-clear) calc(10 * var(--tx-topbar-height))), var(--tx-bg);
+  background: radial-gradient(circle at 50% calc(-3 * var(--tx-topbar-space)), var(--tx-ember-backdrop), var(--tx-clear) calc(10 * var(--tx-topbar-space))), var(--tx-bg);
 }
 #talyx-layout-manager-candidate .product > main > .screen > :is(.manager-shell, .news-shell) {
-  border-top: var(--tx-topbar-height) solid transparent;
+  border-top: var(--tx-topbar-space) solid transparent;
 }
 #talyx-layout-manager-candidate[data-screen="workspace"] .product > main {
   box-sizing: border-box;
-  padding-top: var(--tx-topbar-height);
+  padding-top: var(--tx-topbar-space);
 }
 
 @media (prefers-reduced-motion: reduce) {

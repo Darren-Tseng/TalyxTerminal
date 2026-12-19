@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { LineStyle } from "lightweight-charts";
 import { BrokenLineSeries, areAdjacentBrokenPoints, safeBarX, type BrokenLinePoint } from "./brokenLine";
 import { ChartView, UNION_AXIS_SPANS, clampNonNegativeScaleMargins, seriesWindow, shouldRestoreNormalBarSpacing, unionAxisWithinCap, windowNeedsRefresh } from "./ChartView";
-import { FUTURE_AHEAD } from "./chartViewScale";
+import { FUTURE_AHEAD, crosshairVisibilityFor, cursorModeOf, effectiveCrosshairOptions } from "./chartViewScale";
 import { lastPriceLabel } from "./chartViewOverlays";
 import { ChartNavigationController } from "./chartViewNavigation";
 import { onScreen } from "./drawingLayer";
@@ -192,6 +192,157 @@ describe("ChartView navigation, barcolor, scale margins, and custom series", () 
     expect(appliedOpts[appliedOpts.length - 1]).toEqual({ crosshair: { horzLine: { visible: true, labelVisible: true } } });
 
     nav.dispose();
+  });
+
+  it("cursor modes map to crosshair line/label visibility, OS pointer hiding and the dot overlay", () => {
+    expect(cursorModeOf("dot")).toBe("dot");
+    expect(cursorModeOf("arrow")).toBe("arrow");
+    expect(cursorModeOf("bogus")).toBe("crosshair");
+    expect(cursorModeOf(undefined)).toBe("crosshair");
+    expect(crosshairVisibilityFor("crosshair")).toEqual({
+      vertLine: { visible: true, labelVisible: true }, horzLine: { visible: true, labelVisible: true }, hidesPointer: true, dot: false,
+    });
+    expect(crosshairVisibilityFor("horizontal")).toEqual({
+      vertLine: { visible: false, labelVisible: false }, horzLine: { visible: true, labelVisible: true }, hidesPointer: true, dot: false,
+    });
+    expect(crosshairVisibilityFor("vertical")).toEqual({
+      vertLine: { visible: true, labelVisible: true }, horzLine: { visible: false, labelVisible: false }, hidesPointer: true, dot: false,
+    });
+    expect(crosshairVisibilityFor("dot")).toEqual({
+      vertLine: { visible: false, labelVisible: false }, horzLine: { visible: false, labelVisible: false }, hidesPointer: true, dot: true,
+    });
+    expect(crosshairVisibilityFor("arrow")).toEqual({
+      vertLine: { visible: false, labelVisible: false }, horzLine: { visible: false, labelVisible: false }, hidesPointer: false, dot: false,
+    });
+    // Synced-crosshair suppression only hides the horizontal line; it never re-shows a line the mode hides.
+    expect(effectiveCrosshairOptions("horizontal", true).horzLine).toEqual({ visible: false, labelVisible: false });
+    expect(effectiveCrosshairOptions("horizontal", true).vertLine).toEqual({ visible: false, labelVisible: false });
+    expect(effectiveCrosshairOptions("vertical", false).horzLine).toEqual({ visible: false, labelVisible: false });
+    expect(effectiveCrosshairOptions("vertical", false).vertLine).toEqual({ visible: true, labelVisible: true });
+  });
+
+  it("keeps mode-hidden crosshair lines hidden across pointer moves and synced-crosshair suppression, then restores them", () => {
+    const appliedOpts: unknown[] = [];
+    let crosshairCb: ((param: unknown) => void) | null = null;
+    const listeners = new Map<string, EventListener>();
+    const timeScale = {
+      getVisibleLogicalRange: () => ({ from: 0, to: 10 }),
+      setVisibleLogicalRange: () => undefined,
+      subscribeVisibleLogicalRangeChange: () => undefined,
+      unsubscribeVisibleLogicalRangeChange: () => undefined,
+      options: () => ({ barSpacing: 8 }),
+      applyOptions: () => undefined,
+      width: () => 400,
+    };
+    const chart = {
+      timeScale: () => timeScale,
+      subscribeCrosshairMove: (cb: (param: unknown) => void) => { crosshairCb = cb; },
+      unsubscribeCrosshairMove: () => undefined,
+      applyOptions: (opts: unknown) => appliedOpts.push(opts),
+      setCrosshairPosition: () => undefined,
+      clearCrosshairPosition: () => undefined,
+    };
+    const bars = {
+      time: [1000, 2000, 3000],
+      closeTime: [1999, 2999, 3999],
+      open: [100, 105, 110], high: [106, 112, 115], low: [98, 102, 108], close: [104, 110, 112], volume: [1, 1, 1],
+    };
+    const main = { priceToCoordinate: (p: number) => 200 - (p - 100) * 10 };
+    const timeMap = new TimeMap(bars, { kind: "continuous", step: 1000 });
+    const element = {
+      addEventListener: (type: string, fn: EventListener) => listeners.set(type, fn),
+      removeEventListener: (type: string) => listeners.delete(type),
+      clientWidth: 400,
+    } as unknown as HTMLElement;
+    const nav = new ChartNavigationController({
+      element, chart: chart as never, getMain: () => main as never, getBars: () => bars,
+      getTimeMap: () => timeMap, getType: () => "candles", getBox: () => null, getApplied: () => 3,
+      getOrigin: () => 0, getPricePaneHeight: () => 200, setAutoScale: () => undefined,
+    });
+
+    // Horizontal cursor: only the vertical line goes away (the horizontal line was already shown).
+    nav.setCursorMode("horizontal");
+    expect(appliedOpts).toEqual([{ crosshair: { vertLine: { visible: false, labelVisible: false } } }]);
+    // Pointer enters and moves: the hidden vertical line must stay hidden.
+    listeners.get("pointerenter")!(new Event("pointerenter"));
+    crosshairCb!({ point: { x: 10, y: 20 }, logical: 1, time: 2000, paneIndex: 0, sourceEvent: {} });
+    expect(appliedOpts).toHaveLength(1);
+
+    // Vertical cursor: vertical line returns, horizontal line is hidden; synced crosshair without a price keeps it hidden.
+    nav.setCursorMode("vertical");
+    expect(appliedOpts.at(-1)).toEqual({ crosshair: {
+      horzLine: { visible: false, labelVisible: false }, vertLine: { visible: true, labelVisible: true },
+    } });
+    const afterVertical = appliedOpts.length;
+    nav.showCrosshairAt(2000, { price: null, hideHorzWithoutPrice: true });
+    listeners.get("pointerenter")!(new Event("pointerenter"));
+    crosshairCb!({ point: { x: 10, y: 20 }, logical: 1, time: 2000, paneIndex: 0, sourceEvent: {} });
+    expect(appliedOpts).toHaveLength(afterVertical);
+
+    // Dot mode: both lines hidden (the horizontal line is already hidden by vertical mode, so only the vertical line changes).
+    nav.setCursorMode("dot");
+    expect(appliedOpts.at(-1)).toEqual({ crosshair: { vertLine: { visible: false, labelVisible: false } } });
+    const afterDot = appliedOpts.length;
+    nav.showCrosshairAt(2000, { price: 107.5, hideHorzWithoutPrice: true });
+    listeners.get("pointerenter")!(new Event("pointerenter"));
+    expect(appliedOpts).toHaveLength(afterDot);
+
+    // Arrow mode is the same hidden-line state and adds no patch; crosshair mode brings both lines and labels back.
+    nav.setCursorMode("arrow");
+    expect(appliedOpts).toHaveLength(afterDot);
+    crosshairCb!({ point: { x: 10, y: 20 }, logical: 1, time: 2000, paneIndex: 0, sourceEvent: {} });
+    expect(appliedOpts).toHaveLength(afterDot);
+    nav.setCursorMode("crosshair");
+    expect(appliedOpts.at(-1)).toEqual({ crosshair: {
+      horzLine: { visible: true, labelVisible: true }, vertLine: { visible: true, labelVisible: true },
+    } });
+    nav.dispose();
+  });
+
+  it("ChartView.setCursorMode hides the OS pointer, moves the nav mode and shows the dot only in Dot mode when idle", () => {
+    const attrs = new Map<string, string>();
+    const dotStyle = { display: "", transform: "" };
+    const navModes: string[] = [];
+    const view = Object.assign(Object.create(ChartView.prototype) as ChartView, {
+      cursorMode: "crosshair",
+      dotSuppressed: false,
+      pointerPosition: { x: 40, y: 50 },
+      cursorDot: { style: dotStyle } as unknown as HTMLElement,
+      element: {
+        setAttribute: (name: string, value: string) => attrs.set(name, value),
+        removeAttribute: (name: string) => attrs.delete(name),
+      } as unknown as HTMLElement,
+      nav: { setCursorMode: (mode: string) => navModes.push(mode) },
+    });
+
+    view.setCursorMode("crosshair");
+    expect(attrs.get("data-cursor-mode")).toBe("crosshair");
+    expect(dotStyle.display).toBe("none");
+    expect(navModes).toEqual(["crosshair"]);
+
+    view.setCursorMode("dot");
+    expect(attrs.get("data-cursor-mode")).toBe("dot");
+    expect(dotStyle.display).toBe("block");
+    expect(dotStyle.transform).toBe("translate3d(40px, 50px, 0)");
+
+    // A drawing tool/eraser/pointing gesture suppresses the dot; leaving that state restores it.
+    view.setPointerDotSuppressed(true);
+    expect(dotStyle.display).toBe("none");
+    view.setPointerDotSuppressed(false);
+    expect(dotStyle.display).toBe("block");
+
+    // Arrow mode leaves the OS pointer alone (no data attribute) and hides the dot.
+    view.setCursorMode("arrow");
+    expect(attrs.has("data-cursor-mode")).toBe(false);
+    expect(dotStyle.display).toBe("none");
+    // Horizontal and vertical modes still hide the OS pointer.
+    view.setCursorMode("horizontal");
+    expect(attrs.get("data-cursor-mode")).toBe("horizontal");
+    expect(dotStyle.display).toBe("none");
+    view.setCursorMode("vertical");
+    expect(attrs.get("data-cursor-mode")).toBe("vertical");
+    expect(dotStyle.display).toBe("none");
+    expect(navModes).toEqual(["crosshair", "dot", "arrow", "horizontal", "vertical"]);
   });
 
   it("passes historicalUpdate=true for historical bars in repaintBars and protects hollow_candles and footprint canvas mode", () => {

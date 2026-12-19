@@ -12,10 +12,13 @@ import {
   computeAnchoredRange,
   computeWheelRange,
   footprintInitialSpacing,
+  effectiveCrosshairOptions,
   leftRunwaySlots,
   logicalOfRow,
   rowOfLogical,
   shouldRestoreNormalBarSpacing,
+  type CrosshairLineVisibility,
+  type CursorMode,
   type TimeWindow,
   type WheelRangeState,
 } from "./chartViewScale";
@@ -183,8 +186,13 @@ export class ChartNavigationController {
   private preFootprintSpacing: number | null = null;
   /** Wheel zoom sensitivity against standard speed (`wheelZoomSensitivity`, default 1.0). */
   private wheelZoom = DEFAULT_WHEEL_ZOOM;
+  /** The cursor mode's crosshair lines (ChartView.setCursorMode); the drawn crosshair is the pointer unless arrow. */
+  private cursorMode: CursorMode = "crosshair";
   /** True while synced crosshair temporarily hides the horizontal line & price label (non-comparable or off-screen price). */
   private horzLineSuppressed = false;
+  /** The line visibility last written to the chart (the engine starts with both lines and labels shown). */
+  private appliedHorz: CrosshairLineVisibility = { visible: true, labelVisible: true };
+  private appliedVert: CrosshairLineVisibility = { visible: true, labelVisible: true };
 
   constructor(private readonly host: NavigationHost) {
     const { chart, element } = host;
@@ -212,14 +220,36 @@ export class ChartNavigationController {
   }
 
   private readonly onPointerEnter = () => {
-    this.setHorzLineVisible(true);
+    this.setHorzLineSuppressed(false);
   };
 
-  private setHorzLineVisible(visible: boolean): void {
-    const suppressed = !visible;
+  /** The cursor mode changed: redraw the crosshair lines/labels the mode allows (suppression still applies to the horizontal line). */
+  setCursorMode(mode: CursorMode): void {
+    if (mode === this.cursorMode) return;
+    this.cursorMode = mode;
+    this.applyCrosshairVisibility();
+  }
+
+  private setHorzLineSuppressed(suppressed: boolean): void {
     if (suppressed === this.horzLineSuppressed) return;
     this.horzLineSuppressed = suppressed;
-    this.host.chart.applyOptions({ crosshair: { horzLine: { visible, labelVisible: visible } } });
+    this.applyCrosshairVisibility();
+  }
+
+  /** Write only the lines whose visibility changed, so a mode's hidden line is never re-shown by pointer/sync events. */
+  private applyCrosshairVisibility(): void {
+    const next = effectiveCrosshairOptions(this.cursorMode, this.horzLineSuppressed);
+    const patch: { horzLine?: CrosshairLineVisibility; vertLine?: CrosshairLineVisibility } = {};
+    if (next.horzLine.visible !== this.appliedHorz.visible || next.horzLine.labelVisible !== this.appliedHorz.labelVisible) {
+      patch.horzLine = next.horzLine;
+    }
+    if (next.vertLine.visible !== this.appliedVert.visible || next.vertLine.labelVisible !== this.appliedVert.labelVisible) {
+      patch.vertLine = next.vertLine;
+    }
+    if (!patch.horzLine && !patch.vertLine) return;
+    if (patch.horzLine) this.appliedHorz = { ...patch.horzLine };
+    if (patch.vertLine) this.appliedVert = { ...patch.vertLine };
+    this.host.chart.applyOptions({ crosshair: patch });
   }
 
   /** Chart settings › Wheel zoom sensitivity (0.1 to 3.0; 1 is the standard speed). */
@@ -562,7 +592,7 @@ export class ChartNavigationController {
   };
 
   private readonly crosshair = (param: MouseEventParams<number>) => {
-    if (param.sourceEvent !== undefined) this.setHorzLineVisible(true);
+    if (param.sourceEvent !== undefined) this.setHorzLineSuppressed(false);
     const applied = this.host.getApplied();
     // The readout is one space for every producer: a global row. The pointer path gives a logical index, the programmatic
     // one (`showCrosshairAt`) already has a row, and both must reach `store.hover` as the row into `feed.bars`.
@@ -643,10 +673,10 @@ export class ChartNavigationController {
     const canPlace = canTime && Number.isFinite(targetPrice)
       && (targetCoord !== null || main.priceToCoordinate(targetPrice) !== null);
     if (!canPlace) {
-      this.setHorzLineVisible(true);
+      this.setHorzLineSuppressed(false);
       this.host.chart.clearCrosshairPosition();
     } else {
-      this.setHorzLineVisible(showHorz);
+      this.setHorzLineSuppressed(!showHorz);
       this.host.chart.setCrosshairPosition(targetPrice, bars.time[index], main);
     }
     for (const listener of this.readoutListeners) listener(canPlace ? index : null);
