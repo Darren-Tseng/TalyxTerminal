@@ -1011,7 +1011,7 @@ class PineEngine:
         except TimeoutError:
             if worker.state()[0] == "ok":
                 worker.silent_restart = True
-                worker.process.kill()
+                await worker.process.kill()
             return {"error": t("Smoke run timed out after {seconds} seconds", seconds=f"{timeout:.0f}"), "line": None, "timeout": True}
         except (WorkerGone, OSError, AssertionError, ValueError) as error:
             return {"error": str(error) or t("The indicator process stopped during smoke run"), "line": None}
