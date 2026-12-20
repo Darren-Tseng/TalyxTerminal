@@ -8,7 +8,8 @@ import type {
 import type { CanvasRenderingTarget2D } from "fancy-canvas";
 import { contrastInk } from "@talyx/sdk";
 import type { ContractTypes as MarketTypes } from "../../../market/public/ts/types";
-import { withAlpha, type ChartColors } from "./theme";
+import { isDarkHex, withAlpha } from "./color";
+import type { ChartColors } from "./theme";
 import { upperBound, type FutureBars } from "./timeMap";
 import { isDailyOrLonger } from "../chart/timeframes";
 import type { EventMarksSettings } from "../wire";
@@ -108,14 +109,6 @@ function markColor(mark: "D" | "S" | "E" | "M", colors: ChartColors): string {
     case "E": return colors.accent;
     case "M": return colors.down;
   }
-}
-
-function isDarkHex(hex: string): boolean {
-  const m = /^#?([0-9a-f]{6})/i.exec(hex.trim());
-  if (!m) return true;
-  const v = parseInt(m[1], 16);
-  const lum = 0.299 * ((v >> 16) & 255) + 0.587 * ((v >> 8) & 255) + 0.114 * (v & 255);
-  return lum < 140;
 }
 
 export class EventMarksPrimitive implements ISeriesPrimitive<number> {
@@ -273,6 +266,8 @@ export interface EventBucketContext {
   future?: FutureBars | null;
   /** Reference "now" UTC ms (defaults to Date.now(); injectable for deterministic tests). */
   nowMs?: number;
+  /** Replay observation cutoff UTC ms; rejects all events strictly after this instant and disables future whitespace projection. */
+  cutoffMs?: number | null;
 }
 
 /** Whether 3-star macro (M) marks are shown: off by default on equities, on by default for all other asset classes. */
@@ -410,7 +405,8 @@ export function bucketEventsToBars(
   const dailyOrLonger = context?.timeframe
     ? isDailyOrLonger(context.timeframe)
     : (isSessionDaily || fallbackDaily || lastSpan >= SESSION_DAILY_MAX_MS);
-  const nowMs = context?.nowMs ?? Date.now();
+  const cutoffMs = context?.cutoffMs ?? null;
+  const nowMs = cutoffMs ?? context?.nowMs ?? Date.now();
   const todayUtcStart = Math.floor(nowMs / DAY_MS) * DAY_MS;
   const lastBarDayUtc = Math.floor(lastStart / DAY_MS) * DAY_MS;
   const macroDailyCutoffMs = todayUtcStart >= lastBarDayUtc && todayUtcStart <= lastEnd + 3 * DAY_MS
@@ -418,6 +414,7 @@ export function bucketEventsToBars(
     : lastBarDayUtc;
 
   const findFutureBarTime = (eventMs: number): number | null => {
+    if (cutoffMs !== null) return null;
     const future = context?.future;
     if (!future) return null;
     if (future.kind === "continuous") {
@@ -468,6 +465,7 @@ export function bucketEventsToBars(
 
     const ms = Date.parse(ev.time);
     if (!Number.isFinite(ms)) continue;
+    if (cutoffMs !== null && ms > cutoffMs) continue;
     const barTime = findBarTime(ms);
     if (barTime === null) continue;
 

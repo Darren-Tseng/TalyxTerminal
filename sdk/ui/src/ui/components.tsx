@@ -21,7 +21,7 @@ import * as TabsPrimitive from "@radix-ui/react-tabs";
 import * as ToastPrimitive from "@radix-ui/react-toast";
 import * as TooltipPrimitive from "@radix-ui/react-tooltip";
 import { TxIcon, type IconName } from "./icons";
-import { installUiStyles } from "./inject";
+import { documentZoomScale as readDocumentZoomScale, installUiStyles } from "./inject";
 import { findOverlayRoot, TxOverlayProvider, useOverlayContainer, useModalContainer } from "./overlay";
 import { useDialogFocus } from "./focus";
 import { tokenValue } from "./theme";
@@ -304,7 +304,7 @@ export function TxPopover({ open, onOpenChange, trigger, anchor, children, label
   return <PopoverPrimitive.Root open={open} onOpenChange={onOpenChange}>
     {anchor ? <PopoverPrimitive.Anchor virtualRef={{ current: anchor }} /> : <PopoverPrimitive.Trigger asChild>{trigger}</PopoverPrimitive.Trigger>}
     <PopoverPrimitive.Portal container={container}><PopoverPrimitive.Content {...focus} className={join("tx-root tx-popover tx-glass", className)}
-      aria-label={label} data-size={size} side={side} align={align} sideOffset={4} tabIndex={-1}
+      aria-label={label} data-size={size} side={side} align={align} sideOffset={4} collisionPadding={8} tabIndex={-1}
       onCloseAutoFocus={event => { if (anchor) { event.preventDefault(); anchor.focus(); } else focus.onCloseAutoFocus?.(event); }}>{children}</PopoverPrimitive.Content></PopoverPrimitive.Portal>
   </PopoverPrimitive.Root>;
 }
@@ -682,7 +682,7 @@ export function TxMenu({ label, trigger, items, align = "start", preview = false
         onClick={() => { setOpen(false); cancelClose(); item.onSelect(); }}><MenuItemContent item={item} /></button>
     </Fragment>)}</PopoverPrimitive.Content></PopoverPrimitive.Portal>
   </PopoverPrimitive.Root>;
-  return <DropdownMenuPrimitive.Root open={open} modal={false} onOpenChange={value => { cancelClose(); setOpen(value); if (!value) pinned.current = false; }}>
+  return <DropdownMenuPrimitive.Root open={open} modal={false} onOpenChange={value => { cancelClose(); setOpen(value); if (!value) { pinned.current = false; openedByKeyboard.current = false; } }}>
     <MenuCatcher open={open} container={container} />
     <DropdownMenuPrimitive.Trigger
       ref={opener}
@@ -697,6 +697,7 @@ export function TxMenu({ label, trigger, items, align = "start", preview = false
         ref={content} className="tx-root tx-menu tx-glass" align={align} sideOffset={floatGap()} aria-label={label} aria-labelledby={undefined}
         onPointerEnter={cancelClose}
         onPointerLeave={closeLater}
+        onPointerMove={() => { openedByKeyboard.current = false; }}
         // Focus goes back to the button however the menu closed, a press outside included (Radix gives it back only when
         // nothing outside was touched), unless the chosen item moved it on (a dialog it opened has its field focused).
         onCloseAutoFocus={event => {
@@ -705,14 +706,16 @@ export function TxMenu({ label, trigger, items, align = "start", preview = false
           if (!active || active === document.body || content.current?.contains(active)) opener.current?.focus({ preventScroll: true });
         }}
         onFocus={event => {
-          // Radix focuses the menu on open and, when it was opened from the
-          // keyboard, moves on to the first row with its shadow-unaware
-          // helper. Taking that step here (and preventing Radix's) gives the
-          // same result inside a shadow root.
-          const first = menuRows(content.current)[0];
-          if (event.target !== event.currentTarget || !openedByKeyboard.current || !first) return;
+          // Radix focuses the menu on open and again when the pointer leaves an
+          // item (crossing separators, disabled rows, padding, or leaving the
+          // menu). Prevent Radix's shadow-unaware RovingFocusGroup entry helper
+          // every time, and only advance to the first row once when opened from
+          // the keyboard.
+          if (event.target !== event.currentTarget) return;
           event.preventDefault();
-          first.focus({ preventScroll: true });
+          if (!openedByKeyboard.current) return;
+          openedByKeyboard.current = false;
+          menuRows(content.current)[0]?.focus({ preventScroll: true });
         }}
         onKeyDown={event => { if (event.target === event.currentTarget) moveMenuFocus(event, -1); }}
       >
@@ -783,9 +786,13 @@ export function TxContextMenu({ open, onOpenChange, point, label, items }: TxCon
       <DropdownMenuPrimitive.Content ref={content} className="tx-root tx-menu tx-glass"
         aria-label={label} aria-labelledby={undefined} align="start" sideOffset={0}
         onFocus={event => {
-          if (event.target !== event.currentTarget) return;
-          const first = menuRows(content.current)[0];
-          if (first) { event.preventDefault(); first.focus({ preventScroll: true }); }
+          // Keep focus on the menu container on open and when Radix's
+          // onItemLeave returns focus to it (crossing separators, disabled
+          // rows, padding, or leaving the menu). Preventing Radix's
+          // RovingFocusGroup entry helper avoids both highlight jumps back to
+          // item 0 and its shadow-unaware focusFirst loop; keyboard navigation
+          // enters via moveMenuFocus below.
+          if (event.target === event.currentTarget) event.preventDefault();
         }}
         onKeyDown={event => { if (event.target === event.currentTarget) moveMenuFocus(event, -1); }}
         onCloseAutoFocus={event => {
@@ -863,11 +870,7 @@ function dragOnControl(target: EventTarget | null): boolean {
 
 /** CSS root zoom scale in browser dev preview (1 in native WebView2 where ZoomFactor scales the viewport). */
 function documentZoomScale(): number {
-  if (typeof document === "undefined") return 1;
-  const root = document.documentElement;
-  if (!root.hasAttribute("data-ui-scale")) return 1;
-  const parsed = Number.parseFloat(root.style.getPropertyValue("--tx-ui-scale"));
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+  return typeof document === "undefined" ? 1 : readDocumentZoomScale(document);
 }
 
 /** The title row of a draggable dialog carries the pointer handlers and a drag-handle marker (CSS gives it the grab
@@ -978,14 +981,15 @@ function useDialogDrag(enabled: boolean, open: boolean) {
 }
 
 /** The same surface is used in Radix overlays and the design specimen. */
-export function TxDialogSurface({ title, children, footer, headProps, headRef }: {
-  title: ReactNode; children?: ReactNode; footer?: ReactNode;
+export function TxDialogSurface({ title, tabs, children, footer, headProps, headRef }: {
+  title: ReactNode; tabs?: ReactNode; children?: ReactNode; footer?: ReactNode;
   /** Attributes of the title row: a draggable dialog puts its pointer handlers and the drag-handle marker here. */
   headProps?: HTMLAttributes<HTMLDivElement>;
   headRef?: Ref<HTMLDivElement>;
 }) {
   return <>
     <div ref={headRef} className="tx-dialog-head" {...headProps}>{title}</div>
+    {tabs && <div className="tx-dialog-tabs">{tabs}</div>}
     <div className="tx-dialog-body">{children}</div>
     <div className="tx-dialog-foot">{footer}</div>
   </>;
@@ -1002,12 +1006,14 @@ export function TxSheetSurface({ title, actions, close, tabs, footer, children }
   </>;
 }
 
-export function TxDialog({ open, onOpenChange, title, children, footer, label, className, style, size = "compact", preview = false, dim = true, draggable = false }: {
+export function TxDialog({ open, onOpenChange, title, tabs, children, footer, label, className, style, size = "compact", preview = false, dim = true, draggable = false }: {
   open: boolean;
   /** false: the page behind stays as it is (settings dialogs whose changes preview on the chart behind). */
   dim?: boolean;
   onOpenChange: (open: boolean) => void;
   title: string;
+  /** Pinned tab strip between the title row and the scrolling body. */
+  tabs?: ReactNode;
   children?: ReactNode;
   footer?: ReactNode;
   /** Accessible name when no visible title is rendered. */
@@ -1028,7 +1034,7 @@ export function TxDialog({ open, onOpenChange, title, children, footer, label, c
   const dragging = draggable && drag.dragging;
   if (preview) return open ? <div className={join("tx-root tx-dialog tx-glass", className)} style={frameStyle} data-size={size} data-preview=""
     data-draggable={draggable ? "" : undefined} data-dragging={dragging ? "" : undefined} aria-label={title}>
-    <TxDialogSurface title={title} footer={footer} headProps={drag.headProps} headRef={drag.headRef}>{children}</TxDialogSurface>
+    <TxDialogSurface title={title} tabs={tabs} footer={footer} headProps={drag.headProps} headRef={drag.headRef}>{children}</TxDialogSurface>
   </div> : null;
   return <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
     {ready && <DialogPrimitive.Portal container={container}>
@@ -1040,6 +1046,7 @@ export function TxDialog({ open, onOpenChange, title, children, footer, label, c
         aria-label={title || label} aria-describedby={undefined}>
         <TxOverlayProvider container={container ?? null}>
           <TxDialogSurface title={<DialogPrimitive.Title>{title}</DialogPrimitive.Title>}
+            tabs={tabs}
             footer={footer ?? <DialogPrimitive.Close asChild><TxButton variant="primary" size="sm">{t("Close")}</TxButton></DialogPrimitive.Close>}
             headProps={drag.headProps} headRef={drag.headRef}
           >{children}</TxDialogSurface>

@@ -11,6 +11,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import hashlib
+import logging
 import shutil
 from collections.abc import Callable
 from pathlib import Path
@@ -43,6 +44,7 @@ from .engine import Definition, Instance, PineEngine, series_unavailable
 from .history import FIELDS as PINE_FIELDS
 from .symbols import split_symbol
 
+LOG = logging.getLogger(__name__)
 BUILTIN = Path(__file__).parents[1] / "builtin"
 INTRABARS = 200_000  # bars a request.security feed holds at most: TradingView's lower-timeframe limit
 ALERT_CONDITION = "alertcondition:"  # the worker's row key prefix for an alertcondition's value
@@ -204,6 +206,9 @@ class PineLink:
         self.users = 0
         self.fed = 0
         self.last: dict | None = None
+        self._pending_replace = False
+        self._replace_handle = None
+        self._closed = False
         feed.listeners.append(self)
         if feed.ready.is_set():
             self.on_replaced(feed)
@@ -220,21 +225,64 @@ class PineLink:
         return closed, pine_bar(feed.columns, closed) if feed.confirmed else None
 
     def on_replaced(self, feed) -> None:
-        closed, forming = self.split()
-        columns = {name: feed.columns[name][:closed] for name in PINE_FIELDS}
-        self.engine.set_series(
-            feed.key,
-            feed.syminfo,
-            columns,
-            forming,
-            whole=feed.raw.whole.is_set(),
-            replay=bool(getattr(feed.raw, "replay", False)),
-            forming_seq=getattr(feed, "forming_seq", None) if not feed.projected and feed.forming is not None else None,
-        )
+        # Coalesce replaces landing in the same event-loop pass (a backfill's replace plus the
+        # reach-back replace that follows it): the worker restarts every script from scratch on
+        # set_series, so only the final snapshot is worth sending. Appends and forming ticks
+        # arriving while one is pending fold into that snapshot (see _flush_replace).
+        if self._closed or self._pending_replace:
+            return
+        self._pending_replace = True
+        try:
+            self._replace_handle = asyncio.get_running_loop().call_soon(self._flush_replace)
+        except RuntimeError:
+            self._flush_replace()
+
+    def flush_pending(self) -> None:
+        """Send a coalesced replace now: attaching an instance reads the series from the engine,
+        which only exists once set_series has run."""
+        if self._pending_replace:
+            if self._replace_handle is not None:
+                self._replace_handle.cancel()
+                self._replace_handle = None
+            self._pending_replace = False
+            self._flush_replace()
+
+    def _flush_replace(self) -> None:
+        self._pending_replace = False
+        self._replace_handle = None
+        if self._closed:
+            return
+        try:
+            feed = self.feed
+            closed, forming = self.split()
+            columns = {name: feed.columns[name][:closed] for name in PINE_FIELDS}
+            raw = feed.raw
+            replay = bool(getattr(raw, "replay", False))
+            replay_end = None
+            if replay and isinstance(getattr(raw, "all", None), dict):
+                all_closes = raw.all.get("closeTime") or raw.all.get("time") or ()
+                if all_closes:
+                    replay_end = all_closes[-1]
+            self.engine.set_series(
+                feed.key,
+                feed.syminfo,
+                columns,
+                forming,
+                whole=raw.whole.is_set(),
+                replay=replay,
+                historical=bool(getattr(raw, "has_more_after", False) or getattr(raw, "_historical", False)),
+                forming_seq=getattr(feed, "forming_seq", None) if not feed.projected and feed.forming is not None else None,
+                end=replay_end,
+            )
+        except Exception:  # noqa: BLE001 -- a deferred flush has no Feed.notify to isolate it
+            LOG.exception("Pine link could not send %s's window to the engine", self.feed.key)
+            return
         self.fed = closed
         self.last = pine_bar(feed.columns, closed - 1) if closed else None
 
     def on_appended(self, feed, count: int) -> None:
+        if self._pending_replace:
+            return  # folded into the pending replace's snapshot
         start = max(0, len(feed.columns["time"]) - count)
         rows = [pine_bar(feed.columns, index) for index in range(start, len(feed.columns["time"]))]
         if rows:
@@ -242,6 +290,8 @@ class PineLink:
         self.fed = len(feed.columns["time"])
 
     def on_forming(self, feed) -> None:
+        if self._pending_replace:
+            return
         if not feed.projected and feed.forming is not None:
             self.engine.bar(
                 feed.key,
@@ -251,6 +301,8 @@ class PineLink:
             )
 
     def on_spliced(self, feed, start: int) -> None:
+        if self._pending_replace:
+            return  # the pending replace's snapshot is taken from the spliced columns
         closed, forming = self.split()
         if closed < self.fed or self.fed and pine_bar(feed.columns, self.fed - 1) != self.last:
             self.on_replaced(feed)
@@ -270,6 +322,11 @@ class PineLink:
         pass
 
     def close(self) -> None:
+        self._closed = True
+        if self._replace_handle is not None:
+            self._replace_handle.cancel()
+            self._replace_handle = None
+        self._pending_replace = False
         self.feed.listeners.remove(self)
         self.engine.drop_series(self.feed.key)
 
@@ -400,15 +457,23 @@ class Indicators:
         self.native = NativeOrderFlowManager()
         self.derived = NativeDerivedManager(hub.market)
         engine.supply = self.supply
+        engine.supply_scoped = self.supply_scoped
 
     def supply(self, symbol: str, timeframe: str, start: int | None) -> Callable[[], None]:
         task = asyncio.ensure_future(self.follow_secondary(symbol, timeframe, start))
         return task.cancel
 
-    async def follow_secondary(self, symbol: str, timeframe: str, start: int | None) -> None:
+    def supply_scoped(self, scope: str, symbol: str, timeframe: str,
+                      start: int | None, end: int | None) -> Callable[[], None]:
+        task = asyncio.ensure_future(self.follow_secondary(symbol, timeframe, start, scope=scope, end=end))
+        return task.cancel
+
+    async def follow_secondary(self, symbol: str, timeframe: str, start: int | None, *,
+                               scope: str = "", end: int | None = None) -> None:
         """A feed a script reads, from ``start`` (its chart's first bar) on: intrabars of a long window
-        go back that far, up to ``INTRABARS``."""
-        need = (symbol, timeframe)
+        go back that far, up to ``INTRABARS``. When ``scope`` / ``end`` are set (historical or replay
+        window), reads are bounded and strictly isolated from shared live feeds."""
+        need = (scope, symbol, timeframe) if scope else (symbol, timeframe)
         market = self.hub.market
         clean_symbol = symbol.split("\x1f", 1)[0]
         derived = derived_of(clean_symbol)
@@ -451,7 +516,7 @@ class Indicators:
                         if periods and series_timeframe not in periods:
                             derived_tf = matched.get("defaultTimeframe") or periods[0]
                     feed = PointsFeed(market, instrument, derived[1], series_timeframe, failed,
-                                      derived_timeframe=derived_tf)
+                                      derived_timeframe=derived_tf, start_ms=start, end_ms=end)
                     await feed.open()
                     await feed.ready.wait()
                 else:
@@ -461,14 +526,15 @@ class Indicators:
                     if derived and derived[1] in PRICE_SUFFIXES and instrument["marketType"] not in ("swap", "future"):
                         raise ContractError("unsupported", t("Market has mark and index prices for futures and perpetual contracts only"))
                     if points:  # Market's open interest or funding as bars (derived.py); it fails through ``failed``
-                        feed = PointsFeed(market, instrument, derived[1], series_timeframe, failed)
+                        feed = PointsFeed(market, instrument, derived[1], series_timeframe, failed,
+                                          start_ms=start, end_ms=end)
                         await feed.open()
                         await feed.ready.wait()  # start with the first points; the completed window replaces them
                     else:  # bars: last price, or the contract's mark or index price
                         basis = PRICE_SUFFIXES[derived[1]] if derived else None
                         feed = await self.hub.acquire(instrument, market.default_series(instrument, series_timeframe,
                                                                                         price_basis=basis),
-                                                      start=start, cap=INTRABARS)
+                                                      start=start, end=end, cap=INTRABARS)
             except ContractError as error:
                 failed(error.message)
                 return
@@ -518,6 +584,7 @@ class Indicators:
             link = self.links.get(feed.key) or PineLink(feed, self.engine)
             self.links[feed.key] = link
         link.users += 1
+        link.flush_pending()
         try:
             return await self.engine.attach(feed.key, definition, params, listener, signals=signals, isolated=isolated)
         except BaseException:

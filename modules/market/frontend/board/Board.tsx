@@ -1,6 +1,6 @@
 /* The live Market panel: Markets (Global, A-shares [Overview/Sectors/Dragon-Tiger], US, HK, Crypto),
    Watchlists, Screener, Events, and Data (Library/Sources/Get data & recording). */
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
   ModuleContextProvider, TxButton, TxIcon, TxIconButton, TxSearch, TxSegmented, TxTabs, type Json,
 } from "@talyx/sdk";
@@ -15,7 +15,7 @@ import { boardStyles } from "./styles";
 import { CnLhb } from "./CnLhb";
 import { CnSectors } from "./CnSectors";
 import { CryptoPage, type CryptoStart } from "./CryptoPage";
-import { BoardDownloadContext, type DownloadSymbolTarget } from "./Detail";
+import { BoardDetailModeContext, BoardDownloadContext, type DownloadSymbolTarget } from "./Detail";
 import { Events } from "./Events";
 import { GlobalPage, type GlobalEditHandle } from "./GlobalPage";
 import { HkPage } from "./HkPage";
@@ -149,6 +149,8 @@ export function Board({ start, initialRoute = null, registerRoute, onStateChange
   const [savingGlobal, setSavingGlobal] = useState(false);
   const [globalSaveErr, setGlobalSaveErr] = useState<string | null>(null);
   const [downloadTarget, setDownloadTarget] = useState<DownloadSymbolTarget | null>(null);
+  const [detailMode, setDetailMode] = useState<"1D" | "D">("1D");
+  const detailModeValue = useMemo(() => ({ mode: detailMode, setMode: setDetailMode }), [detailMode]);
   const globalEditRef = useRef<GlobalEditHandle | null>(null);
   const stateMounted = useRef(false);
 
@@ -227,7 +229,10 @@ export function Board({ start, initialRoute = null, registerRoute, onStateChange
 
   useLayoutEffect(() => {
     const element = root.current!;
-    const measure = () => setWidth(element.clientWidth);
+    const measure = () => {
+      const next = element.clientWidth;
+      if (next > 0) setWidth(next);
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
@@ -302,13 +307,14 @@ export function Board({ start, initialRoute = null, registerRoute, onStateChange
     else if (market === "crypto") content = <CryptoPage keys={keys} go={go} start={begin} onSelectScreen={openSelectedScreen} onSelectWatchlist={id => { setSelectedWatchlistId(id); go({ area: "watchlists" }); }} />;
     else if (page === "sectors") content = <CnSectors keys={keys} go={go} />;
     else if (page === "dragon-tiger") content = <CnLhb keys={keys} />;
-    else content = <Overview start={begin} keys={keys} go={go} sourceFailed={sourceFailed} onSelectScreen={openSelectedScreen} onSelectWatchlist={id => { setSelectedWatchlistId(id); go({ area: "watchlists" }); }} />;
+    else content = <Overview start={begin} keys={keys} go={go} onSelectScreen={openSelectedScreen} onSelectWatchlist={id => { setSelectedWatchlistId(id); go({ area: "watchlists" }); }} />;
   }
 
   const shown = useRef("");
   if (shown.current !== `${at}/${place.data}`) { shown.current = `${at}/${place.data}`; keys.current = null; }
 
   return <BoardDownloadContext.Provider value={openDownloadFor}>
+    <BoardDetailModeContext.Provider value={detailModeValue}>
     <div className="mkb" ref={root} tabIndex={-1} onKeyDown={onKeyDown} data-tx-density="standard" data-narrow={width > 0 && width <= 1149 ? "" : undefined}>
       <style>{boardStyles + "\n" + marketPanelStyles}</style>
       {area === "data" ? (
@@ -356,5 +362,6 @@ export function Board({ start, initialRoute = null, registerRoute, onStateChange
         {content ?? <div className="mkb-blank" />}
       </>}
     </div>
+    </BoardDetailModeContext.Provider>
   </BoardDownloadContext.Provider>;
 }

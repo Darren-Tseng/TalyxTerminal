@@ -187,7 +187,10 @@ export async function executeChartNavigation(
       if (typeof command.at !== "number" || !Number.isFinite(command.at)) {
         throw failure("invalid_input", t("goto_time requires a timestamp"));
       }
-      backfilling = times.length > 0 && command.at < times[0] && entry.feed.hasMoreBefore && !entry.feed.limitReached;
+      backfilling = times.length > 0 && (
+        (command.at < times[0] && entry.feed.hasMoreBefore)
+        || (command.at > times[times.length - 1] && entry.feed.hasMoreAfter)
+      );
       focusChart(chartId, { at: command.at });
       break;
     }
@@ -195,7 +198,10 @@ export async function executeChartNavigation(
       if (typeof command.from !== "number" || !Number.isFinite(command.from)) {
         throw failure("invalid_input", t("goto_range requires a start timestamp"));
       }
-      backfilling = times.length > 0 && command.from < times[0] && entry.feed.hasMoreBefore && !entry.feed.limitReached;
+      backfilling = times.length > 0 && (
+        (command.from < times[0] && entry.feed.hasMoreBefore)
+        || (command.from > times[times.length - 1] && entry.feed.hasMoreAfter)
+      );
       focusChart(chartId, { from: command.from, to: command.to ?? null });
       break;
     }
@@ -212,8 +218,9 @@ export async function executeChartNavigation(
   }
   const range = view.visibleRange();
   const updatedTimes = chartEntry(chartId)?.feed.bars.time ?? [];
-  const first = range ? Math.max(0, Math.ceil(range.from)) : 0;
-  const last = range ? Math.min(updatedTimes.length - 1, Math.floor(range.to)) : -1;
+  // Global bar rows: the engine's logical range says nothing about rows once the axis has an origin (round 17).
+  const first = range ? Math.max(0, Math.ceil(view.toRow(range.from))) : 0;
+  const last = range ? Math.min(updatedTimes.length - 1, Math.floor(view.toRow(range.to))) : -1;
   const from = first <= last ? updatedTimes[first] : null;
   const to = first <= last ? updatedTimes[last] : null;
   const result: NavigateCommandResult = {

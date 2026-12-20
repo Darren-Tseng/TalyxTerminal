@@ -1,9 +1,9 @@
 """One chart's flow end to end over a stand-in Market: document, bars, forming bar, status,
 indicators, commands, undo, switching symbol."""
 import asyncio
-import base64
 import io
 import json
+from pathlib import Path
 
 import pyarrow.parquet as pq
 import pytest
@@ -17,6 +17,7 @@ from modules.chart.backend.wire import (
     ChartTarget,
     ExportChart,
     ReplayStart,
+    VisibleRange,
 )
 from tests.unit.chart.fake_market import BTC, ETH, FakeMarket, series_of
 from tests.unit.chart.test_pine_engine import bars
@@ -91,14 +92,14 @@ def test_a_chart_flows_from_market_through_indicators(tmp_path):
                     for kind in ("csv", "json", "parquet")}
         assert {item["rows"] for item in exported.values()} == {1001}
         assert exported["csv"]["filename"] == "BTC_USDT_1m.csv" and exported["csv"]["mediaType"] == "text/csv"
-        records = json.loads(base64.b64decode(exported["json"]["data"]))
+        records = json.loads(Path(exported["json"]["file"]["path"]).read_bytes())
         assert records[0] == {"time": rows[0]["time"], "closeTime": rows[0]["time"] + 60_000,
                               **{key: rows[0][key] for key in ("open", "high", "low", "close", "volume")},
                               "volume: volume": rows[0]["volume"], "rsi: rsi": None}
         assert records[-1]["rsi: rsi"] == indicator["values"]["rsi"][0]
-        header = base64.b64decode(exported["csv"]["data"]).decode().splitlines()[0]
+        header = Path(exported["csv"]["file"]["path"]).read_text(encoding="utf-8").splitlines()[0]
         assert header == "time,closeTime,open,high,low,close,volume,volume: volume,rsi: rsi"
-        parquet = pq.read_table(io.BytesIO(base64.b64decode(exported["parquet"]["data"])))
+        parquet = pq.read_table(io.BytesIO(Path(exported["parquet"]["file"]["path"]).read_bytes()))
         assert parquet.num_rows == 1001 and parquet.column("rsi: rsi").to_pylist()[-1] == records[-1]["rsi: rsi"]
 
         # A drawing, undone.
@@ -145,8 +146,94 @@ def test_bars_do_not_wait_for_the_price_increment(tmp_path):
 
         # Market has nothing older: scrolling back changes nothing and resends nothing.
         result = await app.backfill("w1", Backfill(chartId=chart_id, bars=500))
-        assert result == {"loaded": 0, "reachedStart": True, "limitReached": False}
+        assert result == {"loaded": 0, "reachedStart": True, "limitReached": False, "hasMoreAfter": False}
         assert len(market.sessions) == 1
+        await app.close()
+    asyncio.run(main())
+
+
+def test_a_switched_backfill_sends_one_window_not_the_pages_it_reads(tmp_path):
+    """A chart scrolled back gets a window of its own; paging it to the target reads several Market pages, but the
+    screen hears one window when the paging is done (not the short newest page its new subscription opens with)."""
+    async def main():
+        market = FakeMarket()
+        app = ChartApp(market, tmp_path / "data", tmp_path / "indicators")
+        chart_id = (await app.create_chart("w1", ChartCreate(instrumentId=BTC["instrumentId"], timeframe="1m")))["chartId"]
+        reader = Reader(await app.chart_stream("w1", chart_id))
+        await reader.until(lambda item: item["type"] == "document")
+        rows = bars(6_000, 5)
+        session = await market.session(BTC["instrumentId"])
+        session.replace(rows[-1_000:], has_more_before=True)
+        assert len((await reader.until(lambda item: item["type"] == "bars"))["time"]) == 1_000
+        market.older = rows[:5_000]
+
+        seen = len(reader.items)
+        backfill = asyncio.ensure_future(app.backfill("w1", Backfill(chartId=chart_id, to=rows[100]["time"])))
+        for _ in range(500):
+            if len(market.sessions) > 1:
+                break
+            await asyncio.sleep(0.01)
+        assert len(market.sessions) > 1  # the flow owns a scrolled-back window now
+        market.sessions[-1].replace(rows[-3_000:], has_more_before=True)
+        result = await backfill
+        assert result["loaded"] > 0
+        window = await reader.until(lambda item: item["type"] == "bars")
+        assert window["op"] == "replace" and window["time"][0] <= rows[100]["time"]
+        assert len(window["time"]) == 6_000  # the 3,000 the new subscription sent + the 3,000 older rows read
+        assert [item for item in reader.items[seen:] if item["type"] == "bars"] == [window]
+        await app.close()
+    asyncio.run(main())
+
+
+@pytest.mark.slow
+def test_a_later_backfill_page_goes_out_as_one_prepend_before_the_rows_for_it(tmp_path):
+    """A window that already has pages of its own grows by another older page: that page goes out as
+    one prepend item (the whole window is not re-sent), and the recomputed indicator rows for its
+    times follow it, never before it (phase 2A, protocol 8.1/8.3)."""
+    async def main():
+        market = FakeMarket()
+        app = ChartApp(market, tmp_path / "data", tmp_path / "indicators")
+        chart_id = (await app.create_chart("w1", ChartCreate(instrumentId=BTC["instrumentId"], timeframe="1m")))["chartId"]
+        await app.commit("w1", commit(chart_id, 1, {"type": "indicator.add", "value": {
+            "id": "rsi", "definition": {"source": "builtin", "id": "rsi"}, "paneId": "pane-rsi"}}))
+        reader = Reader(await app.chart_stream("w1", chart_id))
+        rows = bars(20_000, 3)
+        session = await market.session(BTC["instrumentId"])
+        session.replace(rows[-3_000:], has_more_before=True)
+        await reader.until(lambda item: item["type"] == "bars" and item["op"] == "replace")
+        market.older = rows[:17_000]
+
+        # The first backfill switches the chart to a window of its own: the pages it reads are one
+        # screen's worth of history, so it sends one replace (not a prepend per page).
+        first = asyncio.ensure_future(app.backfill("w1", Backfill(chartId=chart_id, to=rows[8_000]["time"])))
+        for _ in range(500):
+            if len(market.sessions) > 1:
+                break
+            await asyncio.sleep(0.01)
+        assert len(market.sessions) > 1
+        market.sessions[-1].replace(rows[-3_000:], has_more_before=True)
+        assert (await first)["loaded"] == 10_000
+        await reader.until(lambda item: item["type"] == "bars" and item["op"] == "replace" and len(item["time"]) == 13_000)
+
+        # The view is over the rows the next page will bring; the second backfill finds it has not switched anything.
+        await app.set_view("w1", VisibleRange(chartId=chart_id, left=rows[2_000]["time"],
+                                              right=rows[2_199]["time"]))
+        seen = len(reader.items)
+        assert (await app.backfill("w1", Backfill(chartId=chart_id, to=rows[2_000]["time"])))["loaded"] == 7_000
+        indicator = await reader.until(lambda item: item["type"] == "indicator" and item["op"] == "replace"
+                                       and item["time"] and item["time"][0] <= rows[2_000]["time"])
+        after = reader.items[seen:]
+        bars_items = [item for item in after if item["type"] == "bars"]
+        assert [item["op"] for item in bars_items] == ["prepend"]  # no whole-window replace
+        page = bars_items[0]
+        assert len(page["time"]) == 7_000 and page["time"][0] == rows[0]["time"]
+        assert page["dropAfter"] == 0 and page["hasMoreBefore"] is False and page["hasMoreAfter"] is False
+        assert "windowRows" not in page and "start" not in page
+        # The indicator rows for the new bars come after the page that carries them.
+        assert after.index(page) < after.index(indicator)
+        known = set(page["time"])
+        assert set(indicator["time"]) <= known
+        assert len(indicator["time"]) == 2_000  # the slice floor, not the 20,000-row window
         await app.close()
     asyncio.run(main())
 
@@ -187,6 +274,9 @@ def test_every_indicator_has_a_row_for_every_bar_after_a_fill_and_appends(tmp_pa
             await app.commit("w1", commit(chart_id, revision, {"type": "indicator.add", "value": {
                 "id": name, "definition": {"source": "builtin", "id": name}, "paneId": "price"}}))
         reader = Reader(await app.chart_stream("w1", chart_id))
+        # Phase 2A sends only the slice around the view (protocol 8.3): open the view over the whole
+        # window so this test keeps checking that every closed bar on the stream has its indicator rows.
+        app.flow("w1", chart_id).set_view({"left": rows[0]["time"], "right": rows[-1]["time"]})
         session = await market.session(BTC["instrumentId"])
         session.replace(rows[7:10_000], has_more_before=True, fill="filling")
         await reader.until(lambda item: item["type"] == "indicator" and item["instanceId"] == "boll")
@@ -222,6 +312,7 @@ def test_every_indicator_has_a_row_for_every_bar_after_a_fill_and_appends(tmp_pa
         rows_follow_bars(reader.items)
 
         later = Reader(await app.chart_stream("w1", chart_id))  # a reload, while bars keep closing
+        app.flow("w1", chart_id).set_view({"left": rows[0]["time"], "right": rows[-1]["time"]})
         session.append([rows[10_010]])
         expected.append(rows[10_010]["time"])
         await later.until(lambda item: complete(later.items))

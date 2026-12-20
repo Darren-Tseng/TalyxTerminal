@@ -59,6 +59,56 @@ export function wheelZoomFactor(deltaY: number, deltaMode: number, sensitivity =
   return Math.exp(-deltaY * (deltaMode === 1 ? 0.05 : 0.0015) * clampWheelZoom(sensitivity));
 }
 
+/** TradingView's cursor menu: what the pointer shows on the chart (default crosshair). `arrow` leaves the OS pointer alone. */
+export type CursorMode = "crosshair" | "horizontal" | "vertical" | "dot" | "arrow";
+export const CURSOR_MODES: readonly CursorMode[] = ["crosshair", "horizontal", "vertical", "dot", "arrow"];
+
+/** A stored or missing cursor mode: anything unknown falls back to the default crosshair. */
+export function cursorModeOf(value: unknown): CursorMode {
+  return typeof value === "string" && (CURSOR_MODES as readonly string[]).includes(value) ? value as CursorMode : "crosshair";
+}
+
+export interface CrosshairLineVisibility { visible: boolean; labelVisible: boolean }
+
+/** What a cursor mode draws: the LWC crosshair lines and their axis labels, whether the OS pointer is hidden (the drawn
+    crosshair or dot is the pointer), and whether the small pointer dot overlay is shown. */
+export interface CrosshairVisibility {
+  vertLine: CrosshairLineVisibility;
+  horzLine: CrosshairLineVisibility;
+  hidesPointer: boolean;
+  dot: boolean;
+}
+
+export function crosshairVisibilityFor(mode: CursorMode): CrosshairVisibility {
+  const lines = (vert: boolean, horz: boolean): CrosshairVisibility => ({
+    vertLine: { visible: vert, labelVisible: vert },
+    horzLine: { visible: horz, labelVisible: horz },
+    hidesPointer: mode !== "arrow",
+    dot: mode === "dot",
+  });
+  switch (mode) {
+    case "horizontal": return lines(false, true);
+    case "vertical": return lines(true, false);
+    case "dot": return lines(false, false);
+    case "arrow": return lines(false, false);
+    default: return lines(true, true);
+  }
+}
+
+/** The crosshair options for a mode after the synced-crosshair horizontal-line suppression (a non-comparable or off-screen
+    price): the suppression only ever hides the horizontal line, it never re-shows a line the mode hides. */
+export function effectiveCrosshairOptions(mode: CursorMode, horzLineSuppressed: boolean): {
+  vertLine: CrosshairLineVisibility;
+  horzLine: CrosshairLineVisibility;
+} {
+  const base = crosshairVisibilityFor(mode);
+  const horzVisible = base.horzLine.visible && !horzLineSuppressed;
+  return {
+    vertLine: { ...base.vertLine },
+    horzLine: { visible: horzVisible, labelVisible: horzVisible && base.horzLine.labelVisible },
+  };
+}
+
 /** Future whitespace kept ahead of the newest bar so the crosshair and ticks reach into the future. */
 export const FUTURE_AHEAD = 500;
 /** Empty bars right of the newest one (TradingView's right margin). */
@@ -72,16 +122,67 @@ export const MAIN_SCALE_MARGINS = { top: 0.1, bottom: 0.08 } as const;
 export const FOOTPRINT_SCALE_MARGINS = { top: 0.08, bottom: 0.25 } as const;
 /** Extra vertical breathing room for indicator sub-panes (CVD/Delta/Volume) so top ticks never clip against the pane divider. */
 export const SUBPANE_SCALE_MARGINS = { top: 0.16, bottom: 0.14 } as const;
-/** Bars the series hold to the left of the view: at least this many, or the view's own width when wider. The window
-    moves when the view comes within one margin of its start or is more than four margins past it. */
-export const WINDOW_MARGIN = 1000;
-
-/** Where the view is, kept across a new window: following the newest bar (`right` bars of margin), else from a time. */
+/** Where the view is, kept across a new window: following the newest bar (`right` bars of margin), else from a time.
+    `slotOffset`/`anchorTime` anchor by slot, not by time: how many rows the view's first row sits after the anchor
+    bar (the first bar of the window it was taken on, which is row 0 there), counted in **global rows** — never in
+    engine logical indexes, which move with the origin — so a prepended window restores the exact slot with the
+    origin's own move taken out (monthly bars have variable lengths; a time extrapolated into the runway would drift
+    by a bar or more). */
 export interface TimeWindow {
   following: boolean;
+  /** Bars between the view's right edge and the newest bar (negative when the view reaches past it). */
   right: number;
   width: number;
   from: number | null;
+  /** Global rows from the anchor bar to the view's first row (negative inside the left runway). */
+  slotOffset: number | null;
+  anchorTime: number | null;
+}
+
+/** The engine's logical index of a global row: `L = G − originRow`. `originRow` is the global row of logical 0 on the
+    chart's time axis (ChartView owns it, and it is the only place it is written). */
+export function logicalOfRow(row: number, originRow: number): number {
+  return row - originRow;
+}
+
+/** The global row an engine logical index addresses: `G = L + originRow`. */
+export function rowOfLogical(logical: number, originRow: number): number {
+  return logical + originRow;
+}
+
+/** A global row clamped to the rows a (possibly bounded) axis carries, `[originRow, axisEnd]`. `axisEnd` is exclusive,
+    so `clampToAxis(originRow, axisEnd) === axisEnd` is the one past the last row: callers that loop over rows take
+    `axisEnd - 1` themselves. */
+export function clampToAxis(row: number, originRow: number, axisEnd: number): number {
+  return Math.max(originRow, Math.min(axisEnd, row));
+}
+
+/** Empty bar slots allowed left of the first bar while earlier history loads (or is exhausted). With
+    fixLeftEdge off the engine itself stops the right edge at the first bars (its offset correction keeps
+    to >= 1), so the runway is just under one screen: panning/zooming can continue into the blank and the
+    new bars land where the user already scrolled to. The navigation controller clamps every range path
+    (pan, pinch, wheel, placing) to `-leftRunwaySlots(width)` as a safety net matching that wall. */
+export function leftRunwaySlots(visibleWidth: number): number {
+  return Math.max(0, Math.ceil(Math.max(1, visibleWidth)) - 1);
+}
+
+/** Rows the axis keeps beyond the series window on each side: enough for one frame of kinetic panning (a pan that
+    outruns it stalls for a frame at the axis edge and the axis refresh restores it), and never fewer than 64. */
+export function axisLead(visibleSpan: number): number {
+  return Math.max(64, Math.ceil(Math.max(1, visibleSpan) / 4));
+}
+
+/** Round 18 (T4 lever ③′): a window move may defer its follower write by one frame only while the axis it has to carry
+    for that frame — the union of the old and the wanted axis — stays within this many visible spans (T2's cap; a normal
+    half-span pan grows the axis from ≈3 to ≈3.5 spans). Jumps, go to and wide zooms exceed it and keep the synchronous
+    follower write. */
+export const UNION_AXIS_SPANS = 5;
+
+/** Whether the axis may carry `[unionOrigin, unionEnd)` for one deferred frame around a visible range: only when the
+    union is at most {@link UNION_AXIS_SPANS} visible spans wide (a visible span of at least one row). */
+export function unionAxisWithinCap(unionOrigin: number, unionEnd: number, fromRow: number, toRow: number): boolean {
+  const span = Math.max(1, toRow - fromRow);
+  return unionEnd - unionOrigin <= UNION_AXIS_SPANS * span;
 }
 
 export interface WheelRangeState {
@@ -104,6 +205,8 @@ export interface WheelZoomInput {
   anchor?: number | null;
   /** Pointer horizontal position as a fraction of plot width (`0` at left edge, `1` at right edge). */
   anchorRatio?: number;
+  /** Lowest logical `from` allowed (negative inside the left runway); defaults to 0 (first bar at the edge). */
+  minFrom?: number;
 }
 
 /** Decide whether leaving Footprint should restore normal candlestick barSpacing, including on narrow/860px viewports. */
@@ -134,17 +237,18 @@ export function clampNonNegativeScaleMargins(
 }
 
 /** Compute the next logical range and target barSpacing for a wheel event, aligned with Lightweight Charts'
-    `barSpacing = width / (to - from + 1)` and `fixLeftEdge` (`from >= 0`) so zooming is strictly monotonic. */
+    `barSpacing = width / (to - from + 1)` and the left runway bound (`from >= minFrom`) so zooming is strictly monotonic. */
 export function computeWheelRange({
-  range, spacing, width, appliedBars, deltaX, deltaY, deltaMode, sensitivity = DEFAULT_WHEEL_ZOOM, anchor, anchorRatio,
+  range, spacing, width, appliedBars, deltaX, deltaY, deltaMode, sensitivity = DEFAULT_WHEEL_ZOOM, anchor, anchorRatio, minFrom: minFromInput = 0,
 }: WheelZoomInput): WheelRangeState {
   const safeWidth = Math.max(1, width);
   const safeSpacing = Math.max(MIN_BAR_SPACING, spacing);
+  const minFrom = Math.min(0, minFromInput);
   if (Math.abs(deltaX) > Math.abs(deltaY)) {
     const shift = deltaX / safeSpacing;
     const span = Math.max(0, range.to - range.from);
-    const maxFrom = appliedBars >= 2 ? appliedBars - 2 : Math.max(0, range.from);
-    const from = Math.max(0, Math.min(Math.max(range.from, maxFrom), range.from + shift));
+    const maxFrom = appliedBars >= 2 ? appliedBars - 2 : Math.max(minFrom, range.from);
+    const from = Math.max(minFrom, Math.min(Math.max(range.from, maxFrom), range.from + shift));
     return { from, to: from + span, spacing: safeSpacing };
   }
   if (deltaY === 0) return { from: range.from, to: range.to, spacing: safeSpacing };
@@ -160,7 +264,7 @@ export function computeWheelRange({
   if (deltaY < 0 && safeSpacing >= upperSpacing - 1e-9) {
     return { from: range.from, to: range.to, spacing: safeSpacing };
   }
-  if (deltaY > 0 && safeSpacing <= minSpacing + 1e-9 && range.from <= 1e-9) {
+  if (deltaY > 0 && safeSpacing <= minSpacing + 1e-9 && range.from <= minFrom + 1e-9) {
     return { from: range.from, to: range.to, spacing: safeSpacing };
   }
   const targetSpacing = Math.max(minSpacing, Math.min(upperSpacing, safeSpacing * factor));
@@ -170,13 +274,15 @@ export function computeWheelRange({
   const span = Math.max(0, safeWidth / targetSpacing - 1);
   if (anchor !== undefined && anchor !== null && Number.isFinite(anchor) && anchorRatio !== undefined && Number.isFinite(anchorRatio)) {
     // Exact Lightweight Charts coordinate formula: x=0 -> from - 0.5, x=width -> to + 0.5, visibleBars = span + 1.
-    // Clamp from >= 0 so zooming near the left edge never fights fixLeftEdge.
+    // Clamp at the runway bound so zooming near the left edge stops at the same wall as panning.
     const ratio = Math.max(0, Math.min(1, anchorRatio));
-    const from = Math.max(0, anchor + 0.5 - ratio * (span + 1));
+    const from = Math.max(minFrom, anchor + 0.5 - ratio * (span + 1));
     return { from, to: from + span, spacing: targetSpacing };
   }
-  const to = Math.max(range.to, span);
-  return { from: to - span, to, spacing: targetSpacing };
+  // No pointer anchor: keep the right edge fixed, clamped at the runway bound (zooming out from inside the
+  // runway widens leftwards into it instead of snapping back to the first bar).
+  const from = Math.max(minFrom, range.to - span);
+  return { from, to: from + span, spacing: targetSpacing };
 }
 
 /** Comfortable TradingView-like initial footprint bar spacing (~18–26 columns on screen). */
@@ -213,18 +319,39 @@ export function computeAnchoredRange(
   return { from, to, rightMargin };
 }
 
-/** Build whitespace points covering bars before `firstRow` and future bar slots past the latest bar. */
-export function computeFutureWhitespaceTimes(
+/** Build whitespace points for the rows the axis carries outside the series window, `[originRow, axisEnd)` minus
+    `[firstRow, lastRow)`, plus the future bar slots past the latest bar. The axis is what the engine's time scale holds:
+    the series keep logical indexes relative to it, so every axis row the window leaves out must stay on the scale — and
+    nothing outside it (a time written off the axis would pull the axis back out to it; R2 in the design).
+    Rows in `[coveredFirst, coveredLast)` are carried by another series on the same scale (round 18: the followers'
+    one-frame-old window while a window move is deferred), so they are left off the whitespace: writing them again would
+    only make the engine merge and then drop points that were on the scale already. When `coveredAt` is given, a covered
+    row is skipped only if it says another series really holds it (the engine's scale is asked after the main write: a
+    chart without followers, or a script that trims or shifts its rows, does not carry every row of the window). */
+export function computeAxisWhitespaceTimes(
   barTimes: readonly number[],
+  originRow: number,
+  axisEnd: number,
   firstRow: number,
+  lastRow: number,
   future: FutureBars,
   isSnapshot: boolean,
   isBrick: boolean,
+  coveredFirst = 0,
+  coveredLast = 0,
+  coveredAt?: (row: number) => boolean,
 ): { time: number }[] {
   const last = barTimes[barTimes.length - 1];
   if (last === undefined) return [];
+  // Snapshot/export keeps the whole history on the scale (origin 0, every row), so the exported image does not change.
+  const start = isSnapshot ? 0 : Math.max(0, Math.floor(originRow));
+  const end = isSnapshot ? barTimes.length : Math.min(barTimes.length, Math.max(start, Math.floor(axisEnd)));
   const times: { time: number }[] = [];
-  for (let index = 0; index < firstRow; index++) times.push({ time: barTimes[index] });
+  // Only rows that exist: a row bound past the window (a window that lost the view's bars) must not put an undefined
+  // time on the scale — Lightweight Charts would read the internal time of it and fail the whole paint.
+  const covered = (index: number) => index >= coveredFirst && index < coveredLast && (!coveredAt || coveredAt(index));
+  for (let index = start; index < firstRow && index < end; index++) if (!covered(index)) times.push({ time: barTimes[index] });
+  for (let index = Math.max(lastRow, start); index < end; index++) if (!covered(index)) times.push({ time: barTimes[index] });
   if (!isSnapshot && !isBrick) {
     if (future.kind === "continuous") {
       for (let step = 1; step <= FUTURE_AHEAD; step++) times.push({ time: last + step * future.step });
@@ -270,9 +397,12 @@ export function buildChartOptions(
       borderVisible: false,
       rightOffset: options.snapshot ? 0 : RIGHT_MARGIN,
       minBarSpacing: MIN_BAR_SPACING,
-      enableConflation: false,
+      enableConflation: true,
+      conflationThresholdFactor: 1.0,
       shiftVisibleRangeOnNewBar: false,
-      fixLeftEdge: true,
+      // Interactive charts leave the left edge free: the view scrolls into the runway left of the first bar while
+      // earlier history loads (the navigation controller bounds it). Snapshots keep the first bar pinned.
+      fixLeftEdge: !!options.snapshot,
       fixRightEdge: !!options.snapshot,
       lockVisibleTimeRangeOnResize: !!options.snapshot,
     },

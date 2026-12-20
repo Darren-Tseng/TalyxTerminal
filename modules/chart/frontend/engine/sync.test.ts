@@ -216,7 +216,7 @@ describe("Chart multi-chart sync & crosshair regression rules", () => {
       ["h1", { view: { syncDateRange: syncRangeA }, syncCrosshair: vi.fn(), syncTimeTo: syncTimeA, anchorToLatest: anchorA }],
       ["m15", { view: { syncDateRange: syncRangeB }, syncCrosshair: vi.fn(), syncTimeTo: syncTimeB, anchorToLatest: anchorB }],
     ]);
-    let sync: SyncOptions = { symbol: false, interval: false, crosshair: false, time: true, dateRange: false };
+    let sync: SyncOptions = { symbol: false, interval: false, crosshair: false, time: true, dateRange: false, drawings: false };
     const dispatch = createLayoutSyncDispatcher(bindings, () => sync);
 
     // Pan/zoom (visibleRange) with only sync.time enabled MUST NOT move sibling charts.
@@ -238,7 +238,7 @@ describe("Chart multi-chart sync & crosshair regression rules", () => {
     expect(anchorB).toHaveBeenCalledTimes(1);
 
     // Enabling dateRange (and disabling time): visibleRange syncs range, timeClick becomes a no-op, jumpToLatest still syncs.
-    sync = { symbol: false, interval: false, crosshair: false, time: false, dateRange: true };
+    sync = { symbol: false, interval: false, crosshair: false, time: false, dateRange: true, drawings: false };
     dispatch.visibleRange("h1", { fromTime: 1000, toTime: 5000, centerTime: 3000 });
     expect(syncRangeB).toHaveBeenCalledWith(1000, 5000);
     dispatch.timeClick("h1", 9999);
@@ -248,7 +248,7 @@ describe("Chart multi-chart sync & crosshair regression rules", () => {
     expect(anchorB).toHaveBeenCalledTimes(2);
 
     // With both time and dateRange off, jumpToLatest only affects the clicked chart.
-    sync = { symbol: false, interval: false, crosshair: false, time: false, dateRange: false };
+    sync = { symbol: false, interval: false, crosshair: false, time: false, dateRange: false, drawings: false };
     dispatch.jumpToLatest("h1");
     expect(anchorA).toHaveBeenCalledTimes(3);
     expect(anchorB).toHaveBeenCalledTimes(2);
@@ -274,7 +274,7 @@ describe("Chart multi-chart sync & crosshair regression rules", () => {
       rafQueue.delete(id);
     }) as typeof cancelAnimationFrame;
     try {
-      const sync: SyncOptions = { symbol: false, interval: false, crosshair: true, time: false, dateRange: false };
+      const sync: SyncOptions = { symbol: false, interval: false, crosshair: true, time: false, dateRange: false, drawings: false };
       const dispatch = createLayoutSyncDispatcher(bindings, () => sync);
       dispatch.crosshair("c1", { time: 1000, price: 10, priceKey: "k" });
       dispatch.crosshair("c1", { time: 2000, price: 20, priceKey: "k" });
@@ -770,14 +770,17 @@ describe("Chart multi-chart sync & crosshair regression rules", () => {
     batch1.replace = true;
     flushFeedBatch(flushHost, batch1, null);
 
-    // Flush immediately chained request #2 for T2 = 10_000 without prematurely centering on T1.
+    // The window that arrived still does not reach T2 = 10_000: no premature centering, and the newer target is held.
     expect(centerOn).not.toHaveBeenCalled();
-    expect(requests).toEqual([{ chartId: "c3", to: 30_000 }, { chartId: "c3", to: 10_000 }]);
+    expect(requests).toEqual([{ chartId: "c3", to: 30_000 }]);
     expect(state.backfilling).toBe(true);
+    expect(state.keepCenterAt).toBe(10_000);
 
-    // Request #1's HTTP response settles late; stale token must NOT wipe request #2's backfilling or dataLoading state.
+    // Request #1's HTTP response settles; the waiting target chains request #2 for T2 (one paging loop at a time),
+    // and the request that settled must not wipe request #2's backfilling or dataLoading state.
     resolvers[0]({ loaded: true, reachedStart: false, limitReached: false });
     await new Promise(resolve => setTimeout(resolve, 0));
+    expect(requests).toEqual([{ chartId: "c3", to: 30_000 }, { chartId: "c3", to: 10_000 }]);
     expect(state.backfilling).toBe(true);
     expect(store.getState().charts.c3.dataLoading).toBe("history");
 

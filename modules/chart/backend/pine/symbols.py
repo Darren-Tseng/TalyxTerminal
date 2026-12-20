@@ -6,6 +6,7 @@ process.
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from pathlib import Path
 
@@ -77,12 +78,25 @@ def split_symbol(symbol: str) -> tuple[str, str]:
     return prefix, f"{ticker}{tail}"
 
 
-def feed_file(directory: str | Path, symbol: str, timeframe: str) -> Path:
-    return Path(directory) / (re.sub(r"[^A-Za-z0-9]+", "_", f"{symbol}@{timeframe}") + ".jsonl")
+def _feed_stem(symbol: str, timeframe: str, scope: str = "") -> str:
+    """Lossless collision-free cache filename stem for ``(scope, symbol, timeframe)``.
+
+    A readable ASCII prefix aids debugging while a 64-bit SHA-256 suffix eliminates punctuation/case
+    collisions (e.g. ``XAUUSD.cn`` vs ``XAUUSD_cn``, ``BTC/USDT`` vs ``BTC-USDT``) and isolates
+    per-window historical scopes from live shared feeds.
+    """
+    key_input = f"{scope}\x00{symbol}\x00{timeframe}" if scope else f"{symbol}\x00{timeframe}"
+    digest = hashlib.sha256(key_input.encode()).hexdigest()[:16]
+    safe = re.sub(r"[^A-Za-z0-9]+", "_", f"{symbol}_{timeframe}").strip("_")[:48]
+    return f"{safe}_{digest}" if safe else digest
 
 
-def forming_file(directory: str | Path, symbol: str, timeframe: str) -> Path:
-    return Path(directory) / (re.sub(r"[^A-Za-z0-9]+", "_", f"{symbol}@{timeframe}") + ".forming.json")
+def feed_file(directory: str | Path, symbol: str, timeframe: str, scope: str = "") -> Path:
+    return Path(directory) / f"{_feed_stem(symbol, timeframe, scope)}.jsonl"
+
+
+def forming_file(directory: str | Path, symbol: str, timeframe: str, scope: str = "") -> Path:
+    return Path(directory) / f"{_feed_stem(symbol, timeframe, scope)}.forming.json"
 
 
 def row_line(kind: str, bar: dict) -> list:

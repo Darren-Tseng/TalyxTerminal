@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { keepsCenterOnTimeframe, visibleCenterTime } from "./timeframeCenter";
+import { keptCenterTime, keepsCenterOnTimeframe, visibleCenterTime } from "./timeframeCenter";
 import { createPendingFeedBatch, flushFeedBatch, type FeedFlushHost } from "./bindingStream";
 import { ChartFeed } from "../feed";
 import { store, type ChartEntry } from "../store";
@@ -41,9 +41,29 @@ describe("timeframeCenter and flushFeedBatch ordering", () => {
   it("reads the midpoint time of the visible logical range rounded to integer ms", () => {
     const view = {
       visibleRange: () => ({ from: 10, to: 30 }),
+      // Logical indexes are global rows on an axis whose origin is 0.
+      toRow: (logical: number) => logical,
       timeMap: { toTime: (logical: number) => logical * 1_000 + 0.4 },
     };
     expect(visibleCenterTime(view)).toBe(20_000);
+  });
+
+  it("reads the midpoint as a global row through the axis origin", () => {
+    const view = {
+      visibleRange: () => ({ from: 100, to: 300 }),
+      // Logical 200 is row 700 on an axis whose logical 0 is row 500.
+      toRow: (logical: number) => logical + 500,
+      timeMap: { toTime: (row: number) => row * 1_000 },
+    };
+    expect(visibleCenterTime(view)).toBe(700_000);
+  });
+
+  it("keeps the place inside the loaded bars (a runway view reads a time earlier than any bar)", () => {
+    expect(keptCenterTime(0, [])).toBe(0);
+    expect(keptCenterTime(5_000, [10_000, 20_000])).toBe(10_000);   // looking into the blank past: the first bar
+    expect(keptCenterTime(20_000, [10_000, 20_000])).toBe(20_000);
+    expect(keptCenterTime(25_000, [10_000, 20_000])).toBe(20_000);  // future whitespace: the last bar
+    expect(keptCenterTime(15_000, [10_000, 20_000])).toBe(15_000);
   });
 
   it("calls build() BEFORE overwriting barsTimeframe/keepCenterAt when scaleStale() triggers (1h -> 1d)", () => {
@@ -296,7 +316,9 @@ describe("timeframeCenter and flushFeedBatch ordering", () => {
     expect(fetchOlder).toHaveBeenCalledWith({ to: 15_000 });
     expect(centerOn).not.toHaveBeenCalled();
     expect(keepCenterAt).toBe(15_000);
-    expect(host.barsTimeframe).toBe("15m");
+    // The window is not applied while it still precedes the place to keep, so the series identity does not advance:
+    // the chart stays on the window it has until the backfill reaches the place (no hop through interim pages).
+    expect(host.barsTimeframe).toBe("1h");
 
     // Frame 3: backfilled window reaches 10_000..100_000 -> centers on 15_000 and clears keepCenterAt.
     feed.takeBars({
@@ -310,5 +332,6 @@ describe("timeframeCenter and flushFeedBatch ordering", () => {
     flushFeedBatch(host, backfilledBatch, null);
     expect(centerOn).toHaveBeenCalledWith(15_000, false);
     expect(keepCenterAt).toBeNull();
+    expect(host.barsTimeframe).toBe("15m");
   });
 });

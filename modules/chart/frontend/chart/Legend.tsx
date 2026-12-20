@@ -10,7 +10,7 @@ import { formatCompact, formatPrice, formatValue, shownFormat } from "../engine/
 import { pineColor, scriptColor } from "../engine/pinePrimitives";
 import type { PineMeta } from "../engine/indicatorView";
 import { findSignalChannel } from "../signalChannels";
-import { commit, openSource, removeComparison, retryChart, retryIndicator, useStore, type ChartEntry } from "../store";
+import { commit, openSource, refreshChart, removeComparison, retryChart, retryIndicator, useStore, type ChartEntry } from "../store";
 import { PRICE_PANE, type CatalogEntry, type Comparison, type FootprintSettings, type Indicator, type PlotStyle, type ProblemRemedy } from "../wire";
 import { comparisonColor } from "../engine/theme";
 import { timeframeLabel } from "./timeframes";
@@ -52,21 +52,17 @@ export function formatInstrumentTitle(instrument: { name?: string | null; displa
   return raw;
 }
 
-/** Subscribe only to structural feed flags (hasBars / limitReached) so Legend chrome never re-renders per tick or hover. */
-function useFeedStructure(entry: ChartEntry | undefined): { hasBars: boolean; limitReached: boolean } {
+/** Subscribe only to the structural hasBars flag so Legend chrome never re-renders per tick or hover. */
+function useFeedStructure(entry: ChartEntry | undefined): { hasBars: boolean } {
   const feed = entry?.feed;
   const [meta, setMeta] = useState(() => ({
     hasBars: (feed?.bars.time.length ?? 0) > 0,
-    limitReached: Boolean(feed?.limitReached),
   }));
   useEffect(() => {
     if (!feed) return;
     const sync = () => {
       const nextHasBars = feed.bars.time.length > 0;
-      const nextLimit = feed.limitReached;
-      setMeta(prev => (prev.hasBars === nextHasBars && prev.limitReached === nextLimit
-        ? prev
-        : { hasBars: nextHasBars, limitReached: nextLimit }));
+      setMeta(prev => (prev.hasBars === nextHasBars ? prev : { hasBars: nextHasBars }));
     };
     sync();
     return feed.listen(event => { if (event.kind === "bars") sync(); });
@@ -87,6 +83,7 @@ function ConnectionPopoverBody({ ctx, chartId, entry, issue, remedy, remedyBusy,
     ? `${new Date(bars.time[0]).toISOString().slice(0, 10)} – ${new Date(bars.time[count - 1]).toISOString().slice(0, 10)}`
     : "—";
   const canRetry = status?.state === "failed" || stalled || (count === 0 && Boolean(status?.problem));
+  const canRefresh = !canRetry && !entry.replay?.active;
   return <div className="chart-conn-pop">
     <div className="chart-conn-row"><span>{t("Status")}</span><span>{connectionLabel(status?.state, status?.delayMinutes)}</span></div>
     <div className="chart-conn-row"><span>{t("Source")}</span><span>{document.instrument.venueName ?? document.instrument.venueId}</span></div>
@@ -94,9 +91,10 @@ function ConnectionPopoverBody({ ctx, chartId, entry, issue, remedy, remedyBusy,
     <div className="chart-conn-row"><span>{t("Bars")}</span><span>{count.toLocaleString()} ({rangeText})</span></div>
     {lastUpdate && <div className="chart-conn-row"><span>{t("Last update")}</span><span>{new Date(lastUpdate).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false })}</span></div>}
     {issue && <div className="chart-conn-issue">{issue}</div>}
-    {(remedy || canRetry) && <div className="chart-conn-actions">
+    {(remedy || canRetry || canRefresh) && <div className="chart-conn-actions">
       {remedy && <TxButton size="sm" variant="primary" loading={remedyBusy} onClick={() => runRemedy(remedy)}>{remedy.label}</TxButton>}
       {canRetry && <TxButton size="sm" onClick={() => { onClose(); retryChart(ctx, chartId); }}>{t("Retry")}</TxButton>}
+      {canRefresh && <TxButton size="sm" onClick={() => { onClose(); refreshChart(ctx, chartId); }}>{t("Refresh")}</TxButton>}
     </div>}
   </div>;
 }
@@ -133,7 +131,7 @@ export function Legend({ ctx, panelId, chartId, onIndicatorSettings, rects }: { 
   const [infoOpen, setInfoOpen] = useState(false);
   const [fpOpen, setFpOpen] = useState(false);
   const [remedyBusy, setRemedyBusy] = useState(false);
-  const { hasBars, limitReached } = useFeedStructure(entry);
+  const { hasBars } = useFeedStructure(entry);
   const status = entry?.status;
   const quiet = quietLabel(status?.state, status?.delayMinutes);
   const [shown, show] = useState("");
@@ -174,10 +172,11 @@ export function Legend({ ctx, panelId, chartId, onIndicatorSettings, rects }: { 
   const healthy = status?.state === "live" || status?.state === "delayed" || status?.state === "history_only" || status?.state === "market_closed";
   const sourceFailure = problem && (
     status?.state === "failed"
+    || status?.state === "recovering"
     || !hasBars
     || problem.program
     || problem.remedy
-    || (!healthy && stalled && problem.code === "network_unreachable")
+    || (!healthy && stalled)
   ) ? problem : null;
   const unreachable = !healthy && stalled && connecting ? t("Can't reach {Source}. Check your network or proxy.", { Source: document.instrument.venueName ?? document.instrument.venueId }) : "";
   const issue = sourceFailure?.message || unreachable || (entry.error ? t("That didn't go through") : "");
@@ -274,7 +273,7 @@ export function Legend({ ctx, panelId, chartId, onIndicatorSettings, rects }: { 
           </div>
         </TxPopover>}
         <span className="chart-legend-refresh" data-always={Boolean(issue || stalled || status?.state === "failed" || status?.state === "recovering") || undefined}>
-          <TxIconButton size="sm" icon="refresh" label={t("Refresh chart")} onClick={() => retryChart(ctx, chartId)} />
+          <TxIconButton size="sm" icon="refresh" label={t("Refresh chart")} onClick={() => refreshChart(ctx, chartId)} />
         </span>
         {/* Not live while it looks live (reconnecting, delayed): orange; a closed market or history only: grey. */}
         {!issue && shown && shown === quiet && <span className={status?.state === "market_closed" || status?.state === "history_only" ? "chart-muted" : "chart-data-stale"} title={hover}>{quiet}</span>}
@@ -292,13 +291,13 @@ export function Legend({ ctx, panelId, chartId, onIndicatorSettings, rects }: { 
         ? <TxButton variant="quiet" size="sm" loading={remedyBusy} onClick={() => runRemedy(remedy)}>{remedy.label}</TxButton>
         : sourceFailure && (sourceFailure.code === "unauthorized" || sourceFailure.status === 402)
           ? <TxButton variant="quiet" size="sm" onClick={() => ctx.platform.settings.open("market.sources")}>{t("Data sources")}</TxButton>
-          : !sourceFailure?.program && !["not_found", "unsupported", "network_unreachable"].includes(sourceFailure?.code ?? "") &&
+          : !sourceFailure?.program && !["not_found", "unsupported"].includes(sourceFailure?.code ?? "") &&
             <TxButton variant="quiet" size="sm" onClick={() => !sourceFailure && !unreachable && entry.retryOperation ? entry.retryOperation() : retryChart(ctx, chartId)}>{t("Retry")}</TxButton>}
       {more}
     </div>}
     {expanded && more && <div className="chart-data-state">{details.slice(1).map((text, i) => <div key={i}>{text}</div>)}</div>}
-    {entry.atStart && limitReached && <div className="chart-legend-row chart-data-state" title={t("Use a longer timeframe to see further back")}>{t("30,000 bar limit reached")}</div>}
     {document.comparisons.map((comparison, at) => <ComparisonRow key={comparison.id} ctx={ctx} chartId={chartId} entry={entry} comparison={comparison} color={comparison.color ?? comparisonColor(at)} />)}
+
     {!collapsed && document.indicators.filter(indicator => indicator.paneId === PRICE_PANE).map(row)}
     {document.indicators.some(indicator => indicator.paneId === PRICE_PANE) && <TxIconButton size="sm" className="chart-legend-toggle" label={collapsed ? t("Show indicator legend") : t("Hide indicator legend")}
       icon={collapsed ? "chevron-down" : "chevron"} onClick={() => setCollapsed(!collapsed)} />}
@@ -364,9 +363,13 @@ function IndicatorReadout({ chartId, entry, indicator, showValues, definition }:
   const data = entry.feed.indicators.get(indicator.id);
   const isDeltaOrCvd = indicator.definition.source === "builtin" && (indicator.definition.id === "cvd" || indicator.definition.id === "delta");
   const isTicksOnly = isDeltaOrCvd && indicator.params.mode === "ticks";
-  const ticksOnlyMissing = isTicksOnly && indicator.visible && Boolean(
-    data && (data.values[indicator.definition.id]?.some(v => v === null || v === undefined) ?? false),
-  );
+  // A 2A slice leaves rows outside its range absent on purpose; only a null inside the range the stream carried is missing
+  // tick data (rows the stream has not sent yet are not "no ticks for this span").
+  const coverage = data?.coverage ?? null;
+  const ticksOnlyMissing = isTicksOnly && indicator.visible && Boolean(data) && (
+    data!.values[indicator.definition.id] ?? []
+  ).some((value, row) => (value === null || value === undefined)
+    && (!coverage || (entry.feed.bars.time[row] >= coverage.from && entry.feed.bars.time[row] <= coverage.to)));
   const calculating = indicator.visible && (!data || (!data.received && data.meta.length === 0));
   if (calculating) return <span className="chart-muted chart-of-note">{t("Calculating…")}</span>;
   const count = entry.feed.bars.time.length;

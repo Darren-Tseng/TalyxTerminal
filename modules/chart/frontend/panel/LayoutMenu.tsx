@@ -7,7 +7,16 @@ import { ARRANGEMENTS, type Arrangement } from "../chart/layouts";
 import { MAX_WORKSPACE_CHARTS, closeChart, createChart, chartAction, setLayout, setUi, store, useStore, workspaceChartCount, type SyncOptions } from "../store";
 import { ChartGlyph } from "../chart/icons";
 
-const SYNC: [keyof SyncOptions, string][] = [["symbol", t("Symbol")], ["interval", t("Interval")], ["crosshair", t("Crosshair")], ["time", t("Time")], ["dateRange", t("Date range")]];
+const SYNC: [keyof SyncOptions, string][] = [
+  ["symbol", t("Symbol")],
+  ["interval", t("Interval")],
+  ["crosshair", t("Crosshair")],
+  ["time", t("Time")],
+  ["dateRange", t("Date range")],
+  ["drawings", t("Drawings")],
+  ["replay", t("Replay")],
+  ["timeZone", t("Time zone")],
+];
 
 const arrangingPanels = new Set<string>();
 
@@ -84,7 +93,7 @@ export function LayoutMenu({ ctx, panelId }: { ctx: ModuleContext; panelId: stri
       </div>)}
       {layout.charts.length > 1 && <div className="chart-layouts-sync">
         <span className="chart-layouts-title">{t("Sync in layout")}</span>
-        {SYNC.map(([key, label]) => <TxSwitch key={key} label={label} checked={layout.sync[key]}
+        {SYNC.map(([key, label]) => <TxSwitch key={key} label={label} checked={Boolean(layout.sync[key])}
           onCheckedChange={checked => setLayout(panelId, current => ({ ...current, sync: { ...current.sync, [key]: checked } }))} />)}
       </div>}
     </div>

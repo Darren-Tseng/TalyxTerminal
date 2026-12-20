@@ -270,8 +270,25 @@ export function WorkspaceFrame() {
   }, [saveFromUser]);
 
   const command = useCallback((value: Parameters<typeof workspaceWindowCommand>[0]) => { void workspaceWindowCommand(value).catch(reason => say(detail(reason), true)); }, [say]);
+  const closeWorkspaceTab = useCallback((id: string) => {
+    if (id === workspaceId && savingRef.current) { say(t("The workspace is still saving. Close it once that finishes.")); return; }
+    command({ kind: "close", id });
+  }, [command, say, workspaceId]);
   const openFault = useCallback((item: ShellAttention) => goHomeTo("talyx:shell-community", item.id), [goHomeTo]);
   const selectTab = useCallback((tab: ShellWorkspaceTab) => command({ kind: "select", id: tab.id }), [command]);
+  const reorderWorkspaces = useCallback((workspaceIds: string[]) => {
+    setOpenWorkspaces(current => {
+      const byId = new Map(current.map(item => [item.workspaceId, item]));
+      const next: OpenWorkspace[] = [];
+      for (const id of workspaceIds) {
+        const found = byId.get(id);
+        if (found) { next.push(found); byId.delete(id); }
+      }
+      for (const rest of byId.values()) next.push(rest);
+      return next;
+    });
+    command({ kind: "reorder", workspaceIds });
+  }, [command]);
   const openModulePicker = useCallback((anchor?: HTMLElement | null) => {
     setModuleMenu(anchor ?? document.querySelector<HTMLElement>(".talyx-ws-tab[aria-pressed='true']"));
   }, []);
@@ -306,11 +323,11 @@ export function WorkspaceFrame() {
           nameMode={nameMode} nameInput={nameInput} nameBusy={renamingCurrent} nameError={nameError}
           onBack={() => goHomeTo("talyx:shell-home")}
           onError={message => say(message, true)} onNotice={message => say(message)} workspaceId={workspaceId} onSelectWorkspace={selectTab}
+          onReorderWorkspaces={reorderWorkspaces}
           onOpenNewWindow={() => command({ kind: "new-window", id: workspaceId })}
-          onCloseWorkspace={() => {
-            if (savingRef.current) { say(t("The workspace is still saving. Close it once that finishes.")); return; }
-            command({ kind: "close", id: workspaceId });
-          }}
+          onCloseWorkspace={() => closeWorkspaceTab(workspaceId)}
+          onOpenTabInNewWindow={tab => command({ kind: "new-window", id: tab.id })}
+          onCloseTab={tab => closeWorkspaceTab(tab.id)}
           onAddModule={openModulePicker} onAddModuleKind={panels.addModule} onSave={saveFromUser}
           onStartRename={() => { setNameError(null); setNameInput(workspace.name); setNameMode("rename"); }}
           onNameInput={value => { setNameInput(value); if (nameError) setNameError(null); }}

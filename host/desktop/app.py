@@ -718,6 +718,12 @@ class Desktop:
                         core.Settings.IsZoomControlEnabled = False
                     except (AttributeError, OSError):
                         log.debug("WebView2 IsZoomControlEnabled unavailable", exc_info=True)
+                    try:
+                        # The web shell handles Ctrl+R / Ctrl+Shift+R itself (stash unsaved workspaces, reload the
+                        # window); WebView2's built-in accelerators (reload, print, find, ...) must not fire beside it.
+                        core.Settings.AreBrowserAcceleratorKeysEnabled = False
+                    except (AttributeError, OSError):
+                        log.debug("WebView2 AreBrowserAcceleratorKeysEnabled unavailable", exc_info=True)
                     control.ZoomFactor = self.zoom_factor
                     return True
 

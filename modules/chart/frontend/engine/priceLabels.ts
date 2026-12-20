@@ -58,10 +58,11 @@ export class PriceLabels {
   /** The space Lightweight Charts gives a label beside its text: the tick and padding on both sides (5 px each at 12 px). */
   private readonly inset: number;
 
-  /** `visibleFrom`: the logical index the visible bars start at; `side`: the main scale's side, where an overlay
+  /** `visibleSeriesFrom`: the first visible bar as an index into a series' **own data** (`series.dataByIndex`; the series
+      arrays start at the chart's window, so this is not a global row); `side`: the main scale's side, where an overlay
       series' labels are shown; `measure`: the series whose scale and first value a series' value is read against. */
   constructor(private readonly fontSize: number, private readonly font: string,
-    private readonly chart: { visibleFrom: () => number | null; side: () => string; measure: (series: Series) => Series }) {
+    private readonly chart: { visibleSeriesFrom: () => number | null; side: () => string; measure: (series: Series) => Series }) {
     this.height = Math.ceil(fontSize * 11 / 6);
     this.inset = fontSize / 12 * 5;
   }
@@ -183,7 +184,7 @@ export class PriceLabels {
 
   /** The value a percent scale measures this series from: its first bar on screen (Lightweight Charts' own rule). */
   private firstValue(series: Series): number | null {
-    const from = this.chart.visibleFrom();
+    const from = this.chart.visibleSeriesFrom();
     if (from === null) return null;
     const bar = series.dataByIndex(Math.floor(from), MismatchDirection.NearestRight) as { close?: number; value?: number } | null;
     return bar?.close ?? bar?.value ?? null;

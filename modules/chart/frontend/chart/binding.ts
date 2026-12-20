@@ -2,26 +2,44 @@
    React mounts it; everything that changes every frame stays out of React. */
 import { watchTheme, type ModuleContext } from "@talyx/sdk";
 import { t } from "../i18n";
-import { ChartView, DEFAULT_WHEEL_ZOOM } from "../engine/ChartView";
+import { ChartView, DEFAULT_WHEEL_ZOOM, cursorModeOf } from "../engine/ChartView";
 import { linesFromAlerts, withPrice } from "../engine/alertLines";
 import { BRICK_CHART_TYPES } from "../engine/mainSeries";
 import type { PaneRect } from "../engine/paneLayout";
 import { chartColorsWith, watchUpColor } from "../engine/theme";
 import { shownFormat } from "../engine/precision";
-import type { FutureBars } from "../engine/timeMap";
+import { barTimeText } from "../engine/timeZone";
+import { upperBound, type FutureBars } from "../engine/timeMap";
 import { DrawingController } from "../drawings/controller";
 import { drawingDefaults } from "../drawings/defaults";
 import { positionUnits } from "../drawings/positionMetrics";
+import type { AnchoredVwapPrefix } from "../drawings/statisticalOverlays";
+import type { Drawing } from "../drawings/types";
 import { post } from "../api";
-import { chartAction, chartEntry, commit, message, selectDrawing, setAtStart, setAutoScale, setExchangeZone, setHover, setPricePointer, setViewReady, store, upsertAlert, type PanelUi } from "../store";
-import type { ChartDocument, ChartState } from "../wire";
-import { isDailyOrLonger, timeframeLabel } from "./timeframes";
-import { keepsCenterOnTimeframe, visibleCenterTime } from "./timeframeCenter";
+import { chartAction, chartEntry, commit, message, selectDrawing, selectDrawings, setAtStart, setAutoScale, setExchangeZone, setHover, setPricePointer, setViewReady, store, upsertAlert, type PanelUi } from "../store";
+import { BRICK_TYPES, type ChartDocument, type ChartState } from "../wire";
+import { isDailyOrLonger } from "./timeframes";
+import { keptCenterTime, keepsCenterOnTimeframe, visibleCenterTime } from "./timeframeCenter";
 import type { FeedEvent } from "../feed";
 import { OrderFlowController } from "./orderFlowController";
-import { ChartViewSync, backfillChartHistory, fetchOlderHistory, focusMatchesChart, isNonNegativeAsset, loadCalendarFuture, showChartFocus } from "./bindingHistory";
+import {
+  ChartViewSync,
+  FUTURE_LOW_WATER,
+  backfillChartHistory,
+  fetchOlderHistory,
+  focusMatchesChart,
+  forwardChartHistory,
+  historyStartVisible,
+  isNonNegativeAsset,
+  loadCalendarFuture,
+  maxDrawingFutureTime,
+  showChartFocus,
+  type CalendarLoadOptions,
+  type HistoryRange,
+} from "./bindingHistory";
 import { BindingEventsManager, BindingResearchManager, type EventMarkCallbacks } from "./bindingOverlays";
 import { BindingSeriesManager, createPendingFeedBatch, flushFeedBatch, recordFeedEvent, type FeedFlushHost } from "./bindingStream";
+import { LongPressTracker, valueTooltipContent, type ValueTooltipTip } from "./longPress";
 
 export { focusMatchesChart, isNonNegativeAsset };
 export type { EventMarkCallbacks };
@@ -74,6 +92,8 @@ export interface BindingEvents {
   visibleRange?(range: VisibleTimeRange): void;
   /** The user clicked a time point on the plot or bottom time scale (for multi-chart Time sync). */
   timeClick?(time: number): void;
+  /** Whether newly drawn price-pane drawings should carry `sync: "layout"`. */
+  syncDrawings?(): boolean;
 }
 
 /** Max pointer travel (px) between pointerdown and click before treating the gesture as a pan/drag instead of a click. */
@@ -82,6 +102,8 @@ export const CLICK_DRAG_THRESHOLD = 4;
 export const KINETIC_COAST_WINDOW_MS = 80;
 
 const BLOCKED_CLICK_TARGET = "button, a, input, textarea, select, [role=dialog], [role=menu], [role=toolbar]";
+const AVWAP_CACHE_MAX = 128;
+const AVWAP_ERROR_COOLDOWN_MS = 15_000;
 
 export class ChartBinding {
   view: ChartView | null = null;
@@ -95,8 +117,16 @@ export class ChartBinding {
   private future: FutureBars | null = null;
   private futureFor = "";
   private calendarAnchoredAt: number | null = null;
+  private calendarLoading = false;
+  private calendarLoadPending = false;
+  private calendarExhaustedKey: string | null = null;
+  private calendarEpoch = 0;
   private backfilling = false;
   private backfillToken = 0;
+  private readonly avwapPrefixes = new Map<string, AnchoredVwapPrefix>();
+  private readonly avwapInflight = new Set<string>();
+  private readonly avwapFailedUntil = new Map<string, number>();
+  private avwapSeriesId = "";
   private clickGesture: { x: number; y: number; pointerId?: number; moved: boolean; blocked: boolean } | null = null;
   private pointerPressed = false;
   private dragCoasting = false;
@@ -106,6 +136,7 @@ export class ChartBinding {
   private barsTimeframe = "";
   private barsInstrument = "";
   private barsBrick = false;
+  private partialSeriesId = "";
   /** Visible center time captured when switching timeframes with `keepCenterOnTimeframe` enabled. */
   private keepCenterAt: number | null = null;
   private wheelZoom: number;
@@ -119,18 +150,25 @@ export class ChartBinding {
   private pointerInside = false;
   private pointerCrosshairActive = false;
   private syncedCrosshair = false;
+  private badgeCursorOwned = false;
   /** Stream items only mark what changed; the engine is touched once per frame, never inside the stream's callback. */
   private pending = createPendingFeedBatch();
   private flushQueued = 0;
   private pendingDocument: ChartState | null = null;
+  /** Long-press value tooltip timer/state: shown only when display.longPressTooltip is on and no tool/eraser/marquee owns the pointer. */
+  private readonly longPress: LongPressTracker;
 
   private readonly flushHost: FeedFlushHost;
   private readonly clock = setInterval(() => this.tick(), 1000);
 
-  /** The countdown follows the forming bar while the market is open (TradingView hides it when closed). */
+  /** The countdown follows the forming bar while the market is open (hidden when closed or replaying). */
   private tick(): void {
     const entry = chartEntry(this.chartId), bars = entry?.feed.bars;
     if (!this.view || !bars) return;
+    if (entry.replay?.active) {
+      this.view.setCountdown(null);
+      return;
+    }
     const open = (entry.status?.state === "live" || entry.status?.state === "delayed") && this.document?.display.scales?.countdown !== false;
     const close = bars.closeTime[bars.closeTime.length - 1];
     this.view.setCountdown(open && close !== undefined && close > Date.now() ? close : null);
@@ -149,6 +187,7 @@ export class ChartBinding {
     private readonly onNotice?: (title: string, detail: string) => void,
     initialWheelZoom = DEFAULT_WHEEL_ZOOM,
     private readonly onLabelHover?: (hit: PaneLabelHoverHit | null) => void,
+    private readonly onValueTooltip?: (tip: ValueTooltipTip | null) => void,
   ) {
     this.activePane = active;
     this.wheelZoom = initialWheelZoom;
@@ -157,6 +196,11 @@ export class ChartBinding {
     this.eventMarks = new BindingEventsManager(ctx, chartId, eventCallbacks, () => this.disposed, () => this.document, () => this.future);
     this.viewSync = new ChartViewSync(ctx, chartId, () => this.disposed);
     this.flushHost = this.createFlushHost();
+    this.longPress = new LongPressTracker({
+      enabled: () => this.longPressEnabled(),
+      show: (clientX, clientY) => this.showValueTooltip(clientX, clientY),
+      hide: () => this.onValueTooltip?.(null),
+    });
     const entry = chartEntry(chartId);
     this.stops.push(entry.feed.listen(this.feedEvent));
     this.attachDomAndStoreSubscriptions(element, chartId);
@@ -172,11 +216,13 @@ export class ChartBinding {
     if (typeof window !== "undefined") {
       window.addEventListener("pointerup", this.handleWindowPointerUp, true);
       window.addEventListener("pointercancel", this.handlePointerCancel, true);
+      window.addEventListener("keydown", this.handleWindowKeyDown, true);
     }
     // A crosshair shown by layout sync is not the pointer: the "+" by the price scale follows only the pointer.
     const enter = () => { this.pointerInside = true; };
     const leave = (event: PointerEvent) => {
       this.pointerInside = false;
+      this.longPress?.cancel();
       this.onLabelHover?.(null);
       if (!(event.relatedTarget instanceof Element && event.relatedTarget.closest(".chart-price-plus"))) setPricePointer(chartId, null);
     };
@@ -204,6 +250,7 @@ export class ChartBinding {
       if (typeof window !== "undefined") {
         window.removeEventListener("pointerup", this.handleWindowPointerUp, true);
         window.removeEventListener("pointercancel", this.handlePointerCancel, true);
+        window.removeEventListener("keydown", this.handleWindowKeyDown, true);
       }
       element.removeEventListener("pointerenter", enter); element.removeEventListener("pointerleave", leave);
       element.removeEventListener("pointerout", out, true); element.removeEventListener("pointerover", over, true);
@@ -219,8 +266,29 @@ export class ChartBinding {
       }
       if (state.alerts !== previous.alerts) this.showAlerts();
       const replayNow = state.charts[chartId]?.replay, replayBefore = previous.charts[chartId]?.replay;
-      if (replayNow?.active !== replayBefore?.active && this.document && this.document.instrument.calendarId !== "24_7") {
-        void chartAction(this.chartId, () => this.loadCalendar(this.document!, replayNow?.active ? replayNow.at ?? undefined : undefined));
+      const replayToggled = replayNow?.active !== replayBefore?.active;
+      const replayMoved = replayNow?.at !== replayBefore?.at;
+      if (replayToggled) {
+        // A replay's window is bounded by the replay point, not by the start of history: hide while the feed swaps,
+        // then let the next window's range event re-derive it (it may still be the replay's window for a frame).
+        this.view?.setHistoryStart(false);
+        this.tick();
+        this.showAlerts();
+        this.view?.setAlertEditing(this.ui.tool === null && this.ui.eraser !== true && !replayNow?.active);
+        this.showDrawings();
+        if (this.document) {
+          this.eventMarks.sync(this.document, true, this.future);
+          if (this.view) this.research.sync(this.view, this.document, true);
+          if (this.document.instrument.calendarId !== "24_7") {
+            void chartAction(this.chartId, () => this.loadCalendar(this.document!, replayNow?.active ? replayNow.at ?? undefined : undefined));
+          }
+        }
+      } else if (replayMoved && replayNow?.active) {
+        this.showDrawings();
+        if (this.document) {
+          this.eventMarks.sync(this.document, true, this.future);
+          if (this.view) this.research.sync(this.view, this.document, false);
+        }
       }
     }));
     // The user's up/down and global theme live on the root element; the canvas holds concrete colours, so it is restyled.
@@ -239,6 +307,9 @@ export class ChartBinding {
 
   dispose(): void {
     this.disposed = true;
+    this.avwapPrefixes.clear();
+    this.avwapInflight.clear();
+    this.viewSync.dispose();
     cancelAnimationFrame(this.flushQueued);
     clearInterval(this.clock);
     for (const stop of this.stops) stop();
@@ -246,13 +317,23 @@ export class ChartBinding {
   }
 
   setUi(ui: PanelUi): void {
+    const toolChanged = ui.tool !== this.ui.tool;
+    const eraserChanged = (ui.eraser === true) !== (this.ui.eraser === true);
+    const hiddenChanged = ui.drawingsHidden !== this.ui.drawingsHidden;
     this.ui = ui;
-    this.controller?.arm(ui.tool);
+    if (toolChanged) this.controller?.arm(ui.tool);
     this.controller?.setOptions(this.drawingOptions());
-    this.view?.setAlertEditing(ui.tool === null);
-    if (ui.tool !== null) this.onLabelHover?.(null);
+    if (toolChanged || eraserChanged) this.longPress?.cancel();
+    // The pointer dot belongs to the idle cursor: hidden while a drawing tool, the eraser or a marquee owns the pointer.
+    this.view?.setPointerDotSuppressed?.(ui.tool !== null || ui.eraser === true);
+    this.view?.setAlertEditing(ui.tool === null && ui.eraser !== true && !chartEntry(this.chartId)?.replay?.active);
+    if (ui.tool !== null || ui.eraser === true) {
+      this.badgeCursorOwned = false;
+      this.onLabelHover?.(null);
+      this.eventCallbacks?.onHover(null);
+    }
     if (this.document) this.orderFlow?.sync(this.document, ui.dom && this.activePane);
-    this.showDrawings();
+    if (hiddenChanged) this.showDrawings();
   }
 
   /** Chart settings › Wheel zoom sensitivity (0.1 to 3.0; default 1.0). */
@@ -295,7 +376,7 @@ export class ChartBinding {
 
   private isTimeClickBlocked(event: MouseEvent): boolean {
     if (!this.view) return true;
-    if (this.ui.tool !== null || this.ui.replayPick !== null) return true;
+    if (this.ui.tool !== null || this.ui.eraser === true || this.ui.replayPick !== null) return true;
     if (this.controller?.isInteracting()) return true;
     if (this.isBlockedTarget(event.target)) return true;
     if (this.view.onPriceScale(event.clientX)) return true;
@@ -330,9 +411,11 @@ export class ChartBinding {
       moved: false,
       blocked: arrestingKinetic || this.isTimeClickBlocked(event),
     };
+    this.longPress?.press(event.clientX, event.clientY, event.pointerId);
   }
 
   private onPointerMove(event: PointerEvent): void {
+    this.longPress?.move(event.clientX, event.clientY, event.pointerId);
     const gesture = this.clickGesture;
     if (!gesture || gesture.moved) return;
     if (event.pointerId !== undefined && gesture.pointerId !== undefined && event.pointerId !== gesture.pointerId) return;
@@ -342,6 +425,7 @@ export class ChartBinding {
   }
 
   private onWindowPointerUp(event: PointerEvent): void {
+    this.longPress?.release(event.pointerId);
     const gesture = this.clickGesture;
     if (gesture && event.pointerId !== undefined && gesture.pointerId !== undefined && event.pointerId !== gesture.pointerId) return;
     this.pointerPressed = false;
@@ -386,7 +470,13 @@ export class ChartBinding {
   private readonly handlePointerDown = (event: PointerEvent) => this.onPointerDown(event);
   private readonly handlePointerMove = (event: PointerEvent) => this.onPointerMove(event);
   private readonly handleWindowPointerUp = (event: PointerEvent) => this.onWindowPointerUp(event);
-  private readonly handlePointerCancel = () => { this.pointerPressed = false; this.dragCoasting = false; this.lastCoastRangeAt = 0; this.clickGesture = null; };
+  private readonly handlePointerCancel = () => {
+    this.pointerPressed = false; this.dragCoasting = false; this.lastCoastRangeAt = 0; this.clickGesture = null;
+    this.longPress?.cancel();
+  };
+  private readonly handleWindowKeyDown = (event: KeyboardEvent) => {
+    if (event.key === "Escape") this.longPress?.cancel();
+  };
   private readonly handleCanvasClick = (event: MouseEvent) => this.onCanvasClick(event);
 
   /** A drawing's own menu is the drawing controller's (it stops the event first). */
@@ -412,7 +502,10 @@ export class ChartBinding {
     this.dragCoasting = false;
     this.lastCoastRangeAt = 0;
     this.clickGesture = null;
+    this.longPress?.cancel();
+    this.onValueTooltip?.(null);
     this.syncedCrosshair = false;
+    this.badgeCursorOwned = false;
     this.onLabelHover?.(null);
     if (this.pointerCrosshairActive) {
       this.pointerCrosshairActive = false;
@@ -423,6 +516,10 @@ export class ChartBinding {
       this.onAwayFromLatest?.(false);
     }
     this.research.clearRendered();
+    this.avwapPrefixes?.clear();
+    this.avwapInflight?.clear();
+    this.avwapFailedUntil?.clear();
+    this.avwapSeriesId = "";
     this.orderFlow?.dispose(); this.orderFlow = null;
     this.eventMarks.detach(this.view);
     this.series.disposeAll();
@@ -445,8 +542,10 @@ export class ChartBinding {
     return this.view !== null && this.document !== null && JSON.stringify(this.view.scale.config) !== JSON.stringify(this.zone(this.document));
   }
 
-  /** The engine is built once bars and the exchange's zone are known, and again when the zone or date mode changes. */
-  private build(resetAfterBuild = false): void {
+  /** The engine is built once bars and the exchange's zone are known, and again when the zone or date mode changes.
+      `centerOverride` places the view at a time whatever the window's own place is: the deferred window of a
+      timeframe switch whose backfill found nothing older settles on the earliest bar it has that way. */
+  private build(resetAfterBuild = false, centerOverride?: number | null): void {
     const document = this.document!, feed = chartEntry(this.chartId).feed;
     const hasBars = feed.bars.time.length > 0;
     const readyWindow = hasBars && !feed.partial;
@@ -458,8 +557,16 @@ export class ChartBinding {
       timeframe: this.barsTimeframe,
     });
     const pendingCenter = readyWindow && !seriesChanged && !brickChanged ? this.keepCenterAt : null;
-    const center = keepCenter ? (this.keepCenterAt ?? visibleCenterTime(this.view)) : pendingCenter;
-    const awaitingBackfill = center !== null && readyWindow && center < feed.bars.time[0] && feed.hasMoreBefore && !feed.limitReached;
+    // A rebuild of the same series (a zone or date-mode change: the calendar's zone arriving, the display zone) keeps
+    // the place the view shows; opening at the newest bar is only for the first window and for another series.
+    const preserved = readyWindow && !seriesChanged && !brickChanged && this.view
+      ? (this.keepCenterAt ?? visibleCenterTime(this.view))
+      : null;
+    const center = centerOverride !== undefined
+      ? centerOverride
+      : keepCenter ? (this.keepCenterAt ?? visibleCenterTime(this.view)) : pendingCenter ?? preserved;
+    const awaitingBackfill = centerOverride === undefined && center !== null && readyWindow
+      && center < feed.bars.time[0] && feed.hasMoreBefore && !feed.limitReached;
     this.teardown();
     if (readyWindow) {
       this.barsSeries = document.series.seriesId;
@@ -478,7 +585,7 @@ export class ChartBinding {
       magnet: false, box: feed.boxSize, future: this.future ?? undefined, panePositions: this.panePositions,
       nonNegativePrice: isNonNegativeAsset(document.instrument.assetClass),
       onAlertMoved: (alertId, price) => this.moveAlert(alertId, price),
-      alertEditing: this.ui.tool === null,
+      alertEditing: this.ui.tool === null && this.ui.eraser !== true && !chartEntry(this.chartId)?.replay?.active,
     }, feed.bars);
     view.setWheelZoom(this.wheelZoom);
     this.view = view;
@@ -487,6 +594,7 @@ export class ChartBinding {
     }
     setViewReady(this.chartId, true);
     view.pointValue = positionUnits(document.instrument).pointValue;
+    view.avwapPrefixResolver = drawing => this.resolveAvwapPrefix(drawing);
     this.applyScale(document);
     this.applyDisplay(document);
     this.wireViewEvents(view);
@@ -495,6 +603,7 @@ export class ChartBinding {
     this.controller = new DrawingController(view, {
       commit: commands => commit(this.ctx, this.chartId, commands).then(done => { this.showDrawings(); return done; }),
       select: id => selectDrawing(this.chartId, id),
+      selectMany: (ids, primary) => selectDrawings(this.chartId, ids, primary),
       toolDone: () => this.events.toolDone(),
       open: (id, tab) => this.events.openDrawing(id, tab),
       menu: (id, x, y) => this.events.drawingMenu(id, x, y),
@@ -546,6 +655,11 @@ export class ChartBinding {
       this.view.syncCenterOn(earliest);
       return;
     }
+    if (time > latest && feed.hasMoreAfter) {
+      this.keepCenterAt = time;
+      this.fetchOlder({ after: time });
+      return;
+    }
     this.keepCenterAt = null;
     if (!this.view.syncCenterOn(time) && time > latest) {
       this.view.syncCenterOn(latest);
@@ -556,6 +670,55 @@ export class ChartBinding {
   anchorToLatest(): void {
     this.keepCenterAt = null;
     this.view?.anchorToLatest();
+  }
+
+  /** Pre-window cumulative VWAP state for an Anchored VWAP whose anchor lies before the loaded window. */
+  private resolveAvwapPrefix(drawing: Drawing): AnchoredVwapPrefix | null {
+    const entry = chartEntry(this.chartId);
+    const feed = entry?.feed;
+    const doc = this.document;
+    if (!feed || !doc || !feed.bars.time.length || !drawing.points.length) return null;
+    const seriesId = doc.series.seriesId;
+    if (this.avwapSeriesId !== seriesId) {
+      this.avwapSeriesId = seriesId;
+      this.avwapPrefixes.clear();
+      this.avwapFailedUntil.clear();
+    }
+    const windowStart = feed.bars.time[0];
+    const anchorTime = drawing.points[0].time;
+    if (anchorTime >= windowStart) return null;
+    const key = `${seriesId}|${doc.chartType}|${anchorTime}|${windowStart}`;
+    const cached = this.avwapPrefixes.get(key);
+    if (cached !== undefined) return cached;
+    const failedUntil = this.avwapFailedUntil.get(key);
+    if (failedUntil !== undefined && Date.now() < failedUntil) return null;
+    if (!this.avwapInflight.has(key)) {
+      this.avwapInflight.add(key);
+      void post(this.ctx, "/charts/avwap-prefix", {
+        chartId: this.chartId,
+        anchorTime,
+        windowStart,
+      }, { timeoutMs: 60_000 }).then(result => {
+        this.avwapInflight.delete(key);
+        if (this.disposed || this.document?.series.seriesId !== seriesId) return;
+        this.avwapFailedUntil.delete(key);
+        if (this.avwapPrefixes.size >= AVWAP_CACHE_MAX) {
+          const oldest = this.avwapPrefixes.keys().next().value;
+          if (oldest !== undefined) this.avwapPrefixes.delete(oldest);
+        }
+        this.avwapPrefixes.set(key, {
+          cumPV: result.cumPV,
+          cumV: result.cumV,
+          missingVolumeCount: result.missingVolumeCount,
+          hasGap: result.hasGap,
+        });
+        this.view?.redrawDrawingLayers();
+      }, () => {
+        this.avwapInflight.delete(key);
+        if (!this.disposed) this.avwapFailedUntil.set(key, Date.now() + AVWAP_ERROR_COOLDOWN_MS);
+      });
+    }
+    return null;
   }
 
   /** Project another synced chart's crosshair onto this chart: same price scale projects exact price, others vertical line only. */
@@ -579,11 +742,22 @@ export class ChartBinding {
       if (this.pointerInside) {
         setPricePointer(this.chartId, at && price !== null ? { y: at.y, price } : null);
       }
+      const drawingBusy = this.ui.tool !== null || this.ui.eraser === true || Boolean(this.controller?.isInteracting());
       let badgeHit = false;
       if (this.eventCallbacks) {
-        const badge = at && this.pointerInside && at.paneIndex === view.pricePane ? this.eventMarks.badgeAt(at.x, at.y) : null;
+        const badge = !drawingBusy && at && this.pointerInside && at.paneIndex === view.pricePane
+          ? this.eventMarks.badgeAt(at.x, at.y)
+          : null;
         badgeHit = Boolean(badge);
-        if (!view.alertLineOwnsCursor()) this.element.style.cursor = badge ? "pointer" : "";
+        if (!view.alertLineOwnsCursor() && !drawingBusy) {
+          this.element.style.cursor = badge ? "pointer" : "";
+          this.badgeCursorOwned = Boolean(badge);
+        } else if (this.badgeCursorOwned) {
+          this.badgeCursorOwned = false;
+          if (!view.alertLineOwnsCursor() && this.ui.tool === null && this.ui.eraser !== true && this.element.style.cursor === "pointer") {
+            this.element.style.cursor = "";
+          }
+        }
         this.eventCallbacks.onHover(badge);
       }
       if (this.onLabelHover) {
@@ -592,8 +766,7 @@ export class ChartBinding {
           && at
           && this.pointerInside
           && !this.pointerPressed
-          && this.ui.tool === null
-          && !this.controller?.isInteracting()
+          && !drawingBusy
         ) {
           const paneId = view.paneIdAt(at.paneIndex);
           const matched = paneId ? this.series.hitLabel(at.paneIndex, at.x, at.y) : null;
@@ -637,15 +810,28 @@ export class ChartBinding {
         if (this.clickGesture) this.clickGesture.moved = true;
         if (!this.pointerPressed && this.dragCoasting) this.lastCoastRangeAt = Date.now();
       }
-      if (range && range.from < 30) this.backfill();
-      setAtStart(this.chartId, range !== null && range.from < 1);
+      // The engine's range is logical; the backfill and start triggers count global rows (the axis head is only the first
+      // bar while the origin is 0).
+      const fromRow = range ? view.toRow(range.from) : null, toRow = range ? view.toRow(range.to) : null;
+      if (fromRow !== null && fromRow < 30) this.backfill();
+      else if (toRow !== null && this.view) {
+        const shown = this.view.visibleBars(), feedNow = chartEntry(this.chartId)?.feed;
+        if (shown && !shown.following && feedNow?.hasMoreAfter && toRow >= feedNow.bars.time.length - 30) {
+          forwardChartHistory(this.historyHost());
+        }
+      }
+      setAtStart(this.chartId, fromRow !== null && fromRow < 1);
+      this.updateHistoryStart();
       this.updateAwayFromLatest();
       this.viewSync.send(this.view);
       this.orderFlow?.onVisibleRangeChanged();
-      if (interactive && range && this.events.visibleRange) {
-        const fromTime = view.timeMap.toTime(range.from);
-        const toTime = view.timeMap.toTime(range.to);
-        const centerTime = view.timeMap.toTime((range.from + range.to) / 2);
+      if (interactive && range && range.to >= 0 && this.events.visibleRange) {
+        // Sync by real bars only: a runway view left of the first bar would otherwise broadcast extrapolated
+        // times that land siblings at fake dates (the engine keeps to >= 1, so toTime(range.to) stays real).
+        const startRow = Math.max(0, fromRow ?? 0);
+        const fromTime = view.timeMap.toTime(startRow);
+        const toTime = view.timeMap.toTime(toRow!);
+        const centerTime = view.timeMap.toTime(Math.max(startRow, view.toRow((range.from + range.to) / 2)));
         if (fromTime !== null && toTime !== null && centerTime !== null) {
           this.events.visibleRange({ fromTime, toTime, centerTime });
         }
@@ -656,11 +842,19 @@ export class ChartBinding {
   private showAlerts(): void {
     const instrumentId = this.document?.instrument.instrumentId;
     if (!this.view || !instrumentId) return;
+    if (chartEntry(this.chartId)?.replay?.active) {
+      this.view.setAlertLines([]);
+      return;
+    }
     this.view.setAlertLines(linesFromAlerts(Object.values(store.getState().alerts), instrumentId));
   }
 
   /** Submit a dragged alert price line to the backend, updating the store immediately on success to avoid stale revisions. */
   private moveAlert(alertId: string, price: number): void {
+    if (chartEntry(this.chartId)?.replay?.active) {
+      this.showAlerts();
+      return;
+    }
     const alert = store.getState().alerts[alertId];
     const update = alert ? withPrice(alert, price) : null;
     if (!update) { this.showAlerts(); return; }
@@ -675,12 +869,56 @@ export class ChartBinding {
 
   private format() { return shownFormat(chartEntry(this.chartId).feed.priceFormat, this.document?.display.precision); }
 
-  /** Chart settings that are options of the built view: last price label and line, the watermark. */
+  /** Chart settings that are options of the built view: last price label and line, and the start-of-history edge. */
   private applyDisplay(document: ChartDocument): void {
     const scales = document.display.scales ?? {};
     this.view!.setLastPrice(scales.lastPriceLabel !== false, scales.lastPriceLine !== false);
     this.view!.setAlertLook(document.display.alertLine ?? {});
-    this.view!.setWatermark(document.display.appearance?.watermark ? `${document.instrument.displaySymbol}, ${timeframeLabel(document.series.timeframe!)}` : null);
+    this.view!.setCursorMode?.(cursorModeOf(document.display.cursorMode));
+    this.view!.setPointerDotSuppressed?.(this.ui.tool !== null || this.ui.eraser === true);
+    this.updateHistoryStart();
+  }
+
+  /** The long-press tooltip needs the chart's display switch and a pointer that is not drawing, erasing or marquee-selecting. */
+  private longPressEnabled(): boolean {
+    return !this.disposed
+      && this.document?.display.longPressTooltip === true
+      && this.ui.tool === null
+      && this.ui.eraser !== true
+      && this.ui.replayPick === null
+      && !this.controller?.isInteracting();
+  }
+
+  /** The bar under a held press as tooltip text: its date/time (always shown) and OHLC/change/volume when it is a real bar. */
+  private showValueTooltip(clientX: number, clientY: number): void {
+    if (!this.view || !this.document) return;
+    const hit = this.view.paneAt(clientX, clientY);
+    if (!hit) return;
+    const row = this.view.rowAtX(hit.x);
+    if (row === null) return;
+    const feed = chartEntry(this.chartId)?.feed;
+    if (!feed) return;
+    const { zone, dateOnly } = this.zone(this.document);
+    const content = valueTooltipContent(feed.bars, row, this.format().precision, time => barTimeText(zone, time, dateOnly));
+    if (!content) return;
+    const rect = this.element.getBoundingClientRect();
+    this.onValueTooltip?.({ x: clientX - rect.left, y: clientY - rect.top, content });
+  }
+
+  /** The start-of-history edge shows only once the loaded window reaches the true beginning of the instrument's
+      history (nothing older to fetch, not a split window, not a replay), drawn at the first bar. Re-derived on
+      range changes, document changes and history settles. */
+  private updateHistoryStart(): void {
+    if (!this.view || !this.document) return;
+    const entry = chartEntry(this.chartId), feed = entry?.feed;
+    if (!feed) { this.view.setHistoryStart(false); return; }
+    this.view.setHistoryStart(historyStartVisible(entry?.replay?.active === true, {
+      loaded: feed.loaded,
+      partial: feed.partial,
+      hasMoreBefore: feed.hasMoreBefore,
+      limitReached: feed.limitReached,
+      hasBars: feed.bars.time.length > 0,
+    }));
   }
 
   private drawingOptions() {
@@ -689,7 +927,13 @@ export class ChartBinding {
       weakRange: this.ui.weakRange,
       strongRange: this.ui.strongRange,
       keepDrawing: this.ui.keepDrawing,
+      eraser: this.ui.eraser === true,
       defaults: () => drawingDefaults(this.document?.display),
+      syncDrawings: () => Boolean(
+        this.events.syncDrawings?.()
+        && this.document
+        && !BRICK_TYPES.includes(this.document.chartType),
+      ),
     };
   }
 
@@ -711,6 +955,7 @@ export class ChartBinding {
   private documentChanged(chart: ChartState): void {
     const previous = this.document, document = chart.document;
     this.document = document;
+    if (previous?.display.longPressTooltip !== document.display.longPressTooltip) this.longPress?.cancel();
     this.research.load(document, () => this.view);
     const seriesChanged = !previous || previous.series.seriesId !== document.series.seriesId;
     if (
@@ -722,11 +967,21 @@ export class ChartBinding {
       this.onLabelHover?.(null);
     }
     if (seriesChanged) {
+      this.calendarExhaustedKey = null;
+      this.partialSeriesId = "";
+      this.avwapPrefixes.clear();
+      this.avwapInflight.clear();
+      const centre = visibleCenterTime(this.view) ?? this.keepCenterAt;
+      // The store has already reset the feed for the new series, so the bars the view still shows are the ones to
+      // clamp against (a runway view reads an extrapolated time with no data in any timeframe).
+      const times = this.view?.barTimes?.() ?? chartEntry(this.chartId)?.feed.bars.time ?? [];
       this.keepCenterAt = keepsCenterOnTimeframe(document, {
         instrumentId: this.barsInstrument,
         timeframe: this.barsTimeframe,
-      }) ? (visibleCenterTime(this.view) ?? this.keepCenterAt) : null;
+      }) && centre !== null ? keptCenterTime(centre, times) : null;
       void chartAction(this.chartId, () => this.loadCalendar(document));
+    } else if (document.drawings !== previous?.drawings) {
+      this.ensureFutureCoverage();
     }
     if (!this.view) { if (chartEntry(this.chartId).feed.loaded && this.futureFor === document.series.seriesId) this.build(); return; }
     if (this.scaleStale()) { this.build(); return; }
@@ -751,18 +1006,70 @@ export class ChartBinding {
     if (restyled || document.chartType !== previous?.chartType) this.research.sync(this.view, document, true);
   }
 
-  private async loadCalendar(document: ChartDocument, anchorMs?: number): Promise<void> {
-    const res = await loadCalendarFuture(this.ctx, this.chartId, document, anchorMs);
-    if (this.disposed || this.document?.series.seriesId !== res.seriesId) return;
-    this.exchangeZone = res.zone; this.future = res.future; this.futureFor = res.seriesId;
-    this.calendarAnchoredAt = res.anchoredOnBars ? res.last : null;
-    setExchangeZone(this.chartId, res.zone);
-    if (!this.view || this.scaleStale()) {
-      if (chartEntry(this.chartId).feed.loaded) this.build();
-    } else {
-      this.view.setFuture(res.future);
-      if (this.eventMarks.hasLoadedEvents()) this.eventMarks.sync(this.document, false, this.future);
+  private async loadCalendar(document: ChartDocument, anchorOrOptions?: number | CalendarLoadOptions): Promise<void> {
+    const options: CalendarLoadOptions = typeof anchorOrOptions === "number"
+      ? { anchorMs: anchorOrOptions }
+      : (anchorOrOptions ?? {});
+    const targetSeriesId = document.series.seriesId;
+    if (this.calendarLoading && this.futureFor === targetSeriesId && options.existing !== undefined) {
+      this.calendarLoadPending = true;
+      return;
     }
+    const epoch = ++this.calendarEpoch;
+    this.calendarLoading = true;
+    this.calendarLoadPending = false;
+    try {
+      const res = await loadCalendarFuture(this.ctx, this.chartId, document, options);
+      if (this.disposed || this.document?.series.seriesId !== res.seriesId || epoch !== this.calendarEpoch) return;
+      this.exchangeZone = res.zone; this.future = res.future; this.futureFor = res.seriesId;
+      this.calendarAnchoredAt = res.anchoredOnBars ? res.last : null;
+      const drawingMax = maxDrawingFutureTime(this.document, chartEntry(this.chartId)?.chart?.drawingGroup);
+      this.calendarExhaustedKey = res.exhausted ? `${res.seriesId}|${res.last}|${drawingMax ?? ""}` : null;
+      setExchangeZone(this.chartId, res.zone);
+      if (!this.view || this.scaleStale()) {
+        if (chartEntry(this.chartId).feed.loaded) this.build();
+      } else {
+        this.view.setFuture(res.future);
+        if (this.eventMarks.hasLoadedEvents()) this.eventMarks.sync(this.document, false, this.future);
+      }
+    } finally {
+      if (epoch === this.calendarEpoch) {
+        this.calendarLoading = false;
+        if (this.calendarLoadPending) {
+          this.calendarLoadPending = false;
+          this.ensureFutureCoverage();
+        }
+      }
+    }
+  }
+
+  /** Dynamically page more calendar future bars when live bars consume headroom or a drawing reaches past loaded future coverage. */
+  private ensureFutureCoverage(lastBarTime?: number): void {
+    if (this.disposed || !this.document || this.document.instrument.calendarId === "24_7") return;
+    const seriesId = this.document.series.seriesId;
+    if (this.futureFor !== seriesId || this.future?.kind !== "calendar") return;
+    const entry = chartEntry(this.chartId);
+    const bars = entry?.feed.bars;
+    const last = lastBarTime ?? (entry?.replay?.active && entry.replay.at !== null ? entry.replay.at : bars?.time[bars.time.length - 1]);
+    if (last === undefined) return;
+    const future = this.future;
+    const startIdx = upperBound(future.open, last);
+    const remaining = Math.max(0, future.open.length - startIdx);
+    const lastFutureOpen = future.open.length > 0 ? future.open[future.open.length - 1] : null;
+    const drawingGroup = entry?.chart?.drawingGroup;
+    const drawingMax = maxDrawingFutureTime(this.document, drawingGroup);
+    const needsRefill = remaining < FUTURE_LOW_WATER;
+    const needsDrawingHorizon = drawingMax !== null && drawingMax > last && (lastFutureOpen === null || drawingMax > lastFutureOpen);
+    if (!needsRefill && !needsDrawingHorizon) return;
+    const exhaustedKey = `${seriesId}|${last}|${drawingMax ?? ""}`;
+    if (this.calendarExhaustedKey === exhaustedKey) return;
+    void chartAction(this.chartId, () => this.loadCalendar(this.document!, {
+      anchorMs: last,
+      minUntilMs: drawingMax,
+      existing: this.future,
+      existingZone: this.exchangeZone,
+      drawingGroup,
+    }));
   }
 
   private syncIndicators(all: boolean): void {
@@ -789,7 +1096,7 @@ export class ChartBinding {
   };
 
   private queueFlush(): void {
-    if (!this.flushQueued) this.flushQueued = requestAnimationFrame(this.flushFeed);
+    if (!this.flushQueued) this.flushQueued = requestAnimationFrame(() => this.flushFeed());
   }
 
   private createFlushHost(): FeedFlushHost {
@@ -804,35 +1111,46 @@ export class ChartBinding {
       get barsTimeframe() { return self.barsTimeframe; }, set barsTimeframe(v) { self.barsTimeframe = v; },
       get barsInstrument() { return self.barsInstrument; }, set barsInstrument(v) { self.barsInstrument = v; },
       get barsBrick() { return self.barsBrick; }, set barsBrick(v) { self.barsBrick = v; },
+      get partialSeriesId() { return self.partialSeriesId; }, set partialSeriesId(v) { self.partialSeriesId = v ?? ""; },
       get backfilling() { return self.backfilling; }, set backfilling(v) { self.backfilling = v; },
       get keepCenterAt() { return self.keepCenterAt; },
       setKeepCenter: (time: number | null) => { self.keepCenterAt = time; },
       clearKeepCenter: () => { self.keepCenterAt = null; },
-      fetchOlder: (range: { to: number } | { bars: number }) => self.fetchOlder(range),
+      fetchOlder: (range: HistoryRange) => self.fetchOlder(range),
       documentChanged: chart => this.documentChanged(chart),
       scaleStale: () => this.scaleStale(),
       build: reset => this.build(reset),
       format: () => this.format(),
       reloadCalendarAnchored: (doc, lastTime) => { void chartAction(this.chartId, () => this.loadCalendar(doc, lastTime)); },
+      ensureFutureCoverage: lastTime => this.ensureFutureCoverage(lastTime),
       syncIndicators: all => this.syncIndicators(all),
       syncComparisons: () => this.series.syncComparisons(this.view!, this.document!),
       syncResearch: force => this.research.sync(this.view!, this.document!, force),
       syncEventMarks: reload => this.eventMarks.sync(this.document, reload, this.future),
+      showDrawings: () => this.showDrawings(),
       showFocus: () => this.showFocus(),
       resendView: () => this.viewSync.resend(this.view),
-      onBarsReplaced: () => this.orderFlow?.onBarsReplaced(),
+      onBarsReplaced: () => {
+        this.orderFlow?.onBarsReplaced();
+        this.view?.redrawDrawingLayers();
+      },
       clearLabelHover: () => this.onLabelHover?.(null),
     };
   }
 
-  private readonly flushFeed = () => {
+  private flushFeed(): void {
     this.flushQueued = 0;
     if (this.disposed) return;
     const pending = this.pending, document = this.pendingDocument;
     this.pending = createPendingFeedBatch();
     this.pendingDocument = null;
-    flushFeedBatch(this.flushHost, pending, document);
-  };
+    if (flushFeedBatch(this.flushHost, pending, document)) return;
+    // A window split across stream frames is still arriving: keep this frame (nothing was applied) and flush it
+    // again with the whole window. The next piece queues the flush; a stream that dies mid-window reconnects with
+    // a fresh replace, so the pending frame is never lost.
+    this.pending = pending;
+    this.pendingDocument = document;
+  }
 
   private historyHost() {
     const self = this;
@@ -848,13 +1166,14 @@ export class ChartBinding {
       get backfillToken() { return self.backfillToken; },
       set backfillToken(v: number) { self.backfillToken = v; },
       showFocus: () => this.showFocus(),
-      settleKeepCenter: (completedRange?: { to: number } | { bars: number }, failed?: boolean) => this.settleKeepCenter(completedRange, failed),
-      fetchOlder: (range: { to: number } | { bars: number }) => this.fetchOlder(range),
+      updateHistoryStart: () => this.updateHistoryStart(),
+      settleKeepCenter: (completedRange?: HistoryRange, failed?: boolean) => this.settleKeepCenter(completedRange, failed),
+      fetchOlder: (range: HistoryRange) => this.fetchOlder(range),
       onNotice: (title: string, detail: string) => this.onNotice?.(title, detail),
     };
   }
 
-  private settleKeepCenter(completedRange?: { to: number } | { bars: number }, failed = false): void {
+  private settleKeepCenter(completedRange?: HistoryRange, failed = false): void {
     const target = this.keepCenterAt;
     if (target === null) return;
     const feed = chartEntry(this.chartId)?.feed;
@@ -873,6 +1192,12 @@ export class ChartBinding {
       return;
     }
     this.keepCenterAt = null;
+    // The window was never put on the engine (a timeframe switch waiting for history that did not come): take the
+    // newest window now, with the place to keep (clamped to its earliest bar) as its centre.
+    if (this.document && this.barsSeries !== "" && this.barsSeries !== this.document.series.seriesId) {
+      this.build(false, target);
+      return;
+    }
     const latest = feed.bars.time[feed.bars.time.length - 1];
     if (!this.view.centerOn(Math.max(target, earliest), false) && target > latest) {
       this.view.centerOn(latest, false);
@@ -882,5 +1207,5 @@ export class ChartBinding {
 
   private showFocus(): void { showChartFocus(this.historyHost()); }
   private backfill(): void { backfillChartHistory(this.historyHost()); }
-  private fetchOlder(range: { to: number } | { bars: number }): void { fetchOlderHistory(this.historyHost(), range); }
+  private fetchOlder(range: HistoryRange): void { fetchOlderHistory(this.historyHost(), range); }
 }

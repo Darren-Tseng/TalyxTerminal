@@ -1,0 +1,31 @@
+{
+  "barIndexOffset": 0,
+  "colors": {
+    "fast": [
+      "#2962FF",
+      "#2962FF"
+    ],
+    "slow": [
+      "#FF6D00",
+      "#FF6D00"
+    ]
+  },
+  "instanceId": "bb-2",
+  "op": "append",
+  "replay": false,
+  "time": [
+    1700000360000,
+    1700000420000
+  ],
+  "type": "indicator",
+  "values": {
+    "fast": [
+      59.0,
+      60.5
+    ],
+    "slow": [
+      54.25,
+      55.0
+    ]
+  }
+}

@@ -5,13 +5,14 @@ import asyncio
 import base64
 import binascii
 import logging
+import time
 import uuid
 from pathlib import Path
 
 from talyx_sdk import ContractError
 from talyx_sdk.i18n import t
 
-from . import bars, exports, redirects, research
+from . import avwap, bars, exports, redirects, research
 from .alert_sound import (
     DEFAULT_DURATION,
     DEFAULT_SOUND_ID,
@@ -22,8 +23,9 @@ from .alert_sound import (
 from .alerting import Alerts, Notifier
 from .charts import Charts
 from .feeds import Hub
-from .flows import ChartFlow
+from .flows import ChartFlow, same_series_attrs
 from .marketdata import Market
+from .orderflow_alerts import timeframe_ms
 from .pine.engine import PineEngine
 from .pine.indicators import Catalog, Indicators, Pins
 from .signals import SignalHub
@@ -59,7 +61,11 @@ class ChartApp:
                              self.workspaces.publish, Notifier(ctx, sound_player=self.sound_player),
                              defaults_of=lambda ws: self.defaults.get(ws, AlertDefaults().model_dump()))
         self.flows: dict[tuple[str, str], list[ChartFlow]] = {}
+        self.avwap_cache = avwap.AvwapPrefixCache()
+        self._export_downloads: dict[str, tuple[str, Path, str, str, float]] = {}
         self._ui_acks: dict[str, dict] = {}
+        self._indicator_fingerprint: tuple[tuple[str, int, int], ...] | None = None
+        self._indicator_sync_timer: asyncio.TimerHandle | None = None
         self.opening: dict[str, asyncio.Task] = {}
         self.platform_watches = []
         self.warming: asyncio.Task | None = None
@@ -231,13 +237,15 @@ class ChartApp:
                                         price_basis=body.priceBasis)
 
     async def commit(self, workspace, body):
-        return await self.charts.commit(workspace, body.chartId, body.baseRevision, body.commands)
+        return await self.charts.commit(
+            workspace, body.chartId, body.baseRevision, body.commands, sync_chart_ids=body.syncChartIds,
+        )
 
     async def undo(self, workspace, body):
-        return self.charts.step(workspace, body.chartId, back=True)
+        return self.charts.step(workspace, body.chartId, back=True, sync_chart_ids=getattr(body, "syncChartIds", ()))
 
     async def redo(self, workspace, body):
-        return self.charts.step(workspace, body.chartId, back=False)
+        return self.charts.step(workspace, body.chartId, back=False, sync_chart_ids=getattr(body, "syncChartIds", ()))
 
     async def save(self, workspace, body):
         self.charts.save(workspace, [item.model_dump() for item in body.charts])
@@ -245,7 +253,26 @@ class ChartApp:
 
     async def backfill(self, workspace, body):
         self.charts.entry(workspace, body.chartId)
-        return await self.flow(workspace, body.chartId).backfill(body.to, body.bars)
+        return await self.flow(workspace, body.chartId).backfill(body.to, body.bars, body.after, body.ahead)
+
+    async def avwap_prefix(self, workspace, body):
+        entry = self.charts.entry(workspace, body.chartId)
+        flow = self.flow(workspace, body.chartId)
+        feed = flow.shown
+        if not flow.current or feed is None or not feed.ready.is_set():
+            raise ContractError("unavailable", t("The chart has no bars yet"))
+        raw = feed.raw
+        doc = flow.document or entry.document
+        return await avwap.compute_avwap_prefix(
+            self.market,
+            raw.instrument,
+            raw.series,
+            body.anchorTime,
+            body.windowStart,
+            chart_type=doc.chartType,
+            revision_hint=int(getattr(raw, "revision", 0)),
+            cache=self.avwap_cache,
+        )
 
     async def set_view(self, workspace, body):
         self.charts.entry(workspace, body.chartId)
@@ -260,6 +287,9 @@ class ChartApp:
         return {}
 
     def _fail_ui_acks(self, workspace: str, *, flow: ChartFlow | None = None) -> None:
+        if self._indicator_sync_timer is not None:
+            self._indicator_sync_timer.cancel()
+            self._indicator_sync_timer = None
         for pending in list(self._ui_acks.values()):
             if pending["workspace"] != workspace:
                 continue
@@ -334,29 +364,140 @@ class ChartApp:
             await flow.close()
         return deleted
 
+    async def refresh_chart(self, workspace, body):
+        self.charts.entry(workspace, body.chartId)
+        await self.flow(workspace, body.chartId).refresh()
+        return {}
+
     async def retry_indicator(self, workspace, body):
         self.charts.entry(workspace, body.chartId)
         await self.flow(workspace, body.chartId).retry_indicator(body.instanceId)
         return {}
 
+    def _peer_flows(self, workspace: str, primary_id: str, sync_ids: list[str] | tuple[str, ...]) -> list[ChartFlow]:
+        peers: list[ChartFlow] = []
+        seen: set[str] = {primary_id}
+        for cid in sync_ids:
+            if not cid or cid in seen:
+                continue
+            seen.add(cid)
+            open_flows = self.flows.get((workspace, cid))
+            if open_flows:
+                peers.append(open_flows[-1])
+        return peers
+
+    @staticmethod
+    def _flow_tf_ms(flow: ChartFlow) -> int:
+        doc = flow.document or flow.latest_document
+        tf = doc.series.get("timeframe") if doc is not None else None
+        return timeframe_ms(tf) or (10**12)
+
+    @staticmethod
+    def _pick_sub_source(target: ChartFlow, pool: list) -> object | None:
+        doc = target.document or target.latest_document
+        if doc is None:
+            return None
+        target_inst = doc.instrument.get("instrumentId")
+        target_tf = timeframe_ms(doc.series.get("timeframe"))
+        if not target_inst or target_tf is None:
+            return None
+        best = None
+        best_tf: int | None = None
+        for raw in pool:
+            if raw is None or raw.instrument.get("instrumentId") != target_inst:
+                continue
+            if not same_series_attrs(doc.series, raw.series):
+                continue
+            tf = timeframe_ms(raw.series.get("timeframe"))
+            if tf is not None and tf < target_tf and (best_tf is None or tf < best_tf):
+                best = raw
+                best_tf = tf
+        return best
+
     async def start_replay(self, workspace, body):
         self.charts.entry(workspace, body.chartId)
-        await self.flow(workspace, body.chartId).start_replay(body.at)
+        primary = self.flow(workspace, body.chartId)
+        primary_raw = await primary.start_replay(body.at)
+        clock_ms = primary_raw.at
+        peers = self._peer_flows(workspace, body.chartId, getattr(body, "syncChartIds", ()))
+        peers.sort(key=self._flow_tf_ms)
+        started_raws = [primary_raw]
+        for peer in peers:
+            sub_source = self._pick_sub_source(peer, started_raws)
+            try:
+                peer_raw = await peer.start_replay(clock_ms, clock_ms=clock_ms, sub_source=sub_source)
+                started_raws.append(peer_raw)
+            except ContractError as exc:
+                logging.getLogger("talyx.chart").debug("Skipped synced replay peer %s: %s", peer.chart_id, exc.message)
         return {}
 
     async def step_replay(self, workspace, body):
         self.charts.entry(workspace, body.chartId)
-        await self.flow(workspace, body.chartId).step_replay(body.bars)
+        primary = self.flow(workspace, body.chartId)
+        await primary.step_replay(body.bars)
+        if primary.replay is None:
+            return {}
+        clock_ms = primary.replay.raw.at
+        peers = self._peer_flows(workspace, body.chartId, getattr(body, "syncChartIds", ()))
+        peers.sort(key=self._flow_tf_ms)
+        active_raws = [primary.replay.raw] + [p.replay.raw for p in peers if p.replay is not None]
+        for peer in peers:
+            if peer.replay is None:
+                continue
+            sub_source = self._pick_sub_source(peer, active_raws)
+            await peer.advance_replay_to(clock_ms, sub_source=sub_source)
         return {}
 
     async def stop_replay(self, workspace, body):
         self.charts.entry(workspace, body.chartId)
         await self.flow(workspace, body.chartId).stop_replay()
+        for peer in self._peer_flows(workspace, body.chartId, getattr(body, "syncChartIds", ())):
+            if peer.replay is not None:
+                await peer.stop_replay()
         return {}
 
     async def export_chart(self, workspace, body):
         self.charts.entry(workspace, body.chartId)
-        return await asyncio.to_thread(exports.export, self.flow(workspace, body.chartId), body.format)
+        flow = self.flow(workspace, body.chartId)
+        bar_columns, indicator_snaps = exports.snapshot(flow)
+        export_name = exports.filename(flow, body.format)
+
+        def _build() -> dict:
+            columns = exports.assemble_table(bar_columns, indicator_snaps)
+            return exports.hand_over(self.export_folder, export_name, body.format, columns)
+
+        result = await asyncio.to_thread(_build)
+        now = time.time()
+        cutoff = now - 86_400
+        for stale_id in [k for k, v in self._export_downloads.items() if v[4] < cutoff]:
+            self._export_downloads.pop(stale_id, None)
+        while len(self._export_downloads) >= 256:
+            oldest_id = min(self._export_downloads, key=lambda k: self._export_downloads[k][4])
+            self._export_downloads.pop(oldest_id, None)
+        download_id = uuid.uuid4().hex
+        self._export_downloads[download_id] = (
+            workspace,
+            Path(result["file"]["path"]),
+            result["mediaType"],
+            result["filename"],
+            now,
+        )
+        return {**result, "downloadId": download_id}
+
+    def export_download(self, workspace: str, download_id: str) -> tuple[Path, str, str]:
+        entry = self._export_downloads.get(download_id)
+        if entry is None:
+            raise ContractError("not_found", t("Export download not found or expired"))
+        owner, path, media_type, fname, created = entry
+        if owner != workspace:
+            raise ContractError("not_found", t("Export download not found or expired"))
+        if time.time() - created > 86_400:
+            self._export_downloads.pop(download_id, None)
+            raise ContractError("not_found", t("Export download not found or expired"))
+        if not path.is_file():
+            self._export_downloads.pop(download_id, None)
+            raise ContractError("not_found", t("Export file is no longer available"))
+        return path, media_type, fname
 
     def templates(self) -> list[dict]:
         """Indicator, chart-settings and drawing templates: global, every workspace sees them."""
@@ -427,9 +568,18 @@ class ChartApp:
     async def set_alert_state(self, workspace, body):
         return self.alerts.set_state(workspace, body.alertId, body.revision, body.state)
 
+    async def pause_all_alerts(self, workspace, body):
+        return self.alerts.pause_all(workspace)
+
+    async def restart_inactive_alerts(self, workspace, body):
+        return self.alerts.restart_inactive(workspace)
+
     async def delete_alert(self, workspace, body):
         self.alerts.delete(workspace, body.alertId)
         return {}
+
+    async def delete_inactive_alerts(self, workspace, body):
+        return self.alerts.delete_inactive(workspace)
 
     async def alert_log(self, workspace, body):
         return self.alerts.log(workspace, body.alertId, body.before, body.limit)
@@ -437,11 +587,59 @@ class ChartApp:
     async def clear_alert_log(self, workspace, body):
         return self.alerts.clear_log(workspace, body.id)
 
+    def _indicator_dir_fingerprint(self) -> tuple[tuple[str, int, int], ...]:
+        """Lightweight mtime/size snapshot of user indicator files for Developer sync and fallback detection."""
+        root = self.catalog.user_dir
+        if not root.is_dir():
+            return ()
+        items: list[tuple[str, int, int]] = []
+        try:
+            for entry in root.iterdir():
+                if entry.is_file() and entry.suffix.lower() == ".py":
+                    st = entry.stat()
+                    items.append((entry.name, st.st_mtime_ns, st.st_size))
+                elif entry.is_dir():
+                    main = entry / "main.py"
+                    if main.is_file():
+                        st = main.stat()
+                        items.append((f"{entry.name}/main.py", st.st_mtime_ns, st.st_size))
+        except OSError:
+            return ()
+        items.sort()
+        return tuple(items)
+
+    def sync_user_indicators_if_changed(self, *, force: bool = False) -> bool:
+        """Reload catalog and open charts when user indicator files on disk changed (or ``force``)."""
+        current = self._indicator_dir_fingerprint()
+        if not force and self._indicator_fingerprint is not None and current == self._indicator_fingerprint:
+            return False
+        self._indicator_fingerprint = current
+        self.notify_indicators_changed()
+        return True
+
+    def schedule_indicator_sync(self, *, force: bool = False, delay: float = 0.08) -> None:
+        """Debounced indicator reload triggered by Developer save/project events."""
+        if self._indicator_sync_timer is not None:
+            self._indicator_sync_timer.cancel()
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self.sync_user_indicators_if_changed(force=force)
+            return
+
+        def _run() -> None:
+            self._indicator_sync_timer = None
+            self.sync_user_indicators_if_changed(force=force)
+
+        self._indicator_sync_timer = loop.call_later(delay, _run)
+
     async def catalog_entries(self, workspace, body):
+        self._indicator_fingerprint = self._indicator_dir_fingerprint()
         return {"folder": str(self.catalog.user_dir.resolve()), "entries": await self.catalog.entries()}
 
     def notify_indicators_changed(self) -> None:
         """Broadcast catalog refresh, hot-reload open charts, and refresh alert outdated flags."""
+        self._indicator_fingerprint = self._indicator_dir_fingerprint()
         self.workspaces.publish_all({"type": "catalog"})
         for flows in list(self.flows.values()):
             for flow in list(flows):
@@ -460,14 +658,18 @@ class ChartApp:
         return {"/layers/history": self.layer_history, "/layers/stored": self.stored_layer, "/layers/file": self.file_layer,
                 "/charts/open": self.open_chart, "/charts/adopt": self.adopt, "/charts/create": self.create_chart, "/charts/commit": self.commit,
                 "/charts/undo": self.undo, "/charts/redo": self.redo, "/charts/save": self.save,
-                "/charts/backfill": self.backfill, "/charts/view": self.set_view,
+                "/charts/backfill": self.backfill,
+                "/charts/avwap-prefix": self.avwap_prefix, "/charts/view": self.set_view,
+                "/charts/refresh": self.refresh_chart,
                 "/charts/retry-indicator": self.retry_indicator, "/charts/export": self.export_chart,
                 "/panel/ack": self.ack_ui_command,
                 "/replay/start": self.start_replay, "/replay/step": self.step_replay, "/replay/stop": self.stop_replay,
                 "/indicators/catalog": self.catalog_entries, "/indicators/reload": self.reload_indicators,
                 "/alerts/create": self.create_alert, "/alerts/update": self.update_alert,
                 "/alerts/update-latest": self.update_alert_latest, "/alerts/check-health": self.check_alert_health,
-                "/alerts/state": self.set_alert_state, "/alerts/delete": self.delete_alert, "/alerts/log": self.alert_log,
+                "/alerts/state": self.set_alert_state, "/alerts/pause-all": self.pause_all_alerts,
+                "/alerts/restart-inactive": self.restart_inactive_alerts, "/alerts/delete": self.delete_alert,
+                "/alerts/delete-inactive": self.delete_inactive_alerts, "/alerts/log": self.alert_log,
                 "/alerts/log/clear": self.clear_alert_log,
                 "/sounds/list": self.list_sounds, "/sounds/upload": self.upload_sound,
                 "/sounds/delete": self.delete_sound, "/sounds/preview": self.preview_sound, "/sounds/stop": self.stop_sound,
@@ -527,6 +729,9 @@ class ChartApp:
         logging.getLogger("talyx.chart").error("%s subscription failed", task.get_name(), exc_info=error)
 
     async def close(self) -> None:
+        if self._indicator_sync_timer is not None:
+            self._indicator_sync_timer.cancel()
+            self._indicator_sync_timer = None
         for pending in list(self._ui_acks.values()):
             if not pending["future"].done():
                 pending["future"].cancel()

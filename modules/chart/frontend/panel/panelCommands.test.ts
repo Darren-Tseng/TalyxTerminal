@@ -79,7 +79,7 @@ function mkLayout(charts: string[], arrangement = "1"): Layout {
     arrangement,
     charts,
     active: charts[0],
-    sync: { symbol: false, interval: false, crosshair: true, time: false, dateRange: false },
+    sync: { symbol: false, interval: false, crosshair: true, time: false, dateRange: false, drawings: false },
     favorites: DEFAULT_FAVORITES,
   };
 }
@@ -129,7 +129,7 @@ describe("executePanelCommand", () => {
     const ctx = mkCtx(() => "c-copy");
     const result = await executePanelCommand(ctx, "p1", {
       arrangement: "2h",
-      sync: { symbol: true, interval: true },
+      sync: { symbol: true, interval: true, drawings: true },
       lockedCharts: { c1: true },
       dom: true,
       rightPanel: "alerts",
@@ -140,7 +140,7 @@ describe("executePanelCommand", () => {
       arrangement: "2h",
       charts: ["c1", "c-copy"],
       activeChartId: "c1",
-      sync: { symbol: true, interval: true, crosshair: true, time: false, dateRange: false },
+      sync: { symbol: true, interval: true, crosshair: true, time: false, dateRange: false, drawings: true },
       lockedCharts: { c1: true },
       dom: true,
       rightPanel: "alerts",
@@ -193,6 +193,8 @@ describe("executeChartNavigation", () => {
         resetView,
         setScale,
         visibleRange: () => ({ from: 1, to: 3 }),
+        // Logical indexes are global rows on an axis whose origin is 0.
+        toRow: (logical: number) => logical,
       },
     } as unknown as ChartBinding;
 
@@ -223,6 +225,22 @@ describe("executeChartNavigation", () => {
     });
     expect(resetView).toHaveBeenCalledTimes(1);
     expect(chartEntry("c1").autoScale).toBe(true);
+  });
+
+  it("reports the visible bars as global rows through the axis origin", async () => {
+    const binding = {
+      view: {
+        resetView: () => undefined,
+        setScale: () => undefined,
+        // Logical 0..2 addresses rows 1..3 on an axis whose logical 0 is row 1.
+        visibleRange: () => ({ from: 0, to: 2 }),
+        toRow: (logical: number) => logical + 1,
+      },
+    } as unknown as ChartBinding;
+    const result = await executeChartNavigation("c1", binding, () => undefined, {
+      type: "navigate", requestId: "r7", op: "jump_latest",
+    });
+    expect(result).toMatchObject({ from: 2000, to: 4000 });
   });
 
   it("fails with ui_required when view is not mounted", async () => {

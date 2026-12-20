@@ -57,6 +57,8 @@ function makeHarness(options: {
   strongRange?: number;
   bars?: { time: number; open: number; high: number; low: number; close: number; volume: number }[];
   hitResult?: { drawing: Drawing; hit: OverlayInteractionHit } | null;
+  syncDrawings?: boolean | (() => boolean);
+  eraser?: boolean;
 } = {}) {
   const docTarget = fakeTarget();
   globalThis.document = docTarget as unknown as Document;
@@ -119,6 +121,8 @@ function makeHarness(options: {
     weakRange: options.weakRange ?? 30,
     strongRange: options.strongRange ?? 120,
     keepDrawing: false,
+    eraser: options.eraser,
+    syncDrawings: options.syncDrawings,
   });
 
   return {
@@ -271,6 +275,107 @@ describe("DrawingController bug fixes & new behaviors", () => {
     expect(h.commits).toHaveLength(3);
     const stagUpd = h.commits[2][0] as { patch: { points: Point[] } };
     expect(stagUpd.patch.points[0].time).toBe(2000);
+    h.controller.dispose();
+  });
+
+  it("stamps sync='layout' on new price-pane drawings when syncDrawings is active, and never on subpanes", () => {
+    let syncOn = true;
+    const priceHarness = makeHarness({ paneId: "price", syncDrawings: () => syncOn });
+    priceHarness.controller.arm("hline");
+    priceHarness.element.emit("mousedown", { clientX: 100, clientY: 100 });
+    expect(priceHarness.commits).toHaveLength(1);
+    expect((priceHarness.commits[0][0] as { type: "drawing.add"; value: Drawing }).value.sync).toBe("layout");
+
+    syncOn = false;
+    priceHarness.controller.arm("hline");
+    priceHarness.element.emit("mousedown", { clientX: 100, clientY: 120 });
+    expect(priceHarness.commits).toHaveLength(2);
+    expect((priceHarness.commits[1][0] as { type: "drawing.add"; value: Drawing }).value.sync).toBeUndefined();
+    priceHarness.controller.dispose();
+
+    const subpaneHarness = makeHarness({ paneId: "pane-rsi", syncDrawings: true });
+    subpaneHarness.controller.arm("hline");
+    subpaneHarness.element.emit("mousedown", { clientX: 100, clientY: 100 });
+    expect(subpaneHarness.commits).toHaveLength(1);
+    expect((subpaneHarness.commits[0][0] as { type: "drawing.add"; value: Drawing }).value.sync).toBeUndefined();
+    subpaneHarness.controller.dispose();
+  });
+});
+
+describe("Eraser cursor mode", () => {
+  const drawing = (id: string, tool: Drawing["tool"] = "rect"): Drawing => ({
+    id, tool, paneId: "price",
+    points: [{ time: 1000, price: 110 }, { time: 2000, price: 90 }],
+    text: null, style: {}, settings: {}, visibility: {}, locked: false, visible: true,
+  });
+  const hitOf = (item: Drawing) => ({ drawing: item, hit: { kind: "geometry" as const, geometry: { figureIndex: 0, figureKey: null, distance: 0 } } });
+
+  it("deletes a drawing under a click in one bulk command and stops the chart gesture", () => {
+    const d1 = drawing("d1");
+    const h = makeHarness({ drawings: [d1], hitResult: hitOf(d1), eraser: true });
+    expect(h.element.style.cursor).toBe("cell");
+    expect(h.controller.isInteracting()).toBe(true);
+    const start = h.element.emit("mousedown", { clientX: 100, clientY: 90 });
+    expect(start.stopPropagation).toHaveBeenCalled();
+    expect(start.preventDefault).toHaveBeenCalled();
+    expect(h.commits).toHaveLength(0);
+    h.docTarget.emit("mouseup", { clientX: 100, clientY: 90 });
+    expect(h.commits).toEqual([[{ type: "drawing.bulk", ids: ["d1"], remove: true }]]);
+    // The click was handled by the eraser, not the marquee/selection/drawing path.
+    expect(h.controller.selected).toBeNull();
+    h.controller.dispose();
+  });
+
+  it("erases every drawing touched while dragging, once each, as a single undo step on release", () => {
+    const d1 = drawing("d1"), d2 = drawing("d2"), d3 = drawing("d3");
+    const h = makeHarness({ drawings: [d1, d2, d3], hitResult: hitOf(d1), eraser: true });
+    h.element.emit("mousedown", { clientX: 100, clientY: 90 });
+    h.setHit(hitOf(d2));
+    h.docTarget.emit("mousemove", { clientX: 220, clientY: 90 });
+    h.setHit(hitOf(d2));
+    h.docTarget.emit("mousemove", { clientX: 230, clientY: 90 });
+    h.setHit(hitOf(d3));
+    h.docTarget.emit("mousemove", { clientX: 400, clientY: 90 });
+    h.setHit(null);
+    h.docTarget.emit("mousemove", { clientX: 500, clientY: 90 });
+    expect(h.commits).toHaveLength(0);
+    h.docTarget.emit("mouseup", { clientX: 500, clientY: 90 });
+    expect(h.commits).toHaveLength(1);
+    expect(h.commits[0]).toEqual([{ type: "drawing.bulk", ids: ["d1", "d2", "d3"], remove: true }]);
+    h.controller.dispose();
+  });
+
+  it("does not commit when the eraser gesture touches no drawing, and keeps Ctrl/Cmd+drag for erasing", () => {
+    const d1 = drawing("d1");
+    const h = makeHarness({ drawings: [d1], hitResult: null, eraser: true });
+    const start = h.element.emit("mousedown", { clientX: 700, clientY: 250, ctrlKey: true });
+    expect(start.stopPropagation).toHaveBeenCalled();
+    h.docTarget.emit("mousemove", { clientX: 710, clientY: 250, ctrlKey: true });
+    h.docTarget.emit("mouseup", { clientX: 710, clientY: 250 });
+    expect(h.commits).toHaveLength(0);
+    expect(h.controller.selected).toBeNull();
+
+    h.setHit(hitOf(d1));
+    h.element.emit("mousedown", { clientX: 100, clientY: 90, ctrlKey: true });
+    h.docTarget.emit("mouseup", { clientX: 100, clientY: 90, ctrlKey: true });
+    expect(h.commits).toEqual([[{ type: "drawing.bulk", ids: ["d1"], remove: true }]]);
+    h.controller.dispose();
+  });
+
+  it("toggles the eraser cursor and idle state with options, and disarms when a tool is armed", () => {
+    const h = makeHarness();
+    expect(h.controller.isInteracting()).toBe(false);
+    expect(h.element.style.cursor).toBe("");
+    h.controller.setOptions({ magnet: "off", keepDrawing: false, eraser: true });
+    expect(h.element.style.cursor).toBe("cell");
+    expect(h.controller.isInteracting()).toBe(true);
+    h.controller.setOptions({ magnet: "off", keepDrawing: false, eraser: false });
+    expect(h.element.style.cursor).toBe("");
+    expect(h.controller.isInteracting()).toBe(false);
+    // A drawing tool always wins the pointer: eraser options cannot take over while a tool is armed.
+    h.controller.arm("trendline");
+    h.controller.setOptions({ magnet: "off", keepDrawing: false, eraser: true });
+    expect(h.element.style.cursor).toBe("crosshair");
     h.controller.dispose();
   });
 });

@@ -79,3 +79,42 @@ describe("O(1) hitRegions fast path", () => {
     expect(miss).toBeNull();
   });
 });
+
+describe("rect, ellipse and date_price_range handles", () => {
+  const corners = [{ x: 100, y: 80 }, { x: 200, y: 100 }];
+
+  it("generates no derived:center handle for rect, ellipse or date_price_range", () => {
+    expect(overlayControlHandles("rect", corners).map(handle => handle.id)).toEqual([
+      "anchor:0", "anchor:1", "derived:corner:0-1", "derived:corner:1-0",
+    ]);
+    for (const type of ["ellipse", "date_price_range"] as const) {
+      expect(overlayControlHandles(type, corners).map(handle => handle.id)).toEqual(["anchor:0", "anchor:1"]);
+    }
+    for (const type of ["rect", "ellipse", "date_price_range"] as const) {
+      expect(overlayControlHandles(type, corners).some(handle => handle.id === "derived:center" || handle.role === "move")).toBe(false);
+    }
+  });
+
+  it("treats the middle of rect, ellipse and date_price_range as geometry (whole-drawing move), not a handle", () => {
+    const region = { minX: 100, minY: 80, maxX: 200, maxY: 100, figureKey: "shape" };
+    for (const type of ["rect", "ellipse", "date_price_range"] as const) {
+      const hit = hitTestOverlayInteractionSurface({
+        type,
+        figures: [],
+        handles: overlayControlHandles(type, corners),
+        tolerance: 8,
+        handleTolerance: 8,
+        hitRegions: [region],
+      }, { x: 150, y: 90 });
+      expect(hit).toEqual({ kind: "geometry", geometry: { figureIndex: 0, figureKey: "shape", distance: 0 } });
+    }
+    const corner = hitTestOverlayInteractionSurface({
+      type: "rect",
+      figures: [],
+      handles: overlayControlHandles("rect", corners),
+      tolerance: 8,
+      handleTolerance: 8,
+    }, { x: 100, y: 100 });
+    expect(corner?.kind === "handle" && corner.handle.id).toBe("derived:corner:0-1");
+  });
+});

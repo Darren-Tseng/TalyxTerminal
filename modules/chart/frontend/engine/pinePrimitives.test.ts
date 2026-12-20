@@ -154,6 +154,18 @@ describe("BandFill", () => {
     band.renderer().draw(fakeBitmapTarget(ctx) as never, p => 100 - p);
     expect(ops.filter(o => o.op === "fill")).toHaveLength(1);
   });
+
+  it("batches contiguous same-color segments into one polygon and respects conflationFactor", () => {
+    const band = new BandFill();
+    const bars = Array.from({ length: 12 }, (_, i) => ({
+      x: i * 5,
+      originalData: { time: i * 60, a: 20 + i, b: 10 + i, fill: "rgba(0,255,0,0.2)", logical: i * 4 },
+    }));
+    band.update({ bars, barSpacing: 1, conflationFactor: 4, visibleRange: { from: 0, to: 12 } } as never, { ...band.defaultOptions(), fillgaps: false });
+    const { ctx, ops } = fakeCanvasCtx();
+    band.renderer().draw(fakeBitmapTarget(ctx) as never, p => 100 - p);
+    expect(ops.filter(o => o.op === "fill")).toHaveLength(1);
+  });
 });
 
 describe("PineDrawings label, line extension, and table rendering", () => {
@@ -209,4 +221,47 @@ describe("PineDrawings label, line extension, and table rendering", () => {
     expect(texts).toContain("B");
     expect(ops.filter(o => o.op === "strokeRect").length).toBeGreaterThanOrEqual(4);
   });
+});
+
+it("projects bar_index rows from the axis head and reads bars by the window's first row", () => {
+  const set: PineDrawingSet = {
+    lines: [
+      { id: 1, x1: 40, y1: 10, x2: 45, y2: 20, xloc: "bar_index", extend: "none", color: RED, style: "solid", width: 1 },
+      { id: 2, x1: 55, y1: 10, x2: 56, y2: 20, xloc: "bar_index", extend: "none", color: GREEN, style: "solid", width: 1 },
+    ],
+    labels: [
+      { id: 3, x: 55, y: null, text: "hi", xloc: "bar_index", yloc: "abovebar", color: GREEN, style: "label_down", textcolor: null, size: "normal", textalign: "center" },
+    ],
+    boxes: [], polylines: [], linefills: [], tables: [],
+  };
+  // Axis head: global row 50 is logical 0. The series the primitive hangs on starts at global row 20.
+  const drawings = new PineDrawings(set, () => ({ toLogical: (time: number) => time } as never), "sans-serif", false,
+    () => "#fff", () => 0, () => 50, () => 20);
+  const dataByIndex = vi.fn((index: number) => (index === 35 ? { high: 200 } : null));
+  drawings.attached({
+    chart: { timeScale: () => ({ logicalToCoordinate: (logical: number) => 10 + Number(logical) * 10, options: () => ({ barSpacing: 10 }) }) },
+    series: {
+      coordinateToPrice: (y: number) => (y === 0 ? 200 : 0),
+      priceScale: () => ({ options: () => ({ mode: 0 }) }),
+      priceToCoordinate: (price: number) => 200 - price,
+      dataByIndex,
+    },
+    requestUpdate: () => undefined,
+  } as never);
+  const moves: [number, number][] = [], lineTos: [number, number][] = [];
+  const ctx = {
+    save: vi.fn(), restore: vi.fn(), beginPath: vi.fn(), closePath: vi.fn(), stroke: vi.fn(), fill: vi.fn(),
+    setLineDash: vi.fn(), roundRect: vi.fn(), fillText: vi.fn(), measureText: () => ({ width: 20 }),
+    moveTo: (x: number, y: number) => moves.push([x, y]),
+    lineTo: (x: number, y: number) => lineTos.push([x, y]),
+    textBaseline: "", strokeStyle: "", fillStyle: "", lineWidth: 1, font: "", textAlign: "",
+  };
+  drawings.paneViews()[0].renderer()!.draw({
+    useMediaCoordinateSpace: (callback: (scope: unknown) => void) => callback({ context: ctx, mediaSize: { width: 400, height: 200 } }),
+  } as never);
+  // Only the line on the axis (rows 55-56 are logical 5-6) is drawn; the one before the axis head (rows 40-45) is trimmed.
+  expect(moves[0]).toEqual([60, 190]);
+  expect(lineTos[0]).toEqual([70, 180]);
+  // The abovebar label at row 55 asks the series for its own index: row 55 - first row 20 = 35, not the logical 5.
+  expect(dataByIndex).toHaveBeenCalledWith(35);
 });

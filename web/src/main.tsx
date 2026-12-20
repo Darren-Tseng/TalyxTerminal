@@ -15,7 +15,8 @@ import { installDesignSystem } from "./design/installDesignSystem";
 import { followUpColor } from "./design/upColor";
 import { followTheme } from "./design/theme";
 import { followLayoutScale } from "./design/layoutScale";
-import { workspaceFrameId } from "./shell/workspaceWindows";
+import { workspaceFrameId, workspaceWindowChannel } from "./shell/workspaceWindows";
+import { installReloadShortcut } from "./shell/reloadShortcut";
 
 const App = lazy(() => import("./shell/App"));
 
@@ -34,6 +35,11 @@ let root: ReturnType<typeof createRoot> | null = null;
 
 try {
   if (!bootstrapStarted) {
+    // Outside React so Ctrl+R still reloads while the error boundary or a failed bootstrap is showing.
+    installReloadShortcut({
+      frame: workspaceFrameId() !== null && window.parent !== window,
+      channel: workspaceWindowChannel,
+    });
     installWindowErrorDiagnostics();
     root = createRoot(rootElement);
   }

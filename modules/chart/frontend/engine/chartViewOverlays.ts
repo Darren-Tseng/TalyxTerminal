@@ -1,24 +1,37 @@
-/* Overlay lifecycle manager for ChartView: main primitives, alert lines, price/countdown labels, watermark, and drawing layers. */
+/* Overlay lifecycle manager for ChartView: main primitives, alert lines, price/countdown labels, the
+   start-of-history edge, and drawing layers. */
 import { t } from "../i18n";
 import {
-  createTextWatermark, LineStyle,
-  type IChartApiBase, type IPriceLine, type IPrimitivePaneRenderer, type IPrimitivePaneView, type ISeriesApi, type ISeriesPrimitive, type ITextWatermarkPluginApi, type SeriesType,
+  LineStyle,
+  type IChartApiBase, type IPriceLine, type IPrimitivePaneRenderer, type IPrimitivePaneView, type ISeriesApi, type ISeriesPrimitive, type SeriesType,
 } from "lightweight-charts";
-import { tokenValue } from "@talyx/sdk";
 import type { Bars } from "./bars";
 import type { ZonedTimeScale } from "./timeScale";
 import type { TimeMap } from "./timeMap";
 import type { ChartType, MainSeries } from "./mainSeries";
 import type { ChartColors } from "./theme";
 import { DrawingLayer } from "./drawingLayer";
+import { HistoryStartPrimitive } from "./historyStartPrimitive";
 import { countdownText } from "./countdown";
 import { PriceLabels, lastValueLabel, type PriceLabel, type SeriesLabels } from "./priceLabels";
 import { MEASURED_SCALE, type ScaleSide } from "./chartViewScale";
 import type { AlertLine } from "./alertLines";
-import type { GeometryBar } from "../drawings/types";
+import type { Drawing, GeometryBar } from "../drawings/types";
+import type { AnchoredVwapPrefix } from "../drawings/statisticalOverlays";
 
 export interface AlertLook { color?: string; width?: number; style?: "solid" | "dashed" | "dotted" }
 const ALERT_STYLES = { solid: LineStyle.Solid, dashed: LineStyle.Dashed, dotted: LineStyle.Dotted } as const;
+
+/** The main series' last price label: the feed's newest bar, which the right-side series window can leave out of the
+    series — the engine's own last value is then the window's last bar, an older price, and the countdown would hang
+    under it. The colour is the series' own last value colour: what the engine paints the label with where the series
+    ends (the fallback is the main line colour, for the moment between a series swap and its first data). */
+export function lastPriceLabel(series: ISeriesApi<SeriesType, number>, bars: Bars, fallbackColor: string): PriceLabel[] {
+  const newest = bars.time.length - 1;
+  if (newest < 0) return [];
+  const own = lastValueLabel(series);
+  return [{ price: bars.close[newest], color: own[0]?.color ?? fallbackColor }];
+}
 
 /** Zero-draw series primitive that notifies DOM overlays only when Lightweight Charts paints the main pane. */
 class PaintHookPrimitive implements ISeriesPrimitive<number> {
@@ -43,6 +56,114 @@ export interface OverlayManagerHost {
   isFootprintCanvasActive(): boolean;
   getSide(): ScaleSide;
   getPointValue(): number | null;
+  /** ChartView's origin row (the axis' logical 0), the window's first row, and the row <-> logical conversions. */
+  getOriginRow(): number;
+  getFirstRow(): number;
+  toRow(logical: number): number;
+  xAtRow(row: number): number | null;
+  onAxis(row: number): boolean;
+  getAvwapPrefix?(drawing: Drawing): AnchoredVwapPrefix | null;
+}
+
+export interface GeometryBarCache {
+  count: number;
+  firstTime: number | undefined;
+  lastTime: number | undefined;
+  open: number | undefined;
+  high: number | undefined;
+  low: number | undefined;
+  close: number | undefined;
+  volume: number | null | undefined;
+  bars: GeometryBar[];
+}
+
+/** Incrementally maintain GeometryBar[] in O(1) on forming ticks and O(delta) on appends,
+    rebuilding cleanly when invalidated (`prev === null`) or on window replace/trim. */
+export function syncGeometryBarsCache(
+  bars: Bars,
+  prev: GeometryBarCache | null,
+): GeometryBarCache {
+  const count = bars.time.length;
+  const firstTime = bars.time[0], lastTime = bars.time[count - 1];
+  const open = bars.open[count - 1], high = bars.high[count - 1], low = bars.low[count - 1], close = bars.close[count - 1], volume = bars.volume[count - 1];
+  if (prev) {
+    if (
+      prev.count === count
+      && prev.firstTime === firstTime
+      && prev.lastTime === lastTime
+      && prev.open === open
+      && prev.high === high
+      && prev.low === low
+      && prev.close === close
+      && prev.volume === volume
+    ) return prev;
+    // O(1) forming tick update on the tail bar.
+    if (
+      count > 0
+      && prev.count === count
+      && prev.firstTime === firstTime
+      && prev.lastTime === lastTime
+      && (count < 2 || prev.bars[count - 2]?.time === bars.time[count - 2])
+    ) {
+      const tail = prev.bars[count - 1];
+      tail.open = open;
+      tail.high = high;
+      tail.low = low;
+      tail.close = close;
+      tail.volume = volume;
+      prev.open = open;
+      prev.high = high;
+      prev.low = low;
+      prev.close = close;
+      prev.volume = volume;
+      return prev;
+    }
+    // O(delta) append of new tail bars without reallocating the whole array.
+    if (
+      prev.count > 0
+      && count > prev.count
+      && prev.firstTime === firstTime
+      && bars.time[prev.count - 1] === prev.lastTime
+    ) {
+      const prevIdx = prev.count - 1;
+      const prevTail = prev.bars[prevIdx];
+      prevTail.open = bars.open[prevIdx];
+      prevTail.high = bars.high[prevIdx];
+      prevTail.low = bars.low[prevIdx];
+      prevTail.close = bars.close[prevIdx];
+      prevTail.volume = bars.volume[prevIdx];
+      for (let index = prev.count; index < count; index++) {
+        prev.bars.push({
+          time: bars.time[index],
+          open: bars.open[index],
+          high: bars.high[index],
+          low: bars.low[index],
+          close: bars.close[index],
+          volume: bars.volume[index],
+        });
+      }
+      prev.count = count;
+      prev.lastTime = lastTime;
+      prev.open = open;
+      prev.high = high;
+      prev.low = low;
+      prev.close = close;
+      prev.volume = volume;
+      return prev;
+    }
+  }
+  const list: GeometryBar[] = new Array(count);
+  for (let index = 0; index < count; index++) {
+    list[index] = {
+      time: bars.time[index],
+      open: bars.open[index],
+      high: bars.high[index],
+      low: bars.low[index],
+      close: bars.close[index],
+      volume: bars.volume[index],
+    };
+  }
+  return { count, firstTime, lastTime, open, high, low, close, volume, bars: list };
 }
 
 export class ChartOverlayManager {
@@ -53,19 +174,10 @@ export class ChartOverlayManager {
   private readonly mainPrimitives = new Set<ISeriesPrimitive<number>>();
   private readonly paintListeners = new Set<() => void>();
   private readonly paintHook: PaintHookPrimitive;
-  private geometry: {
-    count: number;
-    firstTime: number | undefined;
-    lastTime: number | undefined;
-    high: number | undefined;
-    low: number | undefined;
-    close: number | undefined;
-    volume: number | null | undefined;
-    bars: GeometryBar[];
-  } | null = null;
+  private geometry: GeometryBarCache | null = null;
   private closeTime: number | null = null;
-  private watermark: ITextWatermarkPluginApi<number> | null = null;
-  private watermarkText: string | null = null;
+  /** The dashed line and pill at the first bar once the chart's history reaches its beginning. */
+  private readonly historyStart: HistoryStartPrimitive;
   private lastPrice = { label: true, line: true };
   private alertLook: AlertLook = {};
   /** The alert lines drawn: one per active price level, with the alert each belongs to. */
@@ -75,10 +187,22 @@ export class ChartOverlayManager {
   constructor(private readonly host: OverlayManagerHost, colors: ChartColors) {
     this.paintHook = new PaintHookPrimitive(() => this.notifyPaint());
     this.labels = new PriceLabels(colors.fontSize, colors.font, {
-      visibleFrom: () => this.host.chart.timeScale().getVisibleLogicalRange()?.from ?? null,
+      // The base of a percent/indexed label is the first bar on screen, as an index into the window's series.
+      visibleSeriesFrom: () => {
+        const range = this.host.chart.timeScale().getVisibleLogicalRange();
+        return range ? Math.max(0, Math.ceil(this.host.toRow(range.from)) - this.host.getFirstRow()) : null;
+      },
       side: () => this.host.getSide(),
       measure: series => (series.options().priceScaleId === MEASURED_SCALE ? this.host.getMain() : series),
     });
+    this.historyStart = new HistoryStartPrimitive({
+      bars: () => this.host.getBars(),
+      // The edge marks global row 0: placed through the row->x helper, hidden while the axis does not carry that row.
+      xAtRow: row => (this.host.onAxis(row) ? this.host.xAtRow(row) : null),
+      colors: () => this.host.getColors(),
+      label: () => t("No earlier K-lines"),
+    });
+    this.attachMainPrimitive(this.historyStart);
     this.mainLabels = this.labels.attach(this.host.getMain(), this.mainLabelsOf, true);
   }
 
@@ -165,35 +289,27 @@ export class ChartOverlayManager {
     const entry: { layer: DrawingLayer; host: ISeriesApi<SeriesType, number> | null } = { layer: null!, host: null };
     entry.layer = new DrawingLayer({
       timeMap: () => host.getTimeMap(),
+      originRow: () => host.getOriginRow(),
       geometryBars: () => this.geometryBars(),
       get colors() { return host.getColors(); },
       formatTime: time => host.scale.formatHorzItem(host.scale.convertHorzItemToInternal(time)),
       formatPrice: price => this.labels.formatValue(entry.host ?? host.getMain(), price),
       get pointValue() { return host.getPointValue(); },
+      avwapPrefix: drawing => host.getAvwapPrefix?.(drawing) ?? null,
     });
     return entry;
   }
 
-  /** Bars as objects for drawings that read them; rebuilt only when the bars changed. */
+  /** Invalidate cached GeometryBar[] on full window replace/splice so interior bar revisions never stay stale. */
+  invalidateGeometry(): void {
+    this.geometry = null;
+  }
+
+  /** Bars as objects for drawings that read them; incrementally updated in O(1) on forming ticks
+      and O(delta) on appends, rebuilding only on window replaces/trims. */
   private geometryBars(): GeometryBar[] {
-    const bars = this.host.getBars(), count = bars.time.length;
-    const firstTime = bars.time[0], lastTime = bars.time[count - 1];
-    const high = bars.high[count - 1], low = bars.low[count - 1], close = bars.close[count - 1], volume = bars.volume[count - 1];
-    if (
-      this.geometry
-      && this.geometry.count === count
-      && this.geometry.firstTime === firstTime
-      && this.geometry.lastTime === lastTime
-      && this.geometry.high === high
-      && this.geometry.low === low
-      && this.geometry.close === close
-      && this.geometry.volume === volume
-    ) return this.geometry.bars;
-    const list = bars.time.map((time, index) => ({
-      time, open: bars.open[index], high: bars.high[index], low: bars.low[index], close: bars.close[index], volume: bars.volume[index],
-    }));
-    this.geometry = { count, firstTime, lastTime, high, low, close, volume, bars: list };
-    return list;
+    this.geometry = syncGeometryBarsCache(this.host.getBars(), this.geometry);
+    return this.geometry.bars;
   }
 
   layer(pane: number): DrawingLayer | null {
@@ -282,11 +398,11 @@ export class ChartOverlayManager {
   }
 
   private readonly mainLabelsOf = (series: ISeriesApi<SeriesType, number>): PriceLabel[] => {
-    const last = this.lastPrice.label ? lastValueLabel(series) : [], closeTime = this.closeTime;
-    const bars = this.host.getBars(), colors = this.host.getColors();
-    if (last.length && this.host.getType() === "footprint" && this.host.isFootprintCanvasActive() && bars.time.length) {
-      const idx = bars.time.length - 1;
-      last[0].color = bars.close[idx] >= bars.open[idx] ? colors.up : colors.down;
+    const bars = this.host.getBars(), colors = this.host.getColors(), closeTime = this.closeTime;
+    const last = this.lastPrice.label ? lastPriceLabel(series, bars, colors.series[0]) : [];
+    if (last.length && this.host.getType() === "footprint" && this.host.isFootprintCanvasActive()) {
+      const newest = bars.time.length - 1;
+      last[0].color = bars.close[newest] >= bars.open[newest] ? colors.up : colors.down;
     }
     if (last.length && closeTime !== null && closeTime > Date.now()) {
       last[0].under = { text: countdownText(closeTime - Date.now()) };
@@ -295,25 +411,9 @@ export class ChartOverlayManager {
     return [...last, ...this.alertData.map(line => ({ price: line.price, color: alert }))];
   };
 
-  /** The symbol and interval drawn faintly in the middle of the price pane (Canvas › Watermark), or none. */
-  setWatermark(text: string | null): void {
-    this.watermarkText = text;
-    if (text === null) {
-      this.watermark?.detach();
-      this.watermark = null;
-      return;
-    }
-    const options = {
-      horzAlign: "center" as const,
-      vertAlign: "center" as const,
-      lines: [{ text, color: this.host.getColors().watermark, fontSize: 48, fontFamily: tokenValue("--tx-font") }],
-    };
-    if (this.watermark) this.watermark.applyOptions(options);
-    else this.watermark = createTextWatermark(this.host.getMain().getPane(), options);
-  }
-
-  restyleWatermark(): void {
-    if (this.watermarkText !== null) this.setWatermark(this.watermarkText);
+  /** Draw the start-of-history edge (dashed line + "no earlier K-lines" pill) at the first loaded bar. */
+  setHistoryStart(visible: boolean): void {
+    this.historyStart.setVisible(visible);
   }
 
   /** The countdown under the last price label to this close time (the forming bar's), or none. Called every second. */

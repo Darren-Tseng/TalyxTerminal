@@ -23,15 +23,21 @@ export class ComparisonView {
     this.stopWindow = view.onWindow(() => this.all());
   }
 
-  private point(index: number) {
-    const time = this.view.timeAtLogical(index)!, value = this.data.value[index];
+  /** One row's point, or null when the axis carries no time for it (a future slot the axis does not extend to). */
+  private point(row: number) {
+    const time = this.view.timeAtRow(row);
+    if (time === null) return null;
+    const value = this.data.value[row];
     return value === null || value === undefined ? { time } : { time, value };
   }
 
-  /** Every row again (a replace, a new window). */
+  /** Every row again (a replace, a new window): the rows the view's series window holds. */
   all(): void {
     const data = [];
-    for (let index = this.view.firstRow; index < this.view.barCount(); index++) data.push(this.point(index));
+    for (let row = this.view.firstRow; row < this.view.lastRow; row++) {
+      const point = this.point(row);
+      if (point) data.push(point);
+    }
     this.series.setData(data);
   }
 
@@ -40,11 +46,14 @@ export class ComparisonView {
   private dirtyFrom = Infinity;
 
   private readonly flush = () => {
-    const from = Math.max(this.view.firstRow, this.dirtyFrom), rows = this.view.barCount();
+    const from = Math.max(this.view.firstRow, this.dirtyFrom), rows = this.view.lastRow;
     this.dirtyFrom = Infinity;
     // Each update walks the whole series (Lightweight Charts 5.3): many rows at once are set together.
     if (rows - from > 8) { this.all(); return; }
-    for (let index = from; index < rows; index++) this.series.update(this.point(index), true);
+    for (let row = from; row < rows; row++) {
+      const point = this.point(row);
+      if (point) this.series.update(point, true);
+    }
   };
 
   dispose(): void { this.stopWindow(); this.view.removeSeries(this.series); }

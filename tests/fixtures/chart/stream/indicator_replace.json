@@ -1,0 +1,65 @@
+{
+  "barIndexOffset": 0,
+  "behindChart": false,
+  "colors": {
+    "fast": [
+      "#2962FF",
+      "#2962FF",
+      "#2962FF",
+      "#2962FF",
+      "#2962FF",
+      "#2962FF"
+    ],
+    "slow": [
+      "#FF6D00",
+      "#FF6D00",
+      "#FF6D00",
+      "#FF6D00",
+      "#FF6D00",
+      "#FF6D00"
+    ]
+  },
+  "instanceId": "bb-2",
+  "meta": [
+    {
+      "id": "fast",
+      "kind": "plot",
+      "title": "Fast"
+    },
+    {
+      "id": "slow",
+      "kind": "plot",
+      "title": "Slow"
+    }
+  ],
+  "noScale": false,
+  "op": "replace",
+  "replay": false,
+  "time": [
+    1700000000000,
+    1700000060000,
+    1700000120000,
+    1700000180000,
+    1700000240000,
+    1700000300000
+  ],
+  "type": "indicator",
+  "values": {
+    "fast": [
+      52.5,
+      54.0,
+      51.25,
+      58.75,
+      61.5,
+      60.25
+    ],
+    "slow": [
+      50.0,
+      50.75,
+      51.5,
+      52.25,
+      53.0,
+      53.75
+    ]
+  }
+}

@@ -398,11 +398,13 @@ def test_flows_backfill_releases_lock_during_io_and_revalidates_generation() -> 
                 self.users = 1
                 self.has_more_before = True
                 self.limit_reached = False
+                self.has_more_after = False
 
             async def wait_whole(self, *, latest_rows: int | None = None) -> None:
                 return
 
-            async def backfill(self, *, to: int | None, bars: int | None) -> dict:
+            async def backfill(self, *, to: int | None = None, bars: int | None = None,
+                               after: int | None = None, ahead: int | None = None) -> dict:
                 io_entered.set()
                 await io_release.wait()
                 return {"loaded": 50, "reachedStart": False, "limitReached": False}
@@ -465,6 +467,7 @@ def test_flows_backfill_releases_all_pinned_feeds_on_error_and_close_is_reentran
                 self.users = 1
                 self.has_more_before = True
                 self.limit_reached = False
+                self.has_more_after = False
                 self.listeners: list = []
                 self.ready = asyncio.Event()
                 self.ready.set()
@@ -472,7 +475,8 @@ def test_flows_backfill_releases_all_pinned_feeds_on_error_and_close_is_reentran
             async def wait_whole(self, *, latest_rows: int | None = None) -> None:
                 return
 
-            async def backfill(self, *, to: int | None, bars: int | None) -> dict:
+            async def backfill(self, *, to: int | None = None, bars: int | None = None,
+                               after: int | None = None, ahead: int | None = None) -> dict:
                 return {"loaded": 10, "reachedStart": False, "limitReached": False}
 
         base = _BaseFeed("base")
@@ -508,10 +512,15 @@ def test_flows_backfill_releases_all_pinned_feeds_on_error_and_close_is_reentran
 
         flow.switch_feed = fake_switch
         flow.follow_indicators = fake_follow_indicators
+        # The flow is built with __new__: finish_backfill's window items need a real feed, and have their own
+        # tests; what this test asserts is the cleanup around a failed backfill and that the window still finishes.
+        finished: list[str] = []
+        flow.finish_backfill = lambda: finished.append("finish")
 
         with pytest.raises(RuntimeError, match="base release failed"):
             await flow.backfill(to=None, bars=50)
         assert released == ["base", "extended"]
+        assert finished == ["finish"]
         assert base.users == 1
         assert extended.users == 1
 

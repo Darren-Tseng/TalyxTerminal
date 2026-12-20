@@ -2,6 +2,7 @@
 import type { Instrument, SeriesId } from "@talyx/vocab";
 import type { Drawing, DrawingStyle, Point, TimeframeBand, TimeUnit } from "./drawings/types";
 import type { ChartType } from "./engine/mainSeries";
+import type { CursorMode } from "./engine/chartViewScale";
 import type { PriceFormat } from "./engine/precision";
 import type { PineMeta } from "./engine/indicatorView";
 import type { PineDrawingChanges, PineDrawingSet } from "./engine/pinePrimitives";
@@ -23,7 +24,7 @@ export interface Projection { source: "close" | "ohlc"; boxSize?: number | null;
 
 export interface Appearance {
   up?: string; down?: string; borderUp?: string; borderDown?: string; wickUp?: string; wickDown?: string;
-  background?: string; vertGrid?: boolean; horzGrid?: boolean; watermark?: boolean;
+  background?: string; vertGrid?: boolean; horzGrid?: boolean;
 }
 
 export interface FootprintSettings {
@@ -62,6 +63,12 @@ export interface Display {
   footprint?: FootprintSettings;
   /** Chart settings › Events: bottom-of-pane event badges (all on by default). */
   events?: EventMarksSettings;
+  /** DOM ladder tick-multiple grouping: a whole multiple of the instrument tick (1 = ungrouped; absent means 1). */
+  domStep?: number | null;
+  /** Cursor style on the chart: crosshair (default), horizontal, vertical, dot, or the plain arrow. */
+  cursorMode?: CursorMode;
+  /** Hold the primary button still on the chart to show a value tooltip for the bar under the pointer. */
+  longPressTooltip?: boolean;
   [key: string]: unknown;
 }
 
@@ -81,12 +88,13 @@ export interface ChartDocument {
 export type SavedLayer = Omit<ResearchLayer, "markers" | "series"> & { visible: boolean; version: string; symbol: string };
 
 export interface ChartState { chartId: string; revision: number; document: ChartDocument; drawingGroup: string; canUndo: boolean; canRedo: boolean }
+export interface ChartMutationState extends ChartState { syncedCharts?: ChartState[] }
 
 export type Command =
   | { type: "layer.visible"; id: string; visible: boolean }
   | { type: "layer.delete"; id: string }
   | { type: "drawing.add"; value: Drawing }
-  | { type: "drawing.update"; id: string; patch: Partial<Pick<Drawing, "points" | "paneId" | "text" | "style" | "settings" | "visibility" | "locked" | "visible" | "name">> }
+  | { type: "drawing.update"; id: string; patch: Partial<Pick<Drawing, "points" | "paneId" | "text" | "style" | "settings" | "visibility" | "locked" | "visible" | "name" | "sync">> }
   | { type: "drawing.delete"; id: string }
   | { type: "drawing.bulk"; ids?: string[] | null; locked?: boolean; visible?: boolean; remove?: true }
   | { type: "drawing.duplicate"; ids: string[] }
@@ -164,20 +172,22 @@ export interface Routes {
   /** Which chart of this workspace stands for each chart a panel names (a copied workspace's panels name the original's). */
   "/charts/adopt": [{ chartIds: string[] }, { charts: Record<string, string> }];
   "/charts/create": [{ instrumentId?: string; timeframe?: string; priceBasis?: "last" | "mark" | "index"; importId?: string; copyOf?: string }, ChartState];
-  "/charts/commit": [{ chartId: string; baseRevision: number; commands: Command[] }, ChartState];
-  "/charts/undo": [{ chartId: string }, ChartState];
-  "/charts/redo": [{ chartId: string }, ChartState];
+  "/charts/commit": [{ chartId: string; baseRevision: number; commands: Command[]; syncChartIds?: string[] }, ChartMutationState];
+  "/charts/undo": [{ chartId: string; syncChartIds?: string[] }, ChartMutationState];
+  "/charts/redo": [{ chartId: string; syncChartIds?: string[] }, ChartMutationState];
   "/charts/save": [{ charts: { chartId: string; revision: number }[] }, Empty];
-  "/charts/backfill": [{ chartId: string; to?: number; bars?: number }, { loaded: number; reachedStart: boolean; limitReached: boolean }];
+  "/charts/backfill": [{ chartId: string; to?: number; bars?: number; after?: number; ahead?: number }, { loaded: number; reachedStart: boolean; limitReached: boolean; hasMoreAfter?: boolean }];
+  "/charts/avwap-prefix": [{ chartId: string; anchorTime: number; windowStart: number }, { cumPV: number; cumV: number; missingVolumeCount: number; hasGap: boolean; barCount: number }];
   /** The visible range for indicators that read it: first and last visible bar times, or the newest `bars` while the
       right edge is on the newest bar, plus empty bar slots visible to the right of the last bar. */
   "/charts/view": [{ chartId: string; left: number; right: number; rightMargin?: number } | { chartId: string; bars: number; rightMargin?: number }, Empty];
+  "/charts/refresh": [{ chartId: string }, Empty];
   "/charts/retry-indicator": [{ chartId: string; instanceId?: string }, Empty];
-  "/charts/export": [{ chartId: string; format: "csv" | "json" | "parquet" }, { filename: string; mediaType: string; data: string; rows: number }];
+  "/charts/export": [{ chartId: string; format: "csv" | "json" | "parquet" }, { filename: string; mediaType: string; rows: number; downloadId: string; file: FileRef }];
   "/panel/ack": [{ requestId: string; ok: boolean; result?: Record<string, unknown> | null; errorCode?: string | null; errorMessage?: string | null; ignored?: boolean }, Empty];
-  "/replay/start": [{ chartId: string; at: number }, Empty];
-  "/replay/step": [{ chartId: string; bars?: number }, Empty];
-  "/replay/stop": [{ chartId: string }, Empty];
+  "/replay/start": [{ chartId: string; at: number; syncChartIds?: string[] }, Empty];
+  "/replay/step": [{ chartId: string; bars?: number; syncChartIds?: string[] }, Empty];
+  "/replay/stop": [{ chartId: string; syncChartIds?: string[] }, Empty];
   /** `folder`: the absolute path of the user's indicators folder. */
   "/indicators/catalog": [Empty, { folder: string; entries: CatalogEntry[] }];
   "/indicators/reload": [Empty, Empty];
@@ -186,7 +196,10 @@ export interface Routes {
   "/alerts/update-latest": [{ alertId: string; revision: number }, Alert];
   "/alerts/check-health": [Empty, Empty];
   "/alerts/state": [{ alertId: string; revision: number; state: "active" | "paused" }, Alert];
+  "/alerts/pause-all": [Empty, { paused: number }];
+  "/alerts/restart-inactive": [Empty, { restarted: number; skippedExpired: number; failed: number }];
   "/alerts/delete": [{ alertId: string }, Empty];
+  "/alerts/delete-inactive": [Empty, { deleted: number }];
   "/alerts/log": [{ alertId?: string; before?: number; limit?: number }, { events: Fired[]; next: number | null }];
   "/alerts/log/clear": [{ id?: string | null }, { cleared: number }];
   "/sounds/list": [Empty, { sounds: SoundEntry[] }];
@@ -207,7 +220,16 @@ export interface MarketProblem { program?: string | null; code: string; message:
 
 export type ChartItem =
   | { type: "document"; revision: number; document: ChartDocument; drawingGroup: string; canUndo: boolean; canRedo: boolean }
-  | ({ type: "bars"; op: "replace" | "append" | "splice"; replay: boolean; start?: number; priceFormat?: PriceFormat; hasMoreBefore?: boolean; limitReached?: boolean; partial?: boolean; windowRows?: number; boxSize?: number | null } & BarColumnsItem)
+  /** A window change. `prepend` carries a whole page of newly loaded older rows and is never split (a page is one bridge
+      frame); `append` adds newer rows; `replace` opens a series, a projection or a non-monotonic recovery; `splice`
+      revises the tail from `start`. Only a split replace carries `windowRows` (the whole window's row count, added by the
+      emitter); only a prepend carries `dropAfter` and only an append `dropBefore` — see the doc comments on them. */
+  | ({ type: "bars"; op: "replace" | "append" | "prepend" | "splice"; replay: boolean; start?: number; priceFormat?: PriceFormat; hasMoreBefore?: boolean; hasMoreAfter?: boolean; limitReached?: boolean; partial?: boolean; windowRows?: number; boxSize?: number | null;
+      /** A `prepend`: rows the sliding resident budget evicted from the newest end in the same step (0 normally). The
+          window becomes `prepend rows + old rows - dropAfter`; the item's flags are the state after the step. */
+      dropAfter?: number;
+      /** An `append`: rows the sliding resident budget evicted from the oldest end in the same step (0 normally). */
+      dropBefore?: number } & BarColumnsItem)
   | { type: "price_format"; priceFormat: PriceFormat }
   | { type: "update"; replay: boolean; bar: { time: number; closeTime: number; open: number; high: number; low: number; close: number; volume: number | null } }
   | { type: "status"; state: MarketState; problem: MarketProblem | null; since: number; delayMinutes?: number | null }
@@ -224,7 +246,7 @@ export interface PanelCommand {
   arrangement?: string;
   charts?: string[];
   activeChartId?: string;
-  sync?: Partial<{ symbol: boolean; interval: boolean; crosshair: boolean; time: boolean; dateRange: boolean }>;
+  sync?: Partial<{ symbol: boolean; interval: boolean; crosshair: boolean; time: boolean; dateRange: boolean; drawings: boolean; replay: boolean; timeZone: boolean }>;
   lockedCharts?: Record<string, boolean>;
   dom?: boolean;
   rightPanel?: "watchlist" | "alerts" | "objects" | null;
@@ -243,4 +265,4 @@ export type WorkspaceItem =
   | { type: "fired_cleared"; id: string | null }
   | { type: "catalog" };
 
-export type { Drawing, DrawingStyle, Point, TimeframeBand, TimeUnit };
+export type { CursorMode, Drawing, DrawingStyle, Point, TimeframeBand, TimeUnit };

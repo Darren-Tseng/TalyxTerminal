@@ -41,7 +41,10 @@ from .pine.indicators import ALERT_CONDITION, Indicators, Pins
 from .store import Store
 from .timemap import TimeMap
 from .watchlists import MAX_CHART_WATCHLIST_MEMBERS, Watchlists, member_count
-from .wire import MAX_WINDOW
+
+# Alerts judge the newest bars (lookbacks are at most a few thousand, indicator warmup aside);
+# their tap keeps its own bounded history, decoupled from the chart window's resident budget.
+ALERT_WINDOW = 30_000
 
 LOG = logging.getLogger(__name__)
 KEEP_FIRED_MS = 90 * 24 * 3_600_000
@@ -307,7 +310,7 @@ class Tap:
                     col = self.values.setdefault(key, [None] * prev_len)
                     vals = incoming_values.get(key)
                     col.insert(idx, vals[pos] if vals is not None and pos < len(vals) else None)
-        drop = len(self.times) - MAX_WINDOW
+        drop = len(self.times) - ALERT_WINDOW
         if drop > 0:
             del self.times[:drop]
             for col in self.values.values():
@@ -730,6 +733,8 @@ class Alerts:
         self._pending_meta: dict[str, tuple[dict, dict]] = {}
         self._watchlist_failures: dict[str, dict[str, str]] = {}
         watchlists.changed.append(self.watchlist_changed)
+        if hasattr(watchlists, "snapshot_received"):
+            watchlists.snapshot_received.append(self.reconcile_watchlists)
         store.prune_fired(now_ms() - KEEP_FIRED_MS)
 
     # ── records ──
@@ -857,6 +862,21 @@ class Alerts:
     def set_state(self, workspace: str, alert_id: str, revision: int, state: str) -> dict:
         current = self.checked_revision(workspace, alert_id, revision)
         if state == "active":
+            expires_at = current.get("expiresAt")
+            if current["state"] == "expired" or (expires_at is not None and expires_at <= now_ms()):
+                raise ContractError(
+                    "invalid_input",
+                    t("This alert has expired; edit its expiration date to restart it"),
+                )
+            if (
+                current["target"]["kind"] == "watchlist"
+                and (current.get("reason") or {}).get("code") == "watchlist_deleted"
+                and not any(item["id"] == current["target"]["watchlistId"] for item in self.watchlists.all(workspace))
+            ):
+                raise ContractError(
+                    "invalid_input",
+                    t("The watchlist was deleted"),
+                )
             stored = self.store.object("alert_drawings", alert_id) or {"shapes": {}}
             needed = [drawing_key(operand) for condition in current["conditions"]
                       for operand in operands(condition) if operand["kind"] == "drawing"]
@@ -868,10 +888,54 @@ class Alerts:
                     t("The drawing was deleted; edit the alert to pick another"),
                 )
         self.stop(alert_id)
-        alert = self.put(workspace, {**current, "revision": revision + 1, "state": state, "reason": None,
-                                     "source": None})
+        updated = {**current, "revision": revision + 1, "state": state, "reason": None, "source": None}
+        if state == "active":
+            with self.store.transaction():
+                self.store.delete_object("alert_fired_bar", alert_id)
+                self.store.put_object("alert", {"id": alert_id, "value": updated}, workspace)
+            self.records[alert_id] = (workspace, updated)
+            self.publish(workspace, {"type": "alert", "value": updated})
+            alert = updated
+        else:
+            alert = self.put(workspace, updated)
         self.follow(workspace, alert, retry=state == "active")
         return self.records[alert_id][1]
+
+    def pause_all(self, workspace: str) -> dict:
+        paused = 0
+        for alert in self.all(workspace):
+            if alert["state"] != "active":
+                continue
+            self.set_state(workspace, alert["id"], alert["revision"], "paused")
+            paused += 1
+        return {"paused": paused}
+
+    def restart_inactive(self, workspace: str) -> dict:
+        restarted = 0
+        skipped_expired = 0
+        failed = 0
+        for alert in self.all(workspace):
+            if alert["state"] == "active":
+                continue
+            expires_at = alert.get("expiresAt")
+            if alert["state"] == "expired" or (expires_at is not None and expires_at <= now_ms()):
+                skipped_expired += 1
+                continue
+            try:
+                self.set_state(workspace, alert["id"], alert["revision"], "active")
+                restarted += 1
+            except ContractError:
+                failed += 1
+        return {"restarted": restarted, "skippedExpired": skipped_expired, "failed": failed}
+
+    def delete_inactive(self, workspace: str) -> dict:
+        deleted = 0
+        for alert in self.all(workspace):
+            if alert["state"] == "active":
+                continue
+            self.delete(workspace, alert["id"])
+            deleted += 1
+        return {"deleted": deleted}
 
     def delete(self, workspace: str, alert_id: str) -> None:
         self.get(workspace, alert_id)
@@ -922,8 +986,22 @@ class Alerts:
     def workspace_opened(self, workspace: str) -> None:
         self.open.add(workspace)
         self._ensure_health_loop()
+        self.reconcile_watchlists(workspace)
         for alert in self.all(workspace):
             self.follow(workspace, alert)
+
+    def reconcile_watchlists(self, workspace: str | None = None) -> None:
+        """Pause active watchlist alerts whose global watchlist was deleted while the workspace was closed."""
+        if not getattr(self.watchlists, "snapshot_ready", False):
+            return
+        targets = [workspace] if workspace is not None else list(self.open)
+        present = {item["id"] for item in self.watchlists.all()}
+        for ws in targets:
+            for alert in self.all(ws):
+                if alert["target"]["kind"] == "watchlist" and alert["state"] == "active":
+                    if alert["target"]["watchlistId"] not in present:
+                        self.stop(alert["id"])
+                        self.pause(ws, alert["id"], "watchlist_deleted", t("The watchlist was deleted"))
 
     def _ensure_health_loop(self) -> None:
         if self.health_interval <= 0:
@@ -1180,7 +1258,10 @@ class Alerts:
             raise
         except ContractError as error:
             self.stop(alert_id)
-            self.pause(workspace, alert_id, error.code, error.message)
+            if alert["target"]["kind"] == "watchlist" and error.code == "not_found":
+                self.pause(workspace, alert_id, "watchlist_deleted", t("The watchlist was deleted"))
+            else:
+                self.pause(workspace, alert_id, error.code, error.message)
         except Exception as error:  # noqa: BLE001 -- unexpected failures must pause the alert cleanly
             LOG.exception("Alert %s failed to start", alert_id)
             self.stop(alert_id)
@@ -1287,26 +1368,29 @@ class Alerts:
         alert = self.records[alert_id][1]
         self.put(workspace, {**alert, "state": "expired", "revision": alert["revision"] + 1, "source": None})
 
-    def watchlist_changed(self, workspace: str, watchlist_id: str) -> None:
-        """Members came or went (or the list is gone): its alerts follow at once."""
-        for alert in self.all(workspace):
-            if alert["target"]["kind"] == "watchlist" and alert["target"]["watchlistId"] == watchlist_id \
-                    and alert["state"] == "active":
-                if not any(item["id"] == watchlist_id for item in self.watchlists.all(workspace)):
-                    self.stop(alert["id"])
-                    self.pause(workspace, alert["id"], "watchlist_deleted", t("The watchlist was deleted"))
-                elif alert["id"] in self.running or alert["id"] in self.starting:
-                    prev = self.starting.pop(alert["id"], None)
-                    if prev is not None:
-                        prev.cancel()
+    def watchlist_changed(self, workspace: str | None, watchlist_id: str) -> None:
+        """Global watchlist members came or went (or the list is gone): every open workspace's alerts follow at once."""
+        targets = list(self.open) if workspace is None else list(self.open | {workspace})
+        exists = any(item["id"] == watchlist_id for item in self.watchlists.all())
+        for ws in targets:
+            for alert in self.all(ws):
+                if alert["target"]["kind"] == "watchlist" and alert["target"]["watchlistId"] == watchlist_id \
+                        and alert["state"] == "active":
+                    if not exists:
+                        self.stop(alert["id"])
+                        self.pause(ws, alert["id"], "watchlist_deleted", t("The watchlist was deleted"))
+                    elif alert["id"] in self.running or alert["id"] in self.starting:
+                        prev = self.starting.pop(alert["id"], None)
+                        if prev is not None:
+                            prev.cancel()
 
-                    async def _restart(prev_task=prev, ws=workspace, current_alert=alert):
-                        if prev_task is not None:
-                            await asyncio.gather(prev_task, return_exceptions=True)
-                        if self.starting.get(current_alert["id"]) is asyncio.current_task():
-                            await self.start(ws, current_alert, False)
+                        async def _restart(prev_task=prev, target_ws=ws, current_alert=alert):
+                            if prev_task is not None:
+                                await asyncio.gather(prev_task, return_exceptions=True)
+                            if self.starting.get(current_alert["id"]) is asyncio.current_task():
+                                await self.start(target_ws, current_alert, False)
 
-                    self.starting[alert["id"]] = asyncio.ensure_future(_restart())
+                        self.starting[alert["id"]] = asyncio.ensure_future(_restart())
 
     def pin(self, spec: dict) -> dict[str, str]:
         """The digest of every indicator the conditions use; its code is kept."""

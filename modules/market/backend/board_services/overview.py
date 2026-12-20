@@ -43,12 +43,12 @@ class BoardOverviewService:
             else ("", "spot")
         )
         bench_defs = await in_worker(b.get_benchmarks, market, workspace_id)
-        live_tc, cg_bundle = await self._refresh_overview_sources(
+        live_tc, live_tc_min, cg_bundle = await self._refresh_overview_sources(
             market, bench_defs, crypto_venue, crypto_mtype, force=force
         )
         return await in_worker(
             self._build_overview_payload,
-            market, workspace_id, bench_defs, live_tc, cg_bundle, crypto_venue, crypto_mtype,
+            market, workspace_id, bench_defs, live_tc, live_tc_min, cg_bundle, crypto_venue, crypto_mtype,
         )
 
     async def _refresh_overview_sources(
@@ -59,9 +59,10 @@ class BoardOverviewService:
         crypto_mtype: str,
         *,
         force: bool,
-    ) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+    ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]], dict[str, Any]]:
         b = self.board
         live_tc: dict[str, dict[str, Any]] = {}
+        live_tc_min: dict[str, dict[str, Any]] = {}
         cg_bundle: dict[str, Any] = {"bySymbol": {}, "categories": [], "global": None, "attribution": None}
         if market == "a-shares":
             y_syms = [ys for x in bench_defs if (ys := _to_yahoo_symbol(x["symbol"], "CN"))]
@@ -75,12 +76,20 @@ class BoardOverviewService:
             if y_syms:
                 tasks.append(b._fetch_yahoo_spark(y_syms, force=force, wait=True, timeout=4.0))
             await asyncio.gather(*tasks, return_exceptions=True)
-            live_tc = await b._fetch_tencent_batch([("CN", x["symbol"]) for x in bench_defs])
+            cn_pairs = [("CN", x["symbol"]) for x in bench_defs]
+            live_tc, live_tc_min = await asyncio.gather(
+                b._fetch_tencent_batch(cn_pairs),
+                b._fetch_tencent_minute_batch(cn_pairs, force=force),
+            )
         elif market == "us":
             y_syms = [ys for x in bench_defs if (ys := _to_yahoo_symbol(x["symbol"], "US"))]
             has_us_earn = await in_worker(lambda: bool(b.market.intel.store.query(kinds=["earnings"], limit=1)))
             tasks = [
-                b.refresh_us_top_if_stale(wait=(not b._us_top_snapshot or force), force=force, timeout=4.5),
+                b.refresh_us_top_if_stale(
+                    wait=(not b._us_top_snapshot or force),
+                    force=force,
+                    timeout=12.0 if (not b._us_top_snapshot or force) else 4.5,
+                ),
                 b._await_bounded(
                     asyncio.create_task(b.market.intel.refresh_calendar_if_stale(wait=(not has_us_earn or force), force=force)),
                     3.5,
@@ -96,7 +105,11 @@ class BoardOverviewService:
             if y_syms:
                 tasks.append(b._fetch_yahoo_spark(y_syms, force=force, wait=True, timeout=4.0))
             await asyncio.gather(*tasks, return_exceptions=True)
-            live_tc = await b._fetch_tencent_batch([("HK", x["symbol"]) for x in bench_defs])
+            hk_pairs = [("HK", x["symbol"]) for x in bench_defs]
+            live_tc, live_tc_min = await asyncio.gather(
+                b._fetch_tencent_batch(hk_pairs),
+                b._fetch_tencent_minute_batch(hk_pairs, force=force),
+            )
         elif market == "crypto":
             spark_pairs = [(s.partition(":")[0], s.partition(":")[2]) for x in bench_defs if ":" in str(x.get("symbol") or "") for s in (str(x["symbol"]),)]
             await asyncio.gather(
@@ -118,7 +131,7 @@ class BoardOverviewService:
                     "global": cg._global_cache,
                     "attribution": getattr(cg, "descriptor", {}).get("attribution") or "Data provided by CoinGecko",
                 }
-        return live_tc, cg_bundle
+        return live_tc, live_tc_min, cg_bundle
 
     def _build_overview_payload(
         self,
@@ -126,12 +139,13 @@ class BoardOverviewService:
         workspace_id: str | None,
         bench_defs: list[dict[str, Any]],
         live_tc: dict[str, dict[str, Any]],
+        live_tc_min: dict[str, dict[str, Any]],
         cg_bundle: dict[str, Any],
         crypto_venue: str,
         crypto_mtype: str,
     ) -> dict[str, Any]:
         b = self.board
-        benchmarks = self._build_benchmarks(market, bench_defs, live_tc, crypto_venue, crypto_mtype)
+        benchmarks = self._build_benchmarks(market, bench_defs, live_tc, live_tc_min, crypto_venue, crypto_mtype)
         items, mover_pool, map_groups, cap_map_groups, pcts, total_to = self._build_market_items(
             market, bench_defs, cg_bundle, crypto_venue, crypto_mtype
         )
@@ -163,6 +177,7 @@ class BoardOverviewService:
         market: str,
         bench_defs: list[dict[str, Any]],
         live_tc: dict[str, dict[str, Any]],
+        live_tc_min: dict[str, dict[str, Any]],
         crypto_venue: str,
         crypto_mtype: str,
     ) -> list[dict[str, Any]]:
@@ -185,10 +200,11 @@ class BoardOverviewService:
                 iid = b.market.identity.find_code(str(bd.get("market") or default_mkt), sym)
             rec = b.market.identity.record(iid) if iid else None
             entry = (
-                {**bd, **b._local_summary(rec, industry=""), "name": bd.get("name") or rec.get("name"), "kind": "index" if market != "crypto" else "spot"}
+                {**bd, **b._local_summary(rec, industry=""), "name": bd.get("name") or rec.get("name"), "kind": "index" if market != "crypto" else "spot", "intraday": []}
                 if rec else {
                     **bd, "instrumentId": None, "last": None, "pct": None, "prev": None,
-                    "spark": [], "kind": "index" if market != "crypto" else "spot", "closed": not b._market_is_open(market),
+                    "spark": [], "intradaySpark": [], "dailySpark": [], "intraday": [],
+                    "kind": "index" if market != "crypto" else "spot", "closed": not b._market_is_open(market),
                 }
             )
             ys = _to_yahoo_symbol(sym, str(bd.get("market") or ("" if market == "crypto" else default_mkt)))
@@ -199,8 +215,22 @@ class BoardOverviewService:
                         entry[fld] = sp[fld]
                 if sp.get("spark"):
                     entry["spark"] = sp["spark"]
+                    entry["intradaySpark"] = sp.get("intradaySpark") or sp["spark"]
+                if sp.get("intraday"):
+                    entry["intraday"] = sp["intraday"]
             if sym in live_tc:
                 overlay_tencent_with_spark_guard(entry, live_tc[sym])
+            if sym in live_tc_min:
+                tc_m = live_tc_min[sym]
+                if tc_m.get("points"):
+                    entry["intraday"] = tc_m["points"]
+                if tc_m.get("spark"):
+                    entry["spark"] = tc_m["spark"]
+                    entry["intradaySpark"] = tc_m["spark"]
+                if tc_m.get("prev") is not None and entry.get("prev") is None:
+                    entry["prev"] = tc_m["prev"]
+                if tc_m.get("last") is not None and entry.get("last") is None:
+                    entry["last"] = tc_m["last"]
             if market == "crypto":
                 self._overlay_crypto_benchmark(entry, sym, crypto_live_by_sym)
             benchmarks.append(entry)
@@ -221,6 +251,9 @@ class BoardOverviewService:
         cs = self.board._crypto_sparks.get(sym)
         if cs and cs.get("spark"):
             entry["spark"] = cs["spark"]
+            entry["intradaySpark"] = cs.get("intradaySpark") or cs["spark"]
+            if cs.get("intraday"):
+                entry["intraday"] = cs["intraday"]
             if entry.get("prev") is None and cs.get("prev") is not None:
                 entry["prev"] = cs["prev"]
             if entry.get("last") is None and cs.get("last") is not None:
@@ -466,7 +499,7 @@ class BoardOverviewService:
         mkt_tag = "CN" if market == "a-shares" else "US" if market == "us" else "HK" if market == "hk" else "crypto"
         presets = [{"id": p["id"], "name": t(p["name"]), "section": t("Lists")} for p in OFFICIAL_PRESETS if p["market"] == mkt_tag]
         user_screens = [{"id": sc["id"], "name": sc["name"], "section": t("My screens")} for sc in (b.market.screens.all(workspace_id) if workspace_id else [])]
-        user_watchlists = [{"id": wl["id"], "name": wl["name"], "section": t("My watchlists")} for wl in (b.market.watchlists.all(workspace_id) if workspace_id else [])]
+        user_watchlists = [{"id": wl["id"], "name": wl["name"], "section": t("My watchlists")} for wl in b.market.watchlists.all()]
         return [*presets, *user_screens, *user_watchlists]
 
     async def market_breadth(self, market: str = "a-shares", *, force: bool = False) -> dict[str, Any]:

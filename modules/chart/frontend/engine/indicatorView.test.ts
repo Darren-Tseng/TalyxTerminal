@@ -38,6 +38,10 @@ function makeMockView(barCount = 10) {
     createPriceLine: vi.fn(() => ({ applyOptions: vi.fn() })),
     removePriceLine: vi.fn(),
     attachPrimitive: (p: unknown) => primitives.push({ target: record, primitive: p }),
+    attachPrimitive: (p: unknown) => {
+      primitives.push({ target: record, primitive: p });
+      (p as { attached?: (param: unknown) => void }).attached?.({ chart: view.chart, series: record, requestUpdate: () => undefined });
+    },
     detachPrimitive: vi.fn(),
     priceScale: () => ({ applyOptions: vi.fn() }),
   });
@@ -49,11 +53,17 @@ function makeMockView(barCount = 10) {
     main,
     pricePane: 0,
     firstRow: 0,
+    lastRow: barCount,
     font: "sans-serif",
     colors: { text: "#fff" },
     timeMap: {},
     barCount: () => barCount,
-    timeAtLogical: (logical: number) => logical * 60_000,
+    originRow: 0,
+    axisEnd: barCount,
+    timeAtRow: (row: number) => row * 60_000,
+    onAxis(row: number) { return row >= this.originRow && row < this.barCount() + 500; },
+    projectionEnd(extra = 0) { return Math.min(this.lastRow + extra, this.barCount() + 500); },
+    toRow: (logical: number) => logical,
     onWindow: () => () => undefined,
     measure: vi.fn(),
     removeSeries: vi.fn(),
@@ -85,7 +95,9 @@ it.each([true, false])("uses the series' assigned price scale in comparison mode
   const measure = vi.fn();
   const view = {
     chart: { addSeries, priceScale: () => ({ applyOptions: vi.fn() }) },
-    measure, pricePane: 0, firstRow: 0, barCount: () => 0, onWindow: vi.fn(),
+    measure, pricePane: 0, firstRow: 0, lastRow: 0, barCount: () => 0, originRow: 0, axisEnd: 0,
+    timeAtRow: (row: number) => row * 60_000, onAxis: () => false, projectionEnd: () => 0, toRow: (logical: number) => logical,
+    onWindow: vi.fn(),
     scaleUnit: () => ({ unitFor: () => 1, join: vi.fn() }),
   } as unknown as ChartView;
   new IndicatorView(view, {
@@ -239,11 +251,17 @@ describe("IndicatorView drawing rules", () => {
       main,
       pricePane: 0,
       firstRow: 0,
+      lastRow: 6,
       font: "sans-serif",
       colors: { text: "#fff" },
       timeMap: {},
       barCount: () => 6,
-      timeAtLogical: (logical: number) => logical * 60_000,
+      originRow: 0,
+      axisEnd: 6,
+      timeAtRow: (row: number) => row * 60_000,
+      onAxis(row: number) { return row >= this.originRow && row < this.barCount() + 500; },
+      projectionEnd(extra = 0) { return Math.min(this.lastRow + extra, this.barCount() + 500); },
+      toRow: (logical: number) => logical,
       onWindow: () => () => undefined,
       schedule: (fn: () => void) => scheduled.push(fn),
       measure: vi.fn(),
@@ -295,4 +313,59 @@ describe("IndicatorView drawing rules", () => {
     expect(localCall.history.at(-1)!.map(m => m.time)).toEqual([0, 120_000, 180_000, 240_000]);
     expect(overlayCall.history.at(-1)!.map(m => m.time)).toEqual([240_000, 300_000]);
   });
+});
+
+it("draws only the rows of the view's series window, firstRow to lastRow", () => {
+  const { view, createdSeries } = makeMockView(10);
+  view.firstRow = 2;
+  view.lastRow = 5;
+  const data: IndicatorData = {
+    meta: [{ kind: "plot", id: "p", style: "line", color: "#00FF00FF" }],
+    values: { p: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] },
+    colors: {},
+    drawings: null,
+    behindChart: false,
+    noScale: false,
+  };
+  new IndicatorView(view, data, {
+    pane: 0, visible: true, styles: {}, palette: ["#fff"], labels: false,
+    format: { precision: 2, minMove: 0.01 }, side: "right", scale: "right",
+  });
+  expect((createdSeries[0].data as { time: number; value: number }[])).toEqual([
+    { time: 120_000, value: 3 },
+    { time: 180_000, value: 4 },
+    { time: 240_000, value: 5 },
+  ]);
+});
+
+it("paints bgcolor columns at global rows, not at the engine's logical indexes", () => {
+  const { view, primitives } = makeMockView(10);
+  // The axis head is global row 100 and the window holds rows 100..109.
+  view.originRow = 100;
+  view.firstRow = 100;
+  view.lastRow = 110;
+  // The mock's conversion is the chart's: logical + origin.
+  (view as unknown as { toRow: (logical: number) => number }).toRow = (logical: number) => logical + view.originRow;
+  const colors: (string | null)[] = Array(120).fill(null);
+  colors[103] = "#FF0000FF";
+  (view as unknown as { chart: Record<string, unknown> }).chart.timeScale = () => ({
+    getVisibleLogicalRange: () => ({ from: 0, to: 9 }),
+    options: () => ({ barSpacing: 10 }),
+    logicalToCoordinate: (logical: number) => logical * 10,
+  });
+  new IndicatorView(view, {
+    meta: [{ kind: "bgcolor", id: "bg" }], values: {}, colors: { bg: colors }, drawings: null,
+    behindChart: false, noScale: false,
+  }, {
+    pane: 0, visible: true, styles: {}, palette: [], labels: false,
+    format: { precision: 2, minMove: 0.01 }, side: "right", scale: "right",
+  });
+  const filled: string[] = [];
+  const ctx = { fillStyle: "", fillRect: () => filled.push(ctx.fillStyle) };
+  (primitives[0].primitive as unknown as { draw(target: unknown): void }).draw({
+    useMediaCoordinateSpace: (callback: (scope: unknown) => void) => callback({ context: ctx, mediaSize: { width: 400, height: 200 } }),
+  });
+  // Logical 3 is global row 103: the only row the script coloured.
+  expect(filled).toHaveLength(1);
+  expect(filled[0]).toMatch(/^rgba\(255, 0, 0/);
 });

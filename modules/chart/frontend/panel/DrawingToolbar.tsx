@@ -1,11 +1,14 @@
 import { t } from "../i18n";
 /* The left drawing toolbar (TradingView): the cursor, then one button per tool group showing the last tool used (its
    arrow opens the group); below, magnet, keep drawing, lock all, hide all and remove. */
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { TxButton, TxIcon, TxIconButton, TxMenu, TxPopover, TxTooltip, type ModuleContext } from "@talyx/sdk";
 import { OVERLAY_GROUPS, OVERLAY_TOOL_REGISTRY, type OverlayGroup, type OverlayType } from "../drawings/registry";
-import { DEFAULT_FAVORITES, commit, removeObjects, setUi, toggleFavorite, useStore } from "../store";
-import { DrawingToolGlyph, ChartGlyph } from "../chart/icons";
+import { DEFAULT_FAVORITES, commit, removeObjects, setLayout, setUi, toggleFavorite, useStore } from "../store";
+import { BRICK_TYPES, PRICE_PANE, type CursorMode } from "../wire";
+import { CURSOR_MODES, cursorModeOf } from "../engine/chartViewScale";
+import { crossMenuItem, cursorModeMenuItem, eraserMenuItem, highlighterMenuItem, longPressMenuItem } from "../chart/cursorMenu";
+import { DrawingToolGlyph } from "../chart/icons";
 import { isOverlayTool } from "../chart/FavoriteTools";
 
 const GROUP_NAMES: Record<OverlayGroup, string> = {
@@ -15,6 +18,34 @@ const GROUP_NAMES: Record<OverlayGroup, string> = {
 };
 /** TradingView's shortcuts for the tools that have one. */
 export const TOOL_SHORTCUTS: Partial<Record<OverlayType, string>> = { trendline: "Alt+T", hline: "Alt+H", vline: "Alt+V", fib: "Alt+F", rect: "Alt+Shift+R", cross_line: "Alt+C" };
+
+/** The cursor menu's icons: the same 18px line glyphs as Chart's other tool icons (horizontal/vertical get a centre dot). */
+function CursorGlyph({ mode }: { mode: CursorMode }) {
+  const paths: Record<CursorMode, ReactNode> = {
+    crosshair: <path d="M9 2v14M2 9h14" />,
+    horizontal: <><path d="M2 9h14" /><circle cx="9" cy="9" r="1.4" fill="currentColor" stroke="none" /></>,
+    vertical: <><path d="M9 2v14" /><circle cx="9" cy="9" r="1.4" fill="currentColor" stroke="none" /></>,
+    dot: <><path d="M9 2v5M9 11v5M2 9h5M11 9h5" /><circle cx="9" cy="9" r="1" /></>,
+    arrow: <path d="m4 3 10 5-4.5 1.5L8 14z" />,
+  };
+  return <svg aria-hidden="true" fill="none" height="18" viewBox="0 0 18 18" width="18" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.4">{paths[mode]}</svg>;
+}
+
+function EraserGlyph() {
+  return <svg aria-hidden="true" fill="none" height="18" viewBox="0 0 18 18" width="18" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.4">
+    <path d="m3.5 11 6-6 4.5 4.5-5 5H5z" /><path d="M8 14h6" />
+  </svg>;
+}
+
+function CursorModeLabel({ mode }: { mode: CursorMode }) {
+  switch (mode) {
+    case "horizontal": return <span>{t("Horizontal cursor")}</span>;
+    case "vertical": return <span>{t("Vertical cursor")}</span>;
+    case "dot": return <span>{t("Dot")}</span>;
+    case "arrow": return <span>{t("Arrow")}</span>;
+    default: return <span>{t("Crosshair")}</span>;
+  }
+}
 
 function GroupButton({ panelId, group, last, armed, favorites, onLast }: {
   panelId: string; group: OverlayGroup; last: OverlayType; armed: OverlayType | null; favorites: string[]; onLast(tool: OverlayType): void;
@@ -51,32 +82,91 @@ function GroupButton({ panelId, group, last, armed, favorites, onLast }: {
 
 export function DrawingToolbar({ ctx, panelId }: { ctx: ModuleContext; panelId: string }) {
   const ui = useStore(state => state.ui[panelId]);
-  const favorites = useStore(state => state.layouts[panelId]?.favorites?.drawingTools) ?? DEFAULT_FAVORITES.drawingTools;
-  const active = useStore(state => state.layouts[panelId].active);
+  const layout = useStore(state => state.layouts[panelId]);
+  const favorites = layout?.favorites?.drawingTools ?? DEFAULT_FAVORITES.drawingTools;
+  const active = layout.active;
+  const multiChart = layout.charts.length > 1;
   const chart = useStore(state => state.charts[active]?.chart);
   const [last, setLast] = useState<Record<OverlayGroup, OverlayType>>(() => Object.fromEntries(OVERLAY_GROUPS.map(group =>
     [group, OVERLAY_TOOL_REGISTRY.find(tool => tool.group === group)!.id])) as Record<OverlayGroup, OverlayType>);
+  const [cursorOpen, setCursorOpen] = useState(false);
   const drawings = chart ? chart.document.drawings[chart.drawingGroup] ?? [] : [];
+  const cursorMode = cursorModeOf(chart?.document.display.cursorMode);
+  const longPressTooltip = chart?.document.display.longPressTooltip === true;
+  const isBrick = chart ? BRICK_TYPES.includes(chart.document.chartType) : false;
+  const mainDrawings = isBrick ? [] : drawings.filter(drawing => drawing.paneId === PRICE_PANE);
+  const unsyncedMainDrawings = mainDrawings.filter(drawing => drawing.sync !== "layout");
+  const syncedMainDrawings = mainDrawings.filter(drawing => drawing.sync === "layout");
   const allLocked = drawings.length > 0 && drawings.every(drawing => drawing.locked);
   const removeAll = (what: "drawings" | "indicators" | "all") => void removeObjects(ctx, active, what);
-  const armedFavorite = ui.tool ?? favorites.find(isOverlayTool) ?? OVERLAY_TOOL_REGISTRY[0].id;
-  const starred = favorites.includes(armedFavorite);
-  const floatingHidden = ui.favoriteTools.hidden;
+  const setSyncDrawings = (enabled: boolean) => setLayout(panelId, current => ({ ...current, sync: { ...current.sync, drawings: enabled } }));
+  const persistDisplay = (patch: Record<string, unknown>) => { if (active) void commit(ctx, active, [{ type: "display.update", patch }]); };
+  const chooseCursor = (mode: CursorMode) => { setCursorOpen(false); const item = cursorModeMenuItem(mode); persistDisplay(item.display); setUi(panelId, item.ui); };
+  const armHighlighter = () => { setCursorOpen(false); setUi(panelId, highlighterMenuItem().ui); };
+  const enterEraser = () => { setCursorOpen(false); setUi(panelId, eraserMenuItem().ui); };
+  const toggleLongPress = () => persistDisplay(longPressMenuItem(!longPressTooltip).display);
+  const hasFavorites = favorites.some(isOverlayTool);
+  const floatingShown = hasFavorites && !ui.favoriteTools.hidden;
   return <div className="chart-drawbar" role="toolbar" aria-label={t("Drawing tools")} aria-orientation="vertical">
-    <TxTooltip label={t("Cross")}><TxButton variant="tool" size="sm" aria-pressed={ui.tool === null} aria-label={t("Cross")} onClick={() => setUi(panelId, { tool: null })}><ChartGlyph name="cursor-cross" /></TxButton></TxTooltip>
+    <div className="chart-dt-group">
+      <TxTooltip label={t("Cross")}><TxButton variant="tool" size="sm" aria-pressed={ui.tool === null && ui.eraser !== true} aria-label={t("Cross")} onClick={() => setUi(panelId, crossMenuItem().ui)}>{ui.eraser ? <EraserGlyph /> : <CursorGlyph mode={cursorMode} />}</TxButton></TxTooltip>
+      <TxPopover open={cursorOpen} onOpenChange={setCursorOpen} label={t("Cursor")} side="right"
+        trigger={<TxButton variant="tool" size="sm" className="chart-dt-more chart-dt-cursor-more" aria-label={t("Cursor")}><TxIcon name="chevron" /></TxButton>}>
+        <div className="chart-dt-menu chart-cursor-menu" role="menu">
+          <div className="chart-dt-menu-title">{t("Cursor")}</div>
+          {CURSOR_MODES.map(mode => <TxButton key={mode} variant="row" size="sm" role="menuitemradio" aria-checked={cursorMode === mode} onClick={() => chooseCursor(mode)}>
+            <CursorGlyph mode={mode} /><CursorModeLabel mode={mode} />
+          </TxButton>)}
+          <span className="chart-dt-separator" role="separator" />
+          <TxButton variant="row" size="sm" role="menuitemradio" aria-checked={ui.tool === "highlighter"} onClick={armHighlighter}>
+            <DrawingToolGlyph type="highlighter" /><span>{t("Highlighter")}</span>
+          </TxButton>
+          <TxButton variant="row" size="sm" role="menuitemradio" aria-checked={ui.eraser === true} onClick={enterEraser}>
+            <EraserGlyph /><span>{t("Erase")}</span>
+          </TxButton>
+          <span className="chart-dt-separator" role="separator" />
+          <TxButton variant="row" size="sm" role="menuitemcheckbox" aria-checked={longPressTooltip} onClick={toggleLongPress}>
+            <span className="chart-dt-menu-check">{longPressTooltip && <TxIcon name="check" />}</span><span>{t("Long press to show value tooltip")}</span>
+          </TxButton>
+        </div>
+      </TxPopover>
+    </div>
     <span className="chart-dt-divider" />
     {OVERLAY_GROUPS.map(group => <GroupButton key={group} panelId={panelId} group={group} last={last[group]} armed={ui.tool} favorites={favorites} onLast={tool => setLast({ ...last, [group]: tool })} />)}
     <span className="chart-dt-spacer" />
-    <TxIconButton variant="tool" size="sm" icon="star" aria-pressed={starred} label={starred ? t("Remove from favorites") : t("Add to favorites")}
-      tone={starred ? "active" : "default"} onClick={() => toggleFavorite(panelId, "drawingTools", armedFavorite)} />
-    <TxIconButton variant="tool" size="sm" icon={floatingHidden ? "eye-off" : "eye"} aria-pressed={!floatingHidden} label={floatingHidden ? t("Show favorite tools") : t("Hide favorite tools")}
-      tone={floatingHidden ? "active" : "default"} onClick={() => setUi(panelId, { favoriteTools: { ...ui.favoriteTools, hidden: !floatingHidden } })} />
+    <TxIconButton variant="tool" size="sm" icon="star" aria-pressed={floatingShown} disabled={!hasFavorites}
+      label={floatingShown ? t("Hide favorite tools") : t("Show favorite tools")}
+      onClick={() => setUi(panelId, { favoriteTools: { ...ui.favoriteTools, hidden: !ui.favoriteTools.hidden } })} />
     <TxMenu label={t("Magnet")} items={[
       { id: "off", label: t("Magnet off"), checked: ui.magnet === "off", onSelect: () => setUi(panelId, { magnet: "off" }) },
       { id: "weak", label: t("Weak magnet"), checked: ui.magnet === "weak", onSelect: () => setUi(panelId, { magnet: "weak" }) },
       { id: "strong", label: t("Strong magnet"), checked: ui.magnet === "strong", onSelect: () => setUi(panelId, { magnet: "strong" }) },
     ]} trigger={<TxIconButton variant="tool" size="sm" icon="magnet" label={t("Magnet")} tone={ui.magnet === "off" ? "default" : "active"} />} />
     <TxIconButton variant="tool" size="sm" icon="edit" label={t("Keep drawing")} tone={ui.keepDrawing ? "active" : "default"} onClick={() => setUi(panelId, { keepDrawing: !ui.keepDrawing })} />
+    {multiChart && <TxMenu label={t("Sync drawings")} items={[
+      { id: "layout", label: t("Sync in layout"), checked: layout.sync.drawings, onSelect: () => setSyncDrawings(true) },
+      { id: "none", label: t("Do not sync"), checked: !layout.sync.drawings, onSelect: () => setSyncDrawings(false) },
+      ...(unsyncedMainDrawings.length > 0 ? [{
+        id: "sync-existing",
+        label: unsyncedMainDrawings.length === 1
+          ? t("Sync 1 existing drawing")
+          : t("Sync {count} existing drawings", { count: unsyncedMainDrawings.length }),
+        separated: true,
+        onSelect: () => void commit(ctx, active, unsyncedMainDrawings.map(drawing => ({
+          type: "drawing.update" as const, id: drawing.id, patch: { sync: "layout" as const },
+        }))),
+      }] : []),
+      ...(syncedMainDrawings.length > 0 ? [{
+        id: "unsync-existing",
+        label: syncedMainDrawings.length === 1
+          ? t("Stop syncing 1 drawing")
+          : t("Stop syncing {count} drawings", { count: syncedMainDrawings.length }),
+        separated: unsyncedMainDrawings.length === 0,
+        onSelect: () => void commit(ctx, active, syncedMainDrawings.map(drawing => ({
+          type: "drawing.update" as const, id: drawing.id, patch: { sync: null },
+        }))),
+      }] : []),
+    ]} trigger={<TxIconButton variant="tool" size="sm" icon="link" label={t("Sync drawings")} tone={layout.sync.drawings ? "active" : "default"} />} />}
     {drawings.length > 0 && <TxIconButton variant="tool" size="sm" icon="lock" label={allLocked ? t("Unlock all drawings") : t("Lock all drawings")} tone={allLocked ? "active" : "default"}
       onClick={() => void commit(ctx, active, [{ type: "drawing.bulk", locked: !allLocked }])} />}
     <TxIconButton variant="tool" size="sm" icon={ui.drawingsHidden ? "eye-off" : "eye"} label={ui.drawingsHidden ? t("Show all drawings") : t("Hide all drawings")} tone={ui.drawingsHidden ? "active" : "default"}

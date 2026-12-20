@@ -2,10 +2,10 @@ import { t } from "../i18n";
 /* TradingView's floating toolbar for the selected drawing, at the top of its chart: line colour, width and style, then
    settings, an alert on it (for the tools alerts can follow), lock and remove. */
 import { TxButton, TxColorInput, TxIconButton, TxMenu, TxTooltip, type ModuleContext } from "@talyx/sdk";
-import { commit, openOverlay, useStore } from "../store";
+import { commit, openOverlay, selectedDrawingIdsOf, useStore } from "../store";
 import { chartColors } from "../engine/theme";
 import { ALERT_TOOLS } from "../panel/AlertDialog";
-import { BRICK_TYPES } from "../wire";
+import { BRICK_TYPES, PRICE_PANE } from "../wire";
 import type { Drawing, DrawingStyle } from "../drawings/types";
 
 const WIDTHS = [1, 2, 3, 4];
@@ -13,14 +13,31 @@ const STYLES: { id: NonNullable<DrawingStyle["lineStyle"]>; label: string }[] = 
 
 export function DrawingBar({ ctx, panelId, chartId }: { ctx: ModuleContext; panelId: string; chartId: string }) {
   const chartType = useStore(state => state.charts[chartId]?.chart?.document.chartType);
-  const drawing = useStore(state => {
+  const multiChart = useStore(state => (state.layouts[panelId]?.charts.length ?? 1) > 1);
+  const drawings = useStore(state => {
     const entry = state.charts[chartId], chart = entry?.chart;
-    return entry?.selectedDrawing && chart ? chart.document.drawings[chart.drawingGroup]?.find(item => item.id === entry.selectedDrawing) : undefined;
+    return chart ? chart.document.drawings[chart.drawingGroup] : undefined;
   });
+  const selectedDrawing = useStore(state => state.charts[chartId]?.selectedDrawing ?? null);
+  const selectedIds = useStore(state => state.charts[chartId]?.selectedDrawingIds);
+  const ids = selectedDrawingIdsOf({ selectedDrawing, selectedDrawingIds: selectedIds });
+  const selected = drawings ? ids.map(id => drawings.find(item => item.id === id)).filter((item): item is Drawing => Boolean(item)) : [];
+  // A marquee selection has no single drawing to style: show its count and remove them all in one undoable commit.
+  if (selected.length > 1) {
+    const count = selected.length;
+    const remove = t("Remove {count} drawings", { count });
+    return <div className="chart-drawing-bar tx-glass" role="toolbar" aria-label={t("Drawing")}>
+      <span className="chart-tb-symbol">{t("{count} selected", { count })}</span>
+      <TxTooltip label={remove}><TxIconButton variant="tool" size="sm" icon="trash" label={remove} onClick={() => void commit(ctx, chartId, [{ type: "drawing.bulk", ids: selected.map(item => item.id), remove: true }])} /></TxTooltip>
+    </div>;
+  }
+  const drawing = selected[0];
   if (!drawing) return null;
-  const update = (patch: Partial<Pick<Drawing, "style" | "locked">>) => void commit(ctx, chartId, [{ type: "drawing.update", id: drawing.id, patch }]);
+  const update = (patch: Partial<Pick<Drawing, "style" | "locked" | "sync">>) => void commit(ctx, chartId, [{ type: "drawing.update", id: drawing.id, patch }]);
   const style = (change: DrawingStyle) => update({ style: { ...drawing.style, ...change } });
   const width = drawing.style.lineWidth ?? 2, line = drawing.style.lineStyle ?? "solid";
+  const canSync = multiChart && drawing.paneId === PRICE_PANE && (!chartType || !BRICK_TYPES.includes(chartType));
+  const synced = drawing.sync === "layout";
   return <div className="chart-drawing-bar tx-glass" role="toolbar" aria-label={t("Drawing")}>
     <TxColorInput aria-label={t("Line color")} value={drawing.style.color ?? chartColors().series[0]} onValueChange={color => style({ color })} />
     <TxMenu label={t("Line width")} items={WIDTHS.map(value => ({ id: String(value), label: t("{value}px", { value }), checked: value === width, onSelect: () => style({ lineWidth: value }) }))}
@@ -30,6 +47,7 @@ export function DrawingBar({ ctx, panelId, chartId }: { ctx: ModuleContext; pane
     <span className="chart-tb-divider" />
     <TxTooltip label={t("Settings")}><TxIconButton variant="tool" size="sm" icon="settings" label={t("Settings")} onClick={() => openOverlay(panelId, { kind: "drawingSettings", chartId, drawingId: drawing.id })} /></TxTooltip>
     {(!chartType || !BRICK_TYPES.includes(chartType)) && ALERT_TOOLS.includes(drawing.tool) && <TxTooltip label={t("Add alert")}><TxIconButton variant="tool" size="sm" icon="bell" label={t("Add alert")} onClick={() => openOverlay(panelId, { kind: "alert", chartId, drawingId: drawing.id })} /></TxTooltip>}
+    {canSync && <TxTooltip label={synced ? t("Stop syncing") : t("Sync in layout")}><TxIconButton variant="tool" size="sm" icon="link" label={synced ? t("Stop syncing") : t("Sync in layout")} tone={synced ? "active" : "default"} onClick={() => update({ sync: synced ? null : "layout" })} /></TxTooltip>}
     <TxTooltip label={drawing.locked ? t("Unlock") : t("Lock")}><TxIconButton variant="tool" size="sm" icon="lock" label={drawing.locked ? t("Unlock") : t("Lock")} tone={drawing.locked ? "active" : "default"} onClick={() => update({ locked: !drawing.locked })} /></TxTooltip>
     <TxTooltip label={t("Remove")}><TxIconButton variant="tool" size="sm" icon="trash" label={t("Remove")} onClick={() => void commit(ctx, chartId, [{ type: "drawing.delete", id: drawing.id }])} /></TxTooltip>
   </div>;
