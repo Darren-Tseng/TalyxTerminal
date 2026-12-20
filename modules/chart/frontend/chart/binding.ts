@@ -13,6 +13,8 @@ import { upperBound, type FutureBars } from "../engine/timeMap";
 import { DrawingController } from "../drawings/controller";
 import { drawingDefaults } from "../drawings/defaults";
 import { positionUnits } from "../drawings/positionMetrics";
+import type { AnchoredVwapPrefix } from "../drawings/statisticalOverlays";
+import type { Drawing } from "../drawings/types";
 import { post } from "../api";
 import { chartAction, chartEntry, commit, message, selectDrawing, selectDrawings, setAtStart, setAutoScale, setExchangeZone, setHover, setPricePointer, setViewReady, store, upsertAlert, type PanelUi } from "../store";
 import { BRICK_TYPES, type ChartDocument, type ChartState } from "../wire";
@@ -100,6 +102,8 @@ export const CLICK_DRAG_THRESHOLD = 4;
 export const KINETIC_COAST_WINDOW_MS = 80;
 
 const BLOCKED_CLICK_TARGET = "button, a, input, textarea, select, [role=dialog], [role=menu], [role=toolbar]";
+const AVWAP_CACHE_MAX = 128;
+const AVWAP_ERROR_COOLDOWN_MS = 15_000;
 
 export class ChartBinding {
   view: ChartView | null = null;
@@ -119,6 +123,10 @@ export class ChartBinding {
   private calendarEpoch = 0;
   private backfilling = false;
   private backfillToken = 0;
+  private readonly avwapPrefixes = new Map<string, AnchoredVwapPrefix>();
+  private readonly avwapInflight = new Set<string>();
+  private readonly avwapFailedUntil = new Map<string, number>();
+  private avwapSeriesId = "";
   private clickGesture: { x: number; y: number; pointerId?: number; moved: boolean; blocked: boolean } | null = null;
   private pointerPressed = false;
   private dragCoasting = false;
@@ -288,6 +296,8 @@ export class ChartBinding {
 
   dispose(): void {
     this.disposed = true;
+    this.avwapPrefixes.clear();
+    this.avwapInflight.clear();
     this.viewSync.dispose();
     cancelAnimationFrame(this.flushQueued);
     clearInterval(this.clock);
@@ -495,6 +505,10 @@ export class ChartBinding {
       this.onAwayFromLatest?.(false);
     }
     this.research.clearRendered();
+    this.avwapPrefixes?.clear();
+    this.avwapInflight?.clear();
+    this.avwapFailedUntil?.clear();
+    this.avwapSeriesId = "";
     this.orderFlow?.dispose(); this.orderFlow = null;
     this.eventMarks.detach(this.view);
     this.series.disposeAll();
@@ -569,6 +583,7 @@ export class ChartBinding {
     }
     setViewReady(this.chartId, true);
     view.pointValue = positionUnits(document.instrument).pointValue;
+    view.avwapPrefixResolver = drawing => this.resolveAvwapPrefix(drawing);
     this.applyScale(document);
     this.applyDisplay(document);
     this.wireViewEvents(view);
@@ -644,6 +659,55 @@ export class ChartBinding {
   anchorToLatest(): void {
     this.keepCenterAt = null;
     this.view?.anchorToLatest();
+  }
+
+  /** Pre-window cumulative VWAP state for an Anchored VWAP whose anchor lies before the loaded window. */
+  private resolveAvwapPrefix(drawing: Drawing): AnchoredVwapPrefix | null {
+    const entry = chartEntry(this.chartId);
+    const feed = entry?.feed;
+    const doc = this.document;
+    if (!feed || !doc || !feed.bars.time.length || !drawing.points.length) return null;
+    const seriesId = doc.series.seriesId;
+    if (this.avwapSeriesId !== seriesId) {
+      this.avwapSeriesId = seriesId;
+      this.avwapPrefixes.clear();
+      this.avwapFailedUntil.clear();
+    }
+    const windowStart = feed.bars.time[0];
+    const anchorTime = drawing.points[0].time;
+    if (anchorTime >= windowStart) return null;
+    const key = `${seriesId}|${doc.chartType}|${anchorTime}|${windowStart}`;
+    const cached = this.avwapPrefixes.get(key);
+    if (cached !== undefined) return cached;
+    const failedUntil = this.avwapFailedUntil.get(key);
+    if (failedUntil !== undefined && Date.now() < failedUntil) return null;
+    if (!this.avwapInflight.has(key)) {
+      this.avwapInflight.add(key);
+      void post(this.ctx, "/charts/avwap-prefix", {
+        chartId: this.chartId,
+        anchorTime,
+        windowStart,
+      }, { timeoutMs: 60_000 }).then(result => {
+        this.avwapInflight.delete(key);
+        if (this.disposed || this.document?.series.seriesId !== seriesId) return;
+        this.avwapFailedUntil.delete(key);
+        if (this.avwapPrefixes.size >= AVWAP_CACHE_MAX) {
+          const oldest = this.avwapPrefixes.keys().next().value;
+          if (oldest !== undefined) this.avwapPrefixes.delete(oldest);
+        }
+        this.avwapPrefixes.set(key, {
+          cumPV: result.cumPV,
+          cumV: result.cumV,
+          missingVolumeCount: result.missingVolumeCount,
+          hasGap: result.hasGap,
+        });
+        this.view?.redrawDrawingLayers();
+      }, () => {
+        this.avwapInflight.delete(key);
+        if (!this.disposed) this.avwapFailedUntil.set(key, Date.now() + AVWAP_ERROR_COOLDOWN_MS);
+      });
+    }
+    return null;
   }
 
   /** Project another synced chart's crosshair onto this chart: same price scale projects exact price, others vertical line only. */
@@ -894,6 +958,8 @@ export class ChartBinding {
     if (seriesChanged) {
       this.calendarExhaustedKey = null;
       this.partialSeriesId = "";
+      this.avwapPrefixes.clear();
+      this.avwapInflight.clear();
       const centre = visibleCenterTime(this.view) ?? this.keepCenterAt;
       // The store has already reset the feed for the new series, so the bars the view still shows are the ones to
       // clamp against (a runway view reads an extrapolated time with no data in any timeframe).
@@ -1053,7 +1119,10 @@ export class ChartBinding {
       showDrawings: () => this.showDrawings(),
       showFocus: () => this.showFocus(),
       resendView: () => this.viewSync.resend(this.view),
-      onBarsReplaced: () => this.orderFlow?.onBarsReplaced(),
+      onBarsReplaced: () => {
+        this.orderFlow?.onBarsReplaced();
+        this.view?.redrawDrawingLayers();
+      },
       clearLabelHover: () => this.onLabelHover?.(null),
     };
   }

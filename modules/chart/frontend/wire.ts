@@ -177,12 +177,13 @@ export interface Routes {
   "/charts/redo": [{ chartId: string; syncChartIds?: string[] }, ChartMutationState];
   "/charts/save": [{ charts: { chartId: string; revision: number }[] }, Empty];
   "/charts/backfill": [{ chartId: string; to?: number; bars?: number; after?: number; ahead?: number }, { loaded: number; reachedStart: boolean; limitReached: boolean; hasMoreAfter?: boolean }];
+  "/charts/avwap-prefix": [{ chartId: string; anchorTime: number; windowStart: number }, { cumPV: number; cumV: number; missingVolumeCount: number; hasGap: boolean; barCount: number }];
   /** The visible range for indicators that read it: first and last visible bar times, or the newest `bars` while the
       right edge is on the newest bar, plus empty bar slots visible to the right of the last bar. */
   "/charts/view": [{ chartId: string; left: number; right: number; rightMargin?: number } | { chartId: string; bars: number; rightMargin?: number }, Empty];
   "/charts/refresh": [{ chartId: string }, Empty];
   "/charts/retry-indicator": [{ chartId: string; instanceId?: string }, Empty];
-  "/charts/export": [{ chartId: string; format: "csv" | "json" | "parquet" }, { filename: string; mediaType: string; data: string; rows: number }];
+  "/charts/export": [{ chartId: string; format: "csv" | "json" | "parquet" }, { filename: string; mediaType: string; rows: number; downloadId: string; file: FileRef }];
   "/panel/ack": [{ requestId: string; ok: boolean; result?: Record<string, unknown> | null; errorCode?: string | null; errorMessage?: string | null; ignored?: boolean }, Empty];
   "/replay/start": [{ chartId: string; at: number; syncChartIds?: string[] }, Empty];
   "/replay/step": [{ chartId: string; bars?: number; syncChartIds?: string[] }, Empty];

@@ -107,10 +107,25 @@ export class ChartFeed {
       this.loaded = true;
       this.windowRows = item.windowRows ?? rows.time.length;
     } else if (item.op === "splice") {
+      const beforeLen = this.bars.time.length;
       this.forming = null;
       this.hasForming = false;
       truncateBars(this.bars, item.start!);
       appendBars(this.bars, rows);
+      // A splice that grows past the resident budget drops the oldest rows like an append does; row-indexed
+      // indicator and comparison data follows the shift, and the whole-window rebuild is signalled to listeners.
+      const drop = this.bars.time.length - MAX_BARS;
+      if (drop > 0) {
+        for (const column of barsColumns(this.bars)) column.splice(0, drop);
+        for (const data of this.indicators.values()) {
+          for (const column of [...Object.values(data.values), ...Object.values(data.colors)]) column.splice(0, drop);
+          data.barIndexOffset = (data.barIndexOffset ?? 0) + drop;
+        }
+        for (const data of this.comparisons.values()) data.value.splice(0, drop);
+        this.hasMoreBefore = true;
+      }
+      // A trim or an interior (older-than-tail) revision needs the listeners to rebuild, not just move the tail.
+      if (drop > 0 || item.start! < Math.max(0, beforeLen - 1)) insertedBeforeForming = true;
     } else if (item.op === "prepend") {
       // A prepend is a whole page (the backend never splits one): insert its rows at the oldest end in place — the bars
       // object is shared with indicator views, so it is never replaced — then drop the rows the sliding budget evicted at

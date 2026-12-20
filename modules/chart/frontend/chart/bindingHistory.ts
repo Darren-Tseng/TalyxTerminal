@@ -155,7 +155,7 @@ export function fetchOlderHistory(host: HistoryHost, range: HistoryRange): void 
     : "after" in range ? { after: Math.round(range.after) }
     : "ahead" in range ? { ahead: Math.round(range.ahead) }
     : { bars: Math.round(range.bars) };
-  post(host.ctx, "/charts/backfill", { chartId: host.chartId, ...body }).then(result => {
+  post(host.ctx, "/charts/backfill", { chartId: host.chartId, ...body }, { timeoutMs: 60_000 }).then(result => {
     if (host.disposed || !isCurrent() || feed !== chartEntry(host.chartId)?.feed || seriesId !== host.document?.series.seriesId) return;
     if (!result.loaded) {
       feed.hasMoreBefore = !result.reachedStart;
@@ -395,9 +395,12 @@ export type ViewSyncPayload =
 export function buildViewSyncPayload(
   shown: { from: number; to: number; following: boolean; rightMargin: number },
   times: readonly number[],
+  hasMoreAfter = false,
 ): ViewSyncPayload | null {
   const margin = shown.rightMargin > 0 ? { rightMargin: shown.rightMargin } : {};
-  if (shown.following) {
+  // A slid-back window's right edge is not the live tail even when the view reports `following`: siblings
+  // must receive the real bar times, not a moving "latest N bars" count that would land on newer bars.
+  if (shown.following && !hasMoreAfter) {
     const bars = shown.to - shown.from + 1;
     return Number.isFinite(bars) && bars >= 1 ? { bars, ...margin } : null;
   }
@@ -434,9 +437,10 @@ export class ChartViewSync {
 
   send(view: ChartView | null, immediate = false): void {
     const shown = view?.visibleBars();
-    const times = view?.barTimes?.() ?? chartEntry(this.chartId)?.feed.bars.time;
+    const entry = chartEntry(this.chartId);
+    const times = view?.barTimes?.() ?? entry?.feed.bars.time;
     if (!shown || !times || times.length === 0) return;
-    const payload = buildViewSyncPayload(shown, times);
+    const payload = buildViewSyncPayload(shown, times, Boolean(entry?.feed.hasMoreAfter));
     if (!payload) return;
     this.next = payload;
     if (immediate) {

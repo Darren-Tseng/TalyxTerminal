@@ -147,6 +147,7 @@ class IndicatorBinding:
         self._pending_full_signal_refresh: bool = False
         self._degraded_sent: str | None = None
         self._signals_since: int | None = None
+        self._signals_until: int | None = None
         self._resolved_ids: dict[str, str | None] = {}
         self._replay_signal_cache: dict[str, list[dict]] | None = None
         self._replay_meta: dict[str, dict] | None = None
@@ -280,8 +281,14 @@ class IndicatorBinding:
                                 )
                             )
                             self._resolved_ids[ch] = self.flow.signals.resolve_channel_ref(ch)
+                        is_hist = bool(
+                            getattr(feed.raw, "has_more_after", False) or getattr(feed.raw, "_historical", False)
+                        )
+                        closes = feed.columns.get("closeTime") or ()
+                        until_ms = (closes[-1] if closes else times[-1]) if (is_hist and times) else None
+                        self._signals_until = until_ms
                         initial_signals = await self.flow.signals.prepare_snapshot(
-                            self.signal_channels, since_ms, None,
+                            self.signal_channels, since_ms, until_ms, update_feed_cache=not is_hist,
                         )
                 else:
                     initial_signals = {"events": {}, "status": {}, "channelNames": {}, "aliases": {}}
@@ -412,6 +419,8 @@ class IndicatorBinding:
     def _on_signal_event(self, ref: str, event: dict | None, status: str, _name: str) -> None:
         if not self.live() or self.instance is None or self.replay:
             return
+        if self.feed is not None and getattr(self.feed.raw, "has_more_after", False):
+            return  # anchored in history: live push signals belong to the newer tail
         prev_degraded = self._degraded_sent
         self._emit_degraded_if_needed()
         hub = self.flow.signals
@@ -488,7 +497,13 @@ class IndicatorBinding:
             }
             snapshot = self._slice_replay_snapshot(None, self.feed.raw.at)
         else:
-            snapshot = await self.flow.signals.prepare_snapshot(self.signal_channels, since_ms, None)
+            is_hist = bool(getattr(self.feed.raw, "has_more_after", False) or getattr(self.feed.raw, "_historical", False))
+            closes = self.feed.columns.get("closeTime") or ()
+            until_ms = (closes[-1] if closes else times[-1]) if (is_hist and times) else None
+            self._signals_until = until_ms
+            snapshot = await self.flow.signals.prepare_snapshot(
+                self.signal_channels, since_ms, until_ms, update_feed_cache=not is_hist,
+            )
         if self.live() and self.instance is not None:
             self._cancel_signal_debounce()
             self._pending_full_signal_refresh = False
@@ -501,11 +516,14 @@ class IndicatorBinding:
         if not self.live() or self.feed is None:
             return
         times = self.feed.columns["time"]
+        closes = self.feed.columns.get("closeTime") or ()
         since_ms = times[0] if times else None
-        until_ms = self.feed.raw.at if self.replay else None
+        is_hist = bool(getattr(self.feed.raw, "has_more_after", False) or getattr(self.feed.raw, "_historical", False))
+        until_ms = self.feed.raw.at if self.replay else ((closes[-1] if closes else times[-1]) if (is_hist and times) else None)
         self._signals_since = since_ms
+        self._signals_until = until_ms
         snapshot = await self.flow.signals.prepare_snapshot(
-            self.signal_channels, since_ms, until_ms, update_feed_cache=not self.replay,
+            self.signal_channels, since_ms, until_ms, update_feed_cache=not self.replay and not is_hist,
         )
         if self.live() and self.instance is not None:
             self._cancel_signal_debounce()
@@ -685,6 +703,7 @@ class ComparisonBinding:
 
 class ChartFlow:
     _view_grace: asyncio.Task | None = None
+    _pinned_box_size: float | None = None
 
     def __init__(self, charts: Charts, hub: Hub, indicators: Indicators, workspace: str, chart_id: str, *,
                  signals: SignalHub | None = None):
@@ -708,6 +727,7 @@ class ChartFlow:
         self.latest_revision: int = 0
         self.reload_requested: bool = False
         self.extended = False
+        self._pinned_box_size: float | None = None
         self.bindings: dict[str, IndicatorBinding] = {}
         self.comparisons: dict[str, ComparisonBinding] = {}
         self.lock = asyncio.Lock()
@@ -855,6 +875,7 @@ class ChartFlow:
                         pending = self._pending_replay
                         if spec[0] != (self.feed_spec or (None,))[0]:
                             self.extended = False  # a new series starts from the shared window
+                            self._pinned_box_size = None
                         if not await self.switch_feed(document, spec, wanted_revision, suppress_emit=pending is not None):
                             if self._pending_replay is not None and (
                                 self._instrument_switched
@@ -943,6 +964,31 @@ class ChartFlow:
             if not replay.feed.projected and replay.raw.forming is not None:
                 binding.latest(allow_replay=True)
 
+    def _effective_projection(self, document: ChartDocument) -> dict | None:
+        if document.chartType not in PROJECTED:
+            return None
+        proj = document.projection.model_dump()
+        if (
+            self._pinned_box_size is not None
+            and proj.get("boxSize") is None
+            and document.chartType in BRICK_TYPES
+        ):
+            proj["boxSize"] = self._pinned_box_size
+        return proj
+
+    def _pin_box_size_if_needed(self) -> None:
+        """Freeze auto-resolved brick box size before switching a brick chart to a private sliding feed."""
+        if (
+            self._pinned_box_size is None
+            and self.feed is not None
+            and getattr(self.feed, "projected", False)
+            and getattr(self.feed, "spec", None) is not None
+            and self.document is not None
+            and getattr(self.document, "chartType", None) in BRICK_TYPES
+            and self.document.projection.boxSize is None
+        ):
+            self._pinned_box_size = self.feed.spec.box_size
+
     async def _restore_replay_after_switch(
         self,
         document: ChartDocument,
@@ -969,6 +1015,7 @@ class ChartFlow:
             return
         if base.columns["time"] and saved_at < base.columns["time"][0] and base.has_more_before and not base.limit_reached:
             if not self.extended:
+                self._pin_box_size_if_needed()
                 self.extended = True
                 if await self.switch_feed(document, self.feed_spec, self.feed_revision, suppress_emit=True) and self.current and self.feed is not None:
                     base = self.feed.raw
@@ -1006,7 +1053,7 @@ class ChartFlow:
             base,
             saved_at,
             document.chartType,
-            document.projection.model_dump() if document.chartType in PROJECTED else None,
+            self._effective_projection(document),
             clock_ms=saved_at,
             sub_source=sub_source,
         )
@@ -1036,7 +1083,7 @@ class ChartFlow:
         acquire_task = asyncio.create_task(self.hub.acquire(
             document.instrument, document.series, window_of=self.chart_id if self.extended else None,
             chart_type=document.chartType,
-            projection=document.projection.model_dump() if document.chartType in PROJECTED else None))
+            projection=self._effective_projection(document)))
         self._acquire_task = acquire_task
         new_feed: Feed | ProjectedFeed | None = None
         superseded = False
@@ -1220,7 +1267,7 @@ class ChartFlow:
                 base,
                 at,
                 document.chartType,
-                document.projection.model_dump() if document.chartType in PROJECTED else None,
+                self._effective_projection(document),
                 clock_ms=clock_ms,
                 sub_source=sub_source,
             )
@@ -1407,6 +1454,7 @@ class ChartFlow:
                     return {"loaded": 0, "reachedStart": True, "limitReached": False,
                             "hasMoreAfter": base.has_more_after}
                 if not self.extended:
+                    self._pin_box_size_if_needed()
                     self.extended = True
                     switched = True
                     # The flow takes its own window now; the pages read to fill it are one screen's worth of history,
@@ -1511,10 +1559,17 @@ class ChartFlow:
             self.reload_requested = True
             self.schedule_follow()
         times = feed.columns["time"]
+        closes = feed.columns.get("closeTime") or ()
         first_time = times[0] if times else None
+        is_hist = bool(getattr(feed.raw, "has_more_after", False) or getattr(feed.raw, "_historical", False))
+        last_until = (closes[-1] if closes else times[-1]) if (is_hist and times) else None
         if first_time is not None and not self._closed:
             for binding in list(self.bindings.values()):
-                if binding.reads_signals and (binding._signals_since is None or first_time < binding._signals_since):
+                if binding.reads_signals and (
+                    binding._signals_since is None
+                    or first_time < binding._signals_since
+                    or binding._signals_until != last_until
+                ):
                     self.spawn(binding.refresh_window_signals())
 
     def on_prepended(self, feed, count: int, drop_after: int) -> None:

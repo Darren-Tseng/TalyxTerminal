@@ -389,6 +389,8 @@
   "Export data as CSV": "导出为 CSV",
   "Export data as JSON": "导出为 JSON",
   "Export data as Parquet": "导出为 Parquet",
+  "Export download not found or expired": "导出下载未找到或已过期",
+  "Export file is no longer available": "导出文件已不可用",
   "Exported {rows} rows": "已导出 {rows} 行",
   "Extend left": "向左延伸",
   "Extend right": "向右延伸",

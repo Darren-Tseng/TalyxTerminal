@@ -1,9 +1,9 @@
 """One chart's flow end to end over a stand-in Market: document, bars, forming bar, status,
 indicators, commands, undo, switching symbol."""
 import asyncio
-import base64
 import io
 import json
+from pathlib import Path
 
 import pyarrow.parquet as pq
 import pytest
@@ -92,14 +92,14 @@ def test_a_chart_flows_from_market_through_indicators(tmp_path):
                     for kind in ("csv", "json", "parquet")}
         assert {item["rows"] for item in exported.values()} == {1001}
         assert exported["csv"]["filename"] == "BTC_USDT_1m.csv" and exported["csv"]["mediaType"] == "text/csv"
-        records = json.loads(base64.b64decode(exported["json"]["data"]))
+        records = json.loads(Path(exported["json"]["file"]["path"]).read_bytes())
         assert records[0] == {"time": rows[0]["time"], "closeTime": rows[0]["time"] + 60_000,
                               **{key: rows[0][key] for key in ("open", "high", "low", "close", "volume")},
                               "volume: volume": rows[0]["volume"], "rsi: rsi": None}
         assert records[-1]["rsi: rsi"] == indicator["values"]["rsi"][0]
-        header = base64.b64decode(exported["csv"]["data"]).decode().splitlines()[0]
+        header = Path(exported["csv"]["file"]["path"]).read_text(encoding="utf-8").splitlines()[0]
         assert header == "time,closeTime,open,high,low,close,volume,volume: volume,rsi: rsi"
-        parquet = pq.read_table(io.BytesIO(base64.b64decode(exported["parquet"]["data"])))
+        parquet = pq.read_table(io.BytesIO(Path(exported["parquet"]["file"]["path"]).read_bytes()))
         assert parquet.num_rows == 1001 and parquet.column("rsi: rsi").to_pylist()[-1] == records[-1]["rsi: rsi"]
 
         # A drawing, undone.

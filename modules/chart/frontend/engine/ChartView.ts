@@ -25,7 +25,8 @@ import type { DrawingLayer } from "./drawingLayer";
 import type { PriceLabels } from "./priceLabels";
 import { PaneLayout } from "./paneLayout";
 import type { DrawingSurface, PaneHit } from "../drawings/controller";
-import type { Point } from "../drawings/types";
+import type { Drawing, Point } from "../drawings/types";
+import type { AnchoredVwapPrefix } from "../drawings/statisticalOverlays";
 import {
   ChartScaleController,
   FOOTPRINT_SCALE_MARGINS,
@@ -158,6 +159,8 @@ export class ChartView implements DrawingSurface {
   set side(value: ScaleSide) { this.priceScale.side = value; }
   /** Value of one price unit for position readouts, when the instrument says it. */
   pointValue: number | null = null;
+  /** Optional pre-window VWAP prefix resolver for long Anchored VWAP drawings. */
+  avwapPrefixResolver: ((drawing: Drawing) => AnchoredVwapPrefix | null) | null = null;
   /** The cursor style of the chart: crosshair lines, horizontal/vertical only, a pointer dot, or the plain OS arrow. */
   private cursorMode: CursorMode = "crosshair";
   /** The small dot drawn at the pointer in Dot mode (pointer-events: none). */
@@ -218,6 +221,7 @@ export class ChartView implements DrawingSurface {
       getWhitespace: () => this.whitespace, getColors: () => this.options.colors, getBars: () => this.bars,
       getTimeMap: () => this.timeMap, getType: () => this.type, isFootprintCanvasActive: () => this.footprintCanvasActive,
       getSide: () => this.side, getPointValue: () => this.pointValue,
+      getAvwapPrefix: (drawing: Drawing) => this.avwapPrefixResolver?.(drawing) ?? null,
       getOriginRow: () => this.originRow, getFirstRow: () => this.firstRow,
       toRow: (logical: number) => this.toRow(logical), xAtRow: (row: number) => this.xAtRow(row),
       onAxis: (row: number) => this.onAxis(row),
@@ -310,6 +314,7 @@ export class ChartView implements DrawingSurface {
     const placing = this.nav.beginPlacing(bars.time.length ? keep : null);
     try {
       this.bars = bars;
+      this.overlays.invalidateGeometry?.();
       this.options = { ...this.options, box };
       this.timeMap = new TimeMap(bars, this.future);
       const last = bars.time.length - 1;
@@ -973,6 +978,7 @@ export class ChartView implements DrawingSurface {
   attachDrawingLayers(): void { this.overlays.attachDrawingLayers(); }
   layer(pane: number): DrawingLayer | null { return this.overlays.layer(pane); }
   layers(): DrawingLayer[] { return this.overlays.layers(); }
+  redrawDrawingLayers(): void { this.overlays.redrawDrawingLayers(); }
 
   /** The price at a height in the price pane. */
   priceAt(y: number): number | null { return this.main.coordinateToPrice(y); }

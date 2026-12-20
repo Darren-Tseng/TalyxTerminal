@@ -66,10 +66,13 @@ class Feed:
     projected = False
 
     def __init__(self, hub: Hub, key: str, instrument: dict, series: dict, start: int | None, cap: int = RESIDENT_BUDGET,
-                 reach: int | None = None):
+                 reach: int | None = None, *, end: int | None = None, skip_subscribe: bool = False):
         self.hub, self.key, self.instrument, self.series = hub, key, instrument, series
         self.start = start  # a scrolled-back window reaches back to here before it goes out
         self.reach = reach  # a request.security window reaches back to here after its bars went out
+        self.end = end  # optional inclusive upper bound (ms) for bounded historical secondary feeds
+        self.skip_subscribe = skip_subscribe
+        self._historical = end is not None or skip_subscribe
         self.cap = cap  # the most bars it holds
         self.columns = empty()
         self.forming: dict | None = None
@@ -80,6 +83,7 @@ class Feed:
         self.price_format = {"precision": 2, "minMove": 0.01}
         self.has_more_before = False
         self.has_more_after = False  # the window slid back: Market has newer bars than its end
+        self.revision = 0
         self.limit_reached = False  # always false now: the budget slides, it does not refuse
         # A flow sends phase 2A's incremental items (prepend/append with drop counts) off these:
         # window_version names the current window so the on_replaced that ends a backfill is not
@@ -117,7 +121,47 @@ class Feed:
         self.syminfo = await syminfo_of(self.hub.market, self.instrument, self.series)
         self.set_format(self.price_format)
         self.terms = asyncio.create_task(self.read_increment())
-        await self.subscribe()
+        if self.end is not None:
+            await self.load_bounded(self.reach if self.reach is not None else self.start, self.end)
+        elif not self.skip_subscribe:
+            await self.subscribe()
+
+    async def load_bounded(self, start_ms: int | None, end_ms: int) -> None:
+        """Load a bounded historical slice ending at ``end_ms`` (reaching back to ``start_ms`` within
+        ``cap``) via ``market.read_series`` without opening a live ``market.session``."""
+        self._historical = True
+        self.has_more_after = True
+        self.forming = None
+        collected = empty()
+        before = end_ms + 1
+        has_more_before = True
+        while len(collected["time"]) < self.cap and has_more_before:
+            if start_ms is not None and collected["time"] and collected["time"][0] <= start_ms:
+                break
+            limit = min(10_000, self.cap - len(collected["time"]))
+            page = await self.hub.market.older(self.instrument, self.series, before, limit)
+            rev = page.get("revision")
+            if rev is not None:
+                self.revision = max(self.revision, int(rev))
+            batch = await asyncio.to_thread(wire_bars.columns, page["columns"])
+            if not batch["time"]:
+                has_more_before = False
+                break
+            for name in ALL_COLUMNS:
+                collected[name][:0] = batch[name]
+            before = batch["time"][0]
+            has_more_before = bool(page.get("hasMoreBefore", False))
+        self.columns = collected
+        self.has_more_before = has_more_before
+        self.limit_reached = False
+        self.start = collected["time"][0] if collected["time"] else start_ms
+        if collected["close"]:
+            closes = collected["close"][-500:]
+            self.set_format(price_format(self._effective_increment(closes), closes))
+        self.ready.set()
+        self.whole.set()
+        self.renew()
+        self.notify("on_replaced")
 
     def _effective_increment(self, closes) -> str | None:
         if self.increment is not None:
@@ -263,7 +307,9 @@ class Feed:
     async def wait_ready(self) -> bool:
         """Wait until the first replace arrives; return False if the feed failed, ended or closed first."""
         while not self.ready.is_set():
-            if self._closed or self._ended or (self.status is not None and self.status["state"] == "failed"):
+            if self._closed or (self._ended and not self._historical) or (
+                self.status is not None and self.status["state"] == "failed"
+            ):
                 return False
             await self.news.wait()
         return True
@@ -275,7 +321,7 @@ class Feed:
                 problem = self.status["problem"] or {}
                 raise ContractError(problem.get("code", "unavailable"),
                                     problem.get("message") or t("That didn't go through"), execution="failed")
-            if self._closed or self._ended:
+            if self._closed or (self._ended and not self._historical):
                 raise ContractError("unavailable", t("That didn't go through"), execution="failed")
             if self.fill_problem is not None and not self.columns["time"]:
                 raise ContractError(self.fill_problem.get("code", "unavailable"),
@@ -288,6 +334,9 @@ class Feed:
         market = page["columns"]
         # Up to 10,000 rows of decimal text: parsed in a worker thread, not on the Host's event loop.
         columns = await asyncio.to_thread(wire_bars.columns, market)
+        rev = page.get("revision")
+        if rev is not None:
+            self.revision = max(self.revision, int(rev))
         fill = page["fill"]
         fill_state = fill["state"]
         self.fill_problem = fill.get("problem") if fill_state == "failed" else None
@@ -445,6 +494,9 @@ class Feed:
                 limit = min(limit, self.cap - len(self.columns["time"]))
             first = self.columns["time"][0]
             page = await self.hub.market.older(self.instrument, self.series, first, limit)
+            rev = page.get("revision")
+            if rev is not None:
+                self.revision = max(self.revision, int(rev))
             older = await asyncio.to_thread(wire_bars.columns, page["columns"])
             if not self.columns["time"] or self.columns["time"][0] != first:
                 continue  # a replace (Market's whole window) or another reach came meanwhile: ask from its first bar
@@ -512,6 +564,9 @@ class Feed:
             if to is not None:
                 end = min(end, to + 1)
             page = await self.hub.market.span(self.instrument, self.series, last + 1, end)
+            rev = page.get("revision")
+            if rev is not None:
+                self.revision = max(self.revision, int(rev))
             newer = await asyncio.to_thread(wire_bars.columns, page["columns"])
             if not self.columns["time"] or self.columns["time"][-1] != last:
                 continue  # the window moved meanwhile: ask from its new end
@@ -566,6 +621,9 @@ class Feed:
             LOG.warning("Could not read %s again from %d to %d: %s", self.key, start, end, error.message)
             return
         found = await asyncio.to_thread(wire_bars.columns, page["columns"])
+        rev = page.get("revision")
+        if rev is not None:
+            self.revision = max(self.revision, int(rev))
         times = self.columns["time"]
         if times and times[0] <= end:  # the window still reaches the span (Market's replace may have moved it on)
             low, high = bisect_left(times, start), bisect_left(times, end)
@@ -602,9 +660,15 @@ class Feed:
         or is still not live after 30 s (the chart then offers Retry: a connection through a proxy node switched away).
         When ``force`` is True (explicit Refresh), re-subscribe even in healthy/degraded states subject to a
         per-feed throttle, keeping existing bars visible until Market sends the refreshed window.
-        Returns True when a new subscription was started."""
-        state = self.status["state"] if self.status is not None else None
+        Returns True when a new subscription was started. Historical feeds never open a live
+        ``market.session``; ``force=True`` refreshes their current span."""
         now = now_ms()
+        if self._historical:
+            if not force or now - self._last_force_retry_ms < FORCE_RETRY_MIN_INTERVAL_MS:
+                return False
+            self._last_force_retry_ms = now
+            return await self._refresh_historical()
+        state = self.status["state"] if self.status is not None else None
         empty_problem = (not self.columns["time"] and self.forming is None
                          and (self.fill_problem is not None
                               or (self.status is not None and self.status["problem"] is not None)))
@@ -624,6 +688,14 @@ class Feed:
             self.ready.clear()
             self.whole.clear()
         await self.subscribe()
+        return True
+
+    async def _refresh_historical(self) -> bool:
+        """Re-read the active historical window without subscribing to live ``market.session``."""
+        if not self.columns["time"]:
+            return False
+        first, last = self.columns["time"][0], self.columns["time"][-1]
+        await self.load_bounded(first, last)
         return True
 
     def notify(self, event: str, *args) -> None:
@@ -682,6 +754,7 @@ class ProjectedFeed:
         self.spec: ProjectionSpec | None = None
         self.projector: CausalBarProjector | None = None
         self.error_status: dict | None = None
+        self._base_first_time: int | None = None
         self.ready = asyncio.Event()
         if base.columns["close"] or not self.auto_box:
             self._init_projector(base)
@@ -756,6 +829,10 @@ class ProjectedFeed:
     def has_more_after(self) -> bool:
         return self.base.has_more_after
 
+    @property
+    def revision(self) -> int:
+        return self.base.revision
+
     async def open(self) -> None:
         self.base.listeners.append(self)
         if self.base.ready.is_set():
@@ -771,6 +848,7 @@ class ProjectedFeed:
 
     def on_replaced(self, base: Feed) -> None:
         self.error_status = None
+        self._base_first_time = base.columns["time"][0] if base.columns["time"] else None
         try:
             if self.projector is None:
                 self._init_projector(base)
@@ -821,6 +899,16 @@ class ProjectedFeed:
         if self.error_status is not None:
             return
         if self.projector is None:
+            self.on_replaced(base)
+            return
+        base_first = base.columns["time"][0] if base.columns["time"] else None
+        base_cap = getattr(base, "cap", RESIDENT_BUDGET)
+        if (
+            (self._base_first_time is not None and base_first is not None and base_first != self._base_first_time)
+            or len(self.columns["time"]) + count > base_cap
+        ):
+            # Base feed left-trimmed at its sliding cap: re-seed projector cleanly so projected columns
+            # stay bounded to the cap and splice indices remain aligned with the frontend.
             self.on_replaced(base)
             return
         columns = [base.columns[name][-count:] for name in COLUMNS]
@@ -894,13 +982,15 @@ class Hub:
         self.locks: dict[str, asyncio.Lock] = {}
 
     async def acquire(self, instrument: dict, series: dict, *, window_of: str | None = None, start: int | None = None,
-                      cap: int = RESIDENT_BUDGET, chart_type: str = "candles", projection: dict | None = None,
-                      whole: bool = False, latest_rows: int | None = None) -> Feed | ProjectedFeed:
+                      end: int | None = None, cap: int = RESIDENT_BUDGET, chart_type: str = "candles",
+                      projection: dict | None = None, whole: bool = False, latest_rows: int | None = None,
+                      skip_subscribe: bool = False) -> Feed | ProjectedFeed:
         """``window_of``: a chart's own window, reaching back as far as the standard one does when it
-        starts. ``start``: a window that reaches back to that time once Market's is whole (``cap`` bars
-        at most), for request.security. ``whole``: returns once the window is whole (raises Market's
-        problem when it fails the series first); otherwise at once, Market's newest page coming first."""
-        feed = await self.take(instrument, series, window_of, start, cap, chart_type, projection)
+        starts. ``start``/``end``: a window that reaches back to ``start`` (and stops at ``end`` without
+        a live session when ``end`` is set), for request.security. ``whole``: returns once the window is
+        whole (raises Market's problem when it fails the series first); otherwise at once, Market's newest
+        page coming first."""
+        feed = await self.take(instrument, series, window_of, start, end, cap, chart_type, projection, skip_subscribe)
         if whole or latest_rows is not None:
             try:
                 await feed.raw.wait_whole(latest_rows=latest_rows)
@@ -909,12 +999,18 @@ class Hub:
                 raise
         return feed
 
-    async def take(self, instrument: dict, series: dict, window_of: str | None, start: int | None, cap: int,
-                   chart_type: str, projection: dict | None) -> Feed | ProjectedFeed:
+    async def take(self, instrument: dict, series: dict, window_of: str | None, start: int | None,
+                   end: int | None, cap: int, chart_type: str, projection: dict | None,
+                   skip_subscribe: bool = False) -> Feed | ProjectedFeed:
         """The feed with one more user; one being opened when its opener is cancelled is not kept."""
-        key = series["seriesId"] + (f"@{window_of}" if window_of else "") + (f"@from{start}" if start is not None else "")
+        key = (
+            series["seriesId"]
+            + (f"@{window_of}" if window_of else "")
+            + (f"@from{start}" if start is not None else "")
+            + (f"@to{end}" if end is not None else "")
+        )
         if chart_type in ("heikin_ashi", "renko", "kagi", "point_figure", "line_break", "range"):
-            base = await self.take(instrument, series, window_of, None, RESIDENT_BUDGET, "candles", None)
+            base = await self.take(instrument, series, window_of, None, end, RESIDENT_BUDGET, "candles", None, skip_subscribe)
             try:
                 projected_key = f"{key}|{chart_type}|" + ",".join(f"{k}={projection[k]}" for k in sorted(projection))
                 lock = self.locks.setdefault(projected_key, asyncio.Lock())
@@ -922,7 +1018,7 @@ class Hub:
                     async with lock:
                         feed = self.feeds.get(projected_key)
                         if feed is None:
-                            if not await base.wait_ready():
+                            if not skip_subscribe and not await base.wait_ready():
                                 problem = (base.status or {}).get("problem") or {}
                                 raise ContractError(problem.get("code", "unavailable"),
                                                     problem.get("message") or t("That didn't go through"), execution="failed")
@@ -945,11 +1041,15 @@ class Hub:
             async with lock:
                 feed = self.feeds.get(key)
                 if feed is None:
-                    feed = Feed(self, key, instrument, series, None, cap, reach=start)
+                    feed = Feed(self, key, instrument, series, None, cap, reach=start, end=end,
+                                skip_subscribe=skip_subscribe)
                     if window_of:
                         standard = self.feeds.get(series["seriesId"])
                         if standard is not None and standard.ready.is_set():
-                            feed.start = standard.columns["time"][0] if standard.columns["time"] else None
+                            if not skip_subscribe:
+                                feed.start = standard.columns["time"][0] if standard.columns["time"] else None
+                            if standard.status is not None:
+                                feed.status = dict(standard.status)
                     try:
                         await feed.open()
                     except BaseException:

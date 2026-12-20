@@ -166,6 +166,22 @@ class BackfillResult(Model):
     hasMoreAfter: bool = False
 
 
+class AvwapPrefixRequest(Model):
+    """Request pre-window VWAP accumulator state when an Anchored VWAP anchor precedes ``bars.time[0]``."""
+    chartId: Id
+    anchorTime: Ms
+    windowStart: Ms
+
+
+class AvwapPrefixResult(Model):
+    """Cumulative price*volume, volume, missing-volume bar count, and gap flag for ``[anchorTime, windowStart)``."""
+    cumPV: float
+    cumV: float
+    missingVolumeCount: int
+    hasGap: bool
+    barCount: int
+
+
 class ReplayStart(Model):
     """Replay from the bar at or before ``at``; the window before it is history."""
     chartId: Id
@@ -189,11 +205,12 @@ class ExportChart(Model):
 
 
 class ExportResult(Model):
-    """The file to save: bars (time, closeTime, OHLCV) and every indicator output as columns."""
+    """The exported file reference and streaming download token (avoids inline base64 size limits)."""
     filename: str
     mediaType: str
-    data: str  # base64
     rows: int
+    downloadId: str
+    file: FileRef
 
 
 # ── Indicators ──
@@ -532,6 +549,7 @@ ROUTES = {
     "/charts/redo": (ChartStep, ChartMutationState),
     "/charts/save": (ChartSave, Empty),
     "/charts/backfill": (Backfill, BackfillResult),
+    "/charts/avwap-prefix": (AvwapPrefixRequest, AvwapPrefixResult),
     "/charts/view": (VisibleRange, Empty),
     "/charts/refresh": (ChartTarget, Empty),
     "/charts/retry-indicator": (ChartIndicatorRetry, Empty),

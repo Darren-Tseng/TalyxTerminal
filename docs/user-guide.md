@@ -92,7 +92,7 @@ Sources that need your key:
 - **Tushare Pro**, paid: A-share daily bars, monthly index weights, share counts.
 - **Databento**, paid per use: US equity bars from the chosen dataset: **XNAS.ITCH** (Nasdaq only, from May 2018), **EQUS.MINI** (several exchanges and ATSs combined, from March 2023) or **EQUS.SUMMARY** (daily bars only). Databento retired **DBEQ.BASIC**; if you had chosen it, TALYX switches the setting to EQUS.MINI, its successor.
 
-For these four, set **Requests per minute** to your plan's limit; Market paces its requests accordingly. **Interactive Brokers (IB Gateway)** and **Futu (OpenD)** can serve history through their local apps.
+For these four, set **Requests per minute** to your plan's limit; Market paces its requests accordingly. **Futu OpenAPI** connects directly using API credentials without running OpenD, while **Interactive Brokers (IB Gateway)** and **Futu (OpenD)** serve data through their local apps.
 
 For each market and kind of data, Market ranks the sources (mostly by history depth) and takes a series from one source only. If a paid source stops working, it falls back to the next.
 
