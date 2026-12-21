@@ -77,6 +77,8 @@ export interface CrosshairVisibility {
   horzLine: CrosshairLineVisibility;
   hidesPointer: boolean;
   dot: boolean;
+  /** A solid cross drawn at the intersection of the two lines (crosshair mode only, where both lines meet). */
+  centerCross: boolean;
 }
 
 export function crosshairVisibilityFor(mode: CursorMode): CrosshairVisibility {
@@ -85,6 +87,7 @@ export function crosshairVisibilityFor(mode: CursorMode): CrosshairVisibility {
     horzLine: { visible: horz, labelVisible: horz },
     hidesPointer: mode !== "arrow",
     dot: mode === "dot",
+    centerCross: vert && horz,
   });
   switch (mode) {
     case "horizontal": return lines(false, true);
@@ -244,11 +247,17 @@ export function computeWheelRange({
   const safeWidth = Math.max(1, width);
   const safeSpacing = Math.max(MIN_BAR_SPACING, spacing);
   const minFrom = Math.min(0, minFromInput);
+  // The right wall, mirror of the left runway bound: wheel zoom/scroll never carries the right edge past the newest
+  // bar plus the right margin. Without it, zooming out anchored at the mouse while following the newest bar pushes
+  // `to` thousands of bars into the future whitespace (the bars compress into a sliver at the left), and the next
+  // zoom-in — anchored wherever the mouse now sits over that blank — snaps the view back to the newest bars.
+  const maxTo = Math.max(minFrom, appliedBars - 1 + RIGHT_MARGIN);
+  const clampFrom = (from: number, span: number) => Math.max(minFrom, Math.min(from, Math.max(minFrom, maxTo - span)));
   if (Math.abs(deltaX) > Math.abs(deltaY)) {
     const shift = deltaX / safeSpacing;
     const span = Math.max(0, range.to - range.from);
     const maxFrom = appliedBars >= 2 ? appliedBars - 2 : Math.max(minFrom, range.from);
-    const from = Math.max(minFrom, Math.min(Math.max(range.from, maxFrom), range.from + shift));
+    const from = clampFrom(Math.max(minFrom, Math.min(Math.max(range.from, maxFrom), range.from + shift)), span);
     return { from, to: from + span, spacing: safeSpacing };
   }
   if (deltaY === 0) return { from: range.from, to: range.to, spacing: safeSpacing };
@@ -276,12 +285,12 @@ export function computeWheelRange({
     // Exact Lightweight Charts coordinate formula: x=0 -> from - 0.5, x=width -> to + 0.5, visibleBars = span + 1.
     // Clamp at the runway bound so zooming near the left edge stops at the same wall as panning.
     const ratio = Math.max(0, Math.min(1, anchorRatio));
-    const from = Math.max(minFrom, anchor + 0.5 - ratio * (span + 1));
+    const from = clampFrom(anchor + 0.5 - ratio * (span + 1), span);
     return { from, to: from + span, spacing: targetSpacing };
   }
   // No pointer anchor: keep the right edge fixed, clamped at the runway bound (zooming out from inside the
   // runway widens leftwards into it instead of snapping back to the first bar).
-  const from = Math.max(minFrom, range.to - span);
+  const from = clampFrom(range.to - span, span);
   return { from, to: from + span, spacing: targetSpacing };
 }
 

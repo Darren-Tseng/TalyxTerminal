@@ -252,6 +252,12 @@ export const chartStyles = `
 .chart-canvas[data-cursor-mode="crosshair"], .chart-canvas[data-cursor-mode="horizontal"],
 .chart-canvas[data-cursor-mode="vertical"], .chart-canvas[data-cursor-mode="dot"] { cursor: none; }
 .chart-cursor-dot { position: absolute; left: 0; top: 0; z-index: 5; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%; pointer-events: none; will-change: transform; }
+/* Solid centre cross over the dashed crosshair lines' intersection (Crosshair mode): two solid bars in the
+   crosshair colour (set inline), haloed by the inline drop-shadow so they stay readable over candles. */
+.chart-cursor-cross { position: absolute; left: 0; top: 0; z-index: 5; width: 13px; height: 13px; margin: -6px 0 0 -6px; pointer-events: none; will-change: transform; }
+.chart-cursor-cross::before, .chart-cursor-cross::after { content: ""; position: absolute; background: currentColor; }
+.chart-cursor-cross::before { left: 50%; top: 0; width: 2px; height: 100%; transform: translateX(-50%); }
+.chart-cursor-cross::after { top: 50%; left: 0; height: 2px; width: 100%; transform: translateY(-50%); }
 
 .chart-legend { position: absolute; top: var(--tx-space-1-half); left: calc(var(--tx-space-2) + var(--chart-scale-left, 0px)); z-index: 2; display: flex; flex-direction: column; gap: 2px; max-width: calc(100% - 96px); overflow-y: auto; overflow-x: hidden; font-size: var(--tx-size-sm); color: var(--tx-text-2); pointer-events: none; }
 .chart-legend-main .chart-legend-head .chart-legend-title-btn { padding: 0; min-height: 0; height: auto; font-weight: var(--tx-weight-medium); color: var(--tx-text); text-align: left; }

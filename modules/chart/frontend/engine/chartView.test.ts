@@ -200,19 +200,19 @@ describe("ChartView navigation, barcolor, scale margins, and custom series", () 
     expect(cursorModeOf("bogus")).toBe("crosshair");
     expect(cursorModeOf(undefined)).toBe("crosshair");
     expect(crosshairVisibilityFor("crosshair")).toEqual({
-      vertLine: { visible: true, labelVisible: true }, horzLine: { visible: true, labelVisible: true }, hidesPointer: true, dot: false,
+      vertLine: { visible: true, labelVisible: true }, horzLine: { visible: true, labelVisible: true }, hidesPointer: true, dot: false, centerCross: true,
     });
     expect(crosshairVisibilityFor("horizontal")).toEqual({
-      vertLine: { visible: false, labelVisible: false }, horzLine: { visible: true, labelVisible: true }, hidesPointer: true, dot: false,
+      vertLine: { visible: false, labelVisible: false }, horzLine: { visible: true, labelVisible: true }, hidesPointer: true, dot: false, centerCross: false,
     });
     expect(crosshairVisibilityFor("vertical")).toEqual({
-      vertLine: { visible: true, labelVisible: true }, horzLine: { visible: false, labelVisible: false }, hidesPointer: true, dot: false,
+      vertLine: { visible: true, labelVisible: true }, horzLine: { visible: false, labelVisible: false }, hidesPointer: true, dot: false, centerCross: false,
     });
     expect(crosshairVisibilityFor("dot")).toEqual({
-      vertLine: { visible: false, labelVisible: false }, horzLine: { visible: false, labelVisible: false }, hidesPointer: true, dot: true,
+      vertLine: { visible: false, labelVisible: false }, horzLine: { visible: false, labelVisible: false }, hidesPointer: true, dot: true, centerCross: false,
     });
     expect(crosshairVisibilityFor("arrow")).toEqual({
-      vertLine: { visible: false, labelVisible: false }, horzLine: { visible: false, labelVisible: false }, hidesPointer: false, dot: false,
+      vertLine: { visible: false, labelVisible: false }, horzLine: { visible: false, labelVisible: false }, hidesPointer: false, dot: false, centerCross: false,
     });
     // Synced-crosshair suppression only hides the horizontal line; it never re-shows a line the mode hides.
     expect(effectiveCrosshairOptions("horizontal", true).horzLine).toEqual({ visible: false, labelVisible: false });
@@ -343,6 +343,52 @@ describe("ChartView navigation, barcolor, scale margins, and custom series", () 
     expect(attrs.get("data-cursor-mode")).toBe("vertical");
     expect(dotStyle.display).toBe("none");
     expect(navModes).toEqual(["crosshair", "dot", "arrow", "horizontal", "vertical"]);
+  });
+
+  it("ChartView draws the solid centre cross only in Crosshair mode at the snapped intersection, suppressed with the dot", () => {
+    const crossStyle = { display: "", transform: "", color: "", filter: "" };
+    const view = Object.assign(Object.create(ChartView.prototype) as ChartView, {
+      cursorMode: "crosshair",
+      dotSuppressed: false,
+      crossPoint: null,
+      cursorCross: { style: crossStyle } as unknown as HTMLElement,
+      element: {
+        setAttribute: () => undefined,
+        removeAttribute: () => undefined,
+        getBoundingClientRect: () => ({ left: 100, top: 20 }),
+      } as unknown as HTMLElement,
+      nav: { setCursorMode: () => undefined },
+      chart: {
+        priceScale: () => ({ width: () => 0 }),
+        panes: () => [{ getHTMLElement: () => ({ getBoundingClientRect: () => ({ left: 100, top: 50 }) }) }],
+      },
+    });
+    const centre = (ChartView.prototype as unknown as { onCrosshairCentre(at: unknown): void }).onCrosshairCentre;
+
+    // No crosshair yet: hidden. A pointer crosshair at plot (10, 20) in pane 0 lands at element (10, 50).
+    view.setCursorMode("crosshair");
+    expect(crossStyle.display).toBe("none");
+    centre.call(view, { index: 1, time: 2000, x: 10, y: 20, paneIndex: 0, fromPointer: true });
+    expect(crossStyle.display).toBe("block");
+    expect(crossStyle.transform).toBe("translate3d(10px, 50px, 0)");
+
+    // Suppressed while a drawing tool owns the pointer, restored after; other modes never show it.
+    view.setPointerDotSuppressed(true);
+    expect(crossStyle.display).toBe("none");
+    view.setPointerDotSuppressed(false);
+    expect(crossStyle.display).toBe("block");
+    view.setCursorMode("horizontal");
+    expect(crossStyle.display).toBe("none");
+    view.setCursorMode("crosshair");
+    expect(crossStyle.display).toBe("block");
+
+    // A synced (non-pointer) crosshair and leaving the panes hide it again.
+    centre.call(view, { index: null, time: 2000, x: 10, y: 20, paneIndex: 0, fromPointer: false });
+    expect(crossStyle.display).toBe("none");
+    centre.call(view, { index: 1, time: 2000, x: 30, y: 40, paneIndex: 0, fromPointer: true });
+    expect(crossStyle.display).toBe("block");
+    centre.call(view, null);
+    expect(crossStyle.display).toBe("none");
   });
 
   it("passes historicalUpdate=true for historical bars in repaintBars and protects hollow_candles and footprint canvas mode", () => {

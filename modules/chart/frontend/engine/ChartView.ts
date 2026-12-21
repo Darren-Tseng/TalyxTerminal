@@ -165,6 +165,11 @@ export class ChartView implements DrawingSurface {
   private cursorMode: CursorMode = "crosshair";
   /** The small dot drawn at the pointer in Dot mode (pointer-events: none). */
   private cursorDot: HTMLElement | null = null;
+  /** The solid cross drawn at the crosshair lines' intersection in Crosshair mode (pointer-events: none). */
+  private cursorCross: HTMLElement | null = null;
+  /** The crosshair intersection in element coordinates, from the last pointer crosshair move. */
+  private crossPoint: { x: number; y: number } | null = null;
+  private stopCrosshairCentre: (() => void) | null = null;
   /** True while a drawing tool, the eraser or a marquee owns the pointer: no pointer dot. */
   private dotSuppressed = false;
   private pointerPosition: { x: number; y: number } | null = null;
@@ -788,6 +793,7 @@ export class ChartView implements DrawingSurface {
     this.options = { ...this.options, colors };
     this.chart.applyOptions(buildRestyleOptions(colors));
     if (this.cursorDot) this.styleCursorDot(colors);
+    if (this.cursorCross) this.styleCursorCross(colors);
     this.overlays.redrawDrawingLayers();
     this.replaceMain(this.options.format);
   }
@@ -1096,17 +1102,24 @@ export class ChartView implements DrawingSurface {
       else this.element.removeAttribute("data-cursor-mode");
     }
     this.syncCursorDot();
+    this.syncCursorCross();
   }
   /** A drawing tool, the eraser or a marquee owns the pointer: hide the Dot-mode pointer dot. */
   setPointerDotSuppressed(suppressed: boolean): void {
     if (this.dotSuppressed === suppressed) return;
     this.dotSuppressed = suppressed;
     this.syncCursorDot();
+    this.syncCursorCross();
   }
   private styleCursorDot(colors: ChartColors): void {
     if (!this.cursorDot) return;
     this.cursorDot.style.background = colors.crosshair;
     this.cursorDot.style.boxShadow = `0 0 0 1px ${colors.background}`;
+  }
+  private styleCursorCross(colors: ChartColors): void {
+    if (!this.cursorCross) return;
+    this.cursorCross.style.color = colors.crosshair;
+    this.cursorCross.style.filter = `drop-shadow(0 0 1.5px ${colors.background}) drop-shadow(0 0 1.5px ${colors.background})`;
   }
   private attachCursorDot(): void {
     if (typeof document === "undefined" || typeof document.createElement !== "function" || typeof this.element?.appendChild !== "function") return;
@@ -1117,15 +1130,31 @@ export class ChartView implements DrawingSurface {
     this.cursorDot = dot;
     this.styleCursorDot(this.options.colors);
     this.element.appendChild(dot);
+    const cross = document.createElement("div");
+    cross.className = "chart-cursor-cross";
+    cross.setAttribute("aria-hidden", "true");
+    cross.style.display = "none";
+    this.cursorCross = cross;
+    this.styleCursorCross(this.options.colors);
+    this.element.appendChild(cross);
+    this.stopCrosshairCentre = this.nav.onCrosshair(at => this.onCrosshairCentre(at));
     this.element.addEventListener("pointermove", this.onCursorPointerMove);
     this.element.addEventListener("pointerleave", this.onCursorPointerLeave);
   }
   private detachCursorDot(): void {
-    if (!this.cursorDot) return;
-    this.element.removeEventListener("pointermove", this.onCursorPointerMove);
-    this.element.removeEventListener("pointerleave", this.onCursorPointerLeave);
-    this.cursorDot.remove?.();
-    this.cursorDot = null;
+    this.stopCrosshairCentre?.();
+    this.stopCrosshairCentre = null;
+    this.crossPoint = null;
+    if (this.cursorDot) {
+      this.element.removeEventListener("pointermove", this.onCursorPointerMove);
+      this.element.removeEventListener("pointerleave", this.onCursorPointerLeave);
+      this.cursorDot.remove?.();
+      this.cursorDot = null;
+    }
+    if (this.cursorCross) {
+      this.cursorCross.remove?.();
+      this.cursorCross = null;
+    }
   }
   private syncCursorDot(): void {
     if (!this.cursorDot) return;
@@ -1149,6 +1178,38 @@ export class ChartView implements DrawingSurface {
     this.pointerPosition = null;
     this.syncCursorDot();
   };
+  private syncCursorCross(): void {
+    if (!this.cursorCross) return;
+    const show = crosshairVisibilityFor(this.cursorMode).centerCross && !this.dotSuppressed && this.crossPoint !== null;
+    if (!show) { this.cursorCross.style.display = "none"; return; }
+    const point = this.crossPoint!;
+    this.cursorCross.style.display = "block";
+    this.cursorCross.style.transform = `translate3d(${Math.round(point.x)}px, ${Math.round(point.y)}px, 0)`;
+  }
+  /** The solid centre cross follows the pointer crosshair's intersection (the snapped lines, not the raw pointer):
+      the event's point is plot-relative x within its pane and pane-relative y, converted to element coordinates
+      the way `local` places a client point. A synced (non-pointer) crosshair or leaving the panes hides it. */
+  private onCrosshairCentre(at: CrosshairAt | null): void {
+    if (!at?.fromPointer) {
+      this.crossPoint = null;
+      this.syncCursorCross();
+      return;
+    }
+    const paneElement = this.chart.panes()[at.paneIndex]?.getHTMLElement();
+    if (!paneElement?.getBoundingClientRect || typeof this.element?.getBoundingClientRect !== "function") {
+      this.crossPoint = null;
+      this.syncCursorCross();
+      return;
+    }
+    const elementRect = this.element.getBoundingClientRect();
+    const paneRect = paneElement.getBoundingClientRect();
+    const leftWidth = this.chart.priceScale("left").width();
+    this.crossPoint = {
+      x: paneRect.left - elementRect.left + leftWidth + at.x,
+      y: paneRect.top - elementRect.top + at.y,
+    };
+    this.syncCursorCross();
+  }
   /** Whether this view's alert-drag controller currently owns the chart cursor. */
   alertLineOwnsCursor(): boolean { return this.alertDrag.ownsCursor(); }
   /** Where each alert line is in the price pane (its y), for the settings button beside its price label. */

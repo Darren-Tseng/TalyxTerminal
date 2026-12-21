@@ -87,6 +87,50 @@ describe("pointer-anchored wheel zoom & wheelZoomSensitivity", () => {
     expect(unanchored.to).toBeCloseTo(10);
   });
 
+  it("wheel zoom-out never overshoots the newest bar into the future, so zooming back in stays at the mouse", () => {
+    // Following the newest bar (latest at logical 999 of 1000 applied), zooming out anchored mid-plot: the right
+    // edge stops at the newest bar plus the right margin instead of sailing thousands of bars into the future,
+    // where the bars compress into a sliver and the next zoom-in snaps back to the newest bar.
+    const appliedBars = 1000, width = 1200, latest = appliedBars - 1;
+    let range = { from: 800, to: 1000 };
+    let spacing = width / (range.to - range.from + 1);
+    const anchorAt = (r: { from: number; to: number }, ratio: number) => (r.from - 0.5) + ratio * (r.to - r.from + 1);
+    for (let step = 0; step < 40; step++) {
+      const next = computeWheelRange({
+        range, spacing, width, appliedBars, deltaX: 0, deltaY: 120, deltaMode: 0, sensitivity: 1,
+        anchor: anchorAt(range, 0.5), anchorRatio: 0.5,
+      });
+      range = { from: next.from, to: next.to }; spacing = next.spacing;
+      expect(range.to).toBeLessThanOrEqual(latest + 10 + 1e-9);
+    }
+    // Fully zoomed out the whole history fits with the newest bar at the right margin, not off-screen left.
+    expect(range.from).toBeLessThanOrEqual(0 + 1e-9);
+    expect(range.to - range.from).toBeGreaterThan(900);
+
+    // Zooming back in over the older bars (quarter plot) keeps that bar under the mouse: the recomputed anchor
+    // does not drift to the newest bar.
+    const anchor = anchorAt(range, 0.25);
+    for (let step = 0; step < 10; step++) {
+      const current = anchorAt(range, 0.25);
+      const next = computeWheelRange({
+        range, spacing, width, appliedBars, deltaX: 0, deltaY: -120, deltaMode: 0, sensitivity: 1,
+        anchor: current, anchorRatio: 0.25,
+      });
+      range = { from: next.from, to: next.to }; spacing = next.spacing;
+      expect(anchorAt(range, 0.25)).toBeCloseTo(anchor, 6);
+    }
+    expect(range.to).toBeLessThan(latest);
+  });
+
+  it("sideways wheel scroll stops at the same right wall", () => {
+    const scrolled = computeWheelRange({
+      range: { from: 900, to: 1000 }, spacing: 6, width: 1200, appliedBars: 1000,
+      deltaX: 1200, deltaY: 0, deltaMode: 0, sensitivity: 1,
+    });
+    expect(scrolled.to).toBeLessThanOrEqual(999 + 10);
+    expect(scrolled.from).toBeCloseTo(900 + (1009 - 1000));
+  });
+
   it("leaves fixLeftEdge off for interactive charts (the runway) and on for snapshots", () => {
     const element = { clientWidth: 800, clientHeight: 600 } as unknown as HTMLElement;
     const colors = { background: "#000", text: "#fff", fontSize: 12, separator: "#111", vertGrid: "#222", horzGrid: "#222", crosshair: "#333", crosshairLabel: "#444" };
